@@ -38,7 +38,7 @@ Dependabot patch and minor PRs auto-merge on green through `dependabot-automerge
 `scripts/install-rules.sh <repo>` copies these into a repo:
 - `.claude/settings.json`: a SessionStart hook that prints `HANDOFF.md` into every Claude Code session, so it's always read.
 - `.github/workflows/handoff-check.yml`: the PR check above, plus `scripts/check-handoff-status.sh`, which warns (never fails) when the status header, a key or a known stage is missing, or the goal isn't in the optional `STUDIO_GOALS` repo variable.
-- `.github/workflows/agents-check.yml` with `scripts/check-agent-runs.sh`, and a PreToolUse hook in `.claude/settings.json` that logs every Agent call to `.claude/agent-runs/<branch>.log`: a PR's `Agents:` line is checked against what really ran, and qa-tdd's suites rerun 3x on CI.
+- `.github/workflows/agents-check.yml` with `scripts/check-agent-runs.sh`, and a PreToolUse hook in `.claude/settings.json` that logs every Agent call to `.claude/agent-runs/<branch>.log`: a PR's `Agents:` line is checked against what really ran. CI does not rerun qa-tdd's suites 3x (qa-tdd does that before the PR is ready; the normal test job runs on CI).
 
 ## HANDOFF.md template
 Also at `templates/HANDOFF.md`.

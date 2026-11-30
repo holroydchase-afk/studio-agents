@@ -428,9 +428,11 @@ check "run check fails an agent named but never run" bash -c "$(declare -f crun)
 check "run check accepts 'qa-tdd skipped: why' with no log entry" bash -c "$(declare -f crun); lr='$lr'; rm -f '$lr/.claude/agent-runs/feat-x.log'; crun 'Agents: qa-tdd skipped: docs only'"
 check "run check fails when there is no log at all" bash -c "$(declare -f crun); lr='$lr'; ! crun 'Agents: qa-tdd green'"
 printf '{"agents":{"verify":"echo ran >> runs.txt","runs":3}}' > "$lr/studio-checks.json"; hookrun '{"tool_input":{"subagent_type":"qa-tdd"}}'
-check "run check reruns the verify command 3x when qa-tdd ran" bash -c "$(declare -f crun); lr='$lr'; crun 'Agents: qa-tdd green' && test \$(wc -l < '$lr/runs.txt') -eq 3"
+check "run check does not rerun a verify command on CI (Chase, Nov 30: qa-tdd runs 3x locally, the normal test job runs on CI)" bash -c "$(declare -f crun); lr='$lr'; crun 'Agents: qa-tdd green' && ! test -e '$lr/runs.txt'"
 printf '{"agents":{"verify":"false","runs":3}}' > "$lr/studio-checks.json"
-check "run check fails when the verify command fails" bash -c "$(declare -f crun); lr='$lr'; ! crun 'Agents: qa-tdd green'"
+check "run check ignores a failing verify command (it is only the log check now)" bash -c "$(declare -f crun); lr='$lr'; crun 'Agents: qa-tdd green'"
+check "agents-check.yml and check-agent-runs.sh have no CI rerun, install or Playwright step" bash -c "! grep -qiE 'rerun|playwright|setup-node|agents\\.verify' '$root/templates/agents-check.yml' '$root/templates/scripts/check-agent-runs.sh'"
+check "studio-checks.json template has no agents.verify/runs" python3 -c 'import json,sys;assert "verify" not in json.load(open(sys.argv[1])).get("agents",{})' "$root/templates/studio-checks.json"
 check "agents-check.yml runs check-agent-runs.sh with the head branch" bash -c "grep -q 'check-agent-runs.sh' '$root/templates/agents-check.yml' && grep -q 'github.head_ref' '$root/templates/agents-check.yml'"
 
 # AGT: agents come from studio-agents, never a project's own copy (Chase, Nov 22). Cloud threads can't load the agent
