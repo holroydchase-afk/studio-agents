@@ -230,6 +230,7 @@ check "R40..R43 stakeholder M2.4 first-real-run fixes: block tags as space in th
 check "R50..R52 stakeholder block-tag splits, joined-line scan, fix text from a boolean" node --test "$root/tests/stakeholder-intake-r50.test.mjs"
 check "R54..R56 stakeholder allowed-address boundary, join-point scan, speed, three-way split limit" node --test "$root/tests/stakeholder-intake-r54.test.mjs"
 check "PDRIFT-1..6 TRAIN-1..9 portfolio drift check and nightly release train logic" node --test "$root/tests/portfolio-drift.test.mjs"
+check "PMR-1..9 pm-receipts tool and staff-pm reply rules" node --test "$root/tests/pm-receipts.test.mjs"
 check "ux-shots tests" node --test "$root/tests/ux-shots.test.mjs"
 check "ux-flows tests" node --test "$root/tests/ux-flows.test.mjs"
 check "UXREL-1..5 ux-flows reliability and permissions tests" node --test "$root/tests/ux-reliability.test.mjs"
@@ -629,8 +630,9 @@ check "GLI-1 .gitleaksignore has at most two well-formed commit:file:rule:line f
 # Public repo: no claude.ai artifact or session links, no trigger or environment ids.
 check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'claude\.ai/(artifact|code)/|trig_[0-9A-Za-z]{10,}|env_[0-9A-Za-z]{10,}' --exclude-dir=.git --exclude=check.sh '$root'"
 
+# Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
+check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
-# Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
-check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
