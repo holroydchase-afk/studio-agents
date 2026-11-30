@@ -46,17 +46,23 @@ jobs:
             bad=$(jq -r '[.statusCheckRollup[]? | select((.status // "COMPLETED") != "COMPLETED" or ((.conclusion // .state // "SUCCESS") | IN("SUCCESS","SKIPPED","NEUTRAL") | not))] | length' <<<"$d")
             if [ "$bad" != "0" ]; then held+=("#$n: $bad check(s) not green"); continue; fi
             # Merge after: #N holds the PR until N is merged (older riders merge first in this loop).
+            # Any Merge after text that cannot be parsed into same-repo PR numbers holds the PR (fails closed).
             blocker=""
-            for m in $(jq -r .body <<<"$d" | grep -i '^Merge after:' | grep -o '#[0-9]*' | tr -d '#'); do
-              [ "$(gh pr view "$m" --json state --jq .state 2>/dev/null)" = "MERGED" ] || blocker="$m"
-            done
-            if [ -n "$blocker" ]; then held+=("#$n: Merge after #$blocker not merged"); continue; fi
-            if [ "$DRY" = "true" ]; then merged+=("#$n $title (dry run, not merged)"); continue; fi
+            lines=$(jq -r .body <<<"$d" | tr -d '\r' | grep -ioE '^[[:space:]>*_-]*merge after.*' || true)
+            if [ -n "$lines" ]; then
+              nums=$(grep -oE '(^|[^[:alnum:]/#])#[0-9]+' <<<"$lines" | grep -oE '[0-9]+' || true)
+              if [ -z "$nums" ] || grep -qE '[[:alnum:]_.-]+/[[:alnum:]_.-]+#[0-9]+' <<<"$lines"; then blocker="unparseable Merge after line"; fi
+              for m in $nums; do
+                [ "$(gh pr view "$m" --json state --jq .state 2>/dev/null)" = "MERGED" ] || blocker="Merge after #$m not merged"
+              done
+            fi
+            if [ -n "$blocker" ]; then held+=("#$n: $blocker"); continue; fi
+            if [ "$DRY" = "true" ]; then merged+=("#$n $title (Would merge; dry run)"); continue; fi
             if gh pr merge "$n" --merge; then merged+=("#$n $title"); else held+=("#$n: merge refused"); fi
           done <<<"$prs"
           {
             echo "# Release train $(date -u +%F)"; echo
-            echo "Merged (${#merged[@]}):"; [ ${#merged[@]} -gt 0 ] && printf -- '- %s\n' "${merged[@]}" || echo "- nothing"; echo
+            echo "$([ "$DRY" = "true" ] && echo "Would merge" || echo Merged) (${#merged[@]}):"; [ ${#merged[@]} -gt 0 ] && printf -- '- %s\n' "${merged[@]}" || echo "- nothing"; echo
             echo "Held (${#held[@]}):"; [ ${#held[@]} -gt 0 ] && printf -- '- %s\n' "${held[@]}" || echo "- none"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "MERGED_COUNT=${#merged[@]}" >> "$GITHUB_ENV"
@@ -67,18 +73,29 @@ jobs:
           VERIFY_MARKER: ${{ vars.VERIFY_MARKER }}
         run: |
           set -uo pipefail
-          if gh workflow list --json path --jq '.[].path' | grep -q 'pages\.yml$'; then
-            gh workflow run pages.yml --ref "${{ github.event.repository.default_branch }}"
-            sleep 30
-            id=$(gh run list --workflow pages.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
+          if gh workflow list --json path --jq '.[].path' | grep -qx '.github/workflows/pages.yml'; then
+            since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            if ! gh workflow run pages.yml --ref "${{ github.event.repository.default_branch }}"; then
+              echo "Deploy could not be started. Not retrying: report it." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+            fi
+            id=""
+            for try in 1 2 3 4 5 6; do
+              sleep 10
+              id=$(gh run list --workflow pages.yml --event workflow_dispatch --limit 5 --json databaseId,createdAt \
+                --jq "[.[] | select(.createdAt >= \"$since\")] | sort_by(.createdAt) | last | .databaseId // empty")
+              [ -n "$id" ] && break
+            done
+            if [ -z "$id" ]; then echo "Deploy run did not appear. Not retrying: report it." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
             if ! gh run watch "$id" --exit-status; then
               echo "Deploy FAILED (run $id). Not retrying: report it, do not re-run." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
             fi
           fi
           if [ -n "${VERIFY_URL:-}" ]; then
-            body=$(curl -fsS "$VERIFY_URL") || { echo "Verify FAILED: $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
-            if [ -n "${VERIFY_MARKER:-}" ] && ! grep -qF "$VERIFY_MARKER" <<<"$body"; then
-              echo "Verify FAILED: marker missing at $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
-            fi
+            ok=""
+            for try in 1 2 3 4 5; do
+              body=$(curl -fsS "$VERIFY_URL?train=$RANDOM") && { [ -z "${VERIFY_MARKER:-}" ] || grep -qF "$VERIFY_MARKER" <<<"$body"; } && { ok=1; break; }
+              sleep 20
+            done
+            if [ -z "$ok" ]; then echo "Verify FAILED: $VERIFY_URL (status or marker) after 5 tries" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
             echo "Verified $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"
           fi

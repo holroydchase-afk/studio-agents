@@ -42,3 +42,35 @@ test("TRAINWF-6 writes the release note to the job summary", () => {
   assert.match(code, /Merged/);
   assert.match(code, /Held/);
 });
+test("TRAINWF-7 (QA-R1) the deploy dispatch is checked and only a run created after it counts", () => {
+  assert.match(code, /if ! gh workflow run pages\.yml/);
+  assert.match(code, /createdAt/);
+  assert.match(code, /since=/);
+});
+test("TRAINWF-8 (QA-R2) pages.yml is matched exactly", () => {
+  assert.doesNotMatch(code, /grep -q 'pages\\\.yml\$'/);
+  assert.match(code, /grep -qx '\.github\/workflows\/pages\.yml'/);
+});
+test("TRAINWF-9 (QA-R3) any Merge after text that cannot be parsed holds the PR", () => {
+  assert.match(code, /unparseable Merge after/);
+  assert.match(code, /grep -ioE '\^\[\[:space:\]>\*_-\]\*merge after/);
+});
+test("TRAINWF-10 (QA-R4) verify retries before failing", () => {
+  assert.match(code, /for try in 1 2 3 4 5/);
+});
+test("TRAINWF-11 (QA-R5) dry run says would merge", () => {
+  assert.match(code, /Would merge/);
+});
+test("TRAINWF-12 (QA-R6, QA-R7) the Merge after parse reads the whole line and every number", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const line = code.split("\n").find((l) => l.includes("lines=$(jq -r .body"));
+  assert.ok(line, "parse line exists");
+  assert.doesNotMatch(line, /\[\^\\n\]/, "[^\\n] excludes the letter n in grep -E");
+  const run = (body) => {
+    const script = `d=$(jq -n --arg b "$BODY" '{body:$b}')\n${line.trim()}\nnums=$(grep -oE '(^|[^[:alnum:]/#])#[0-9]+' <<<"$lines" | grep -oE '[0-9]+' | tr '\\n' ' ' || true)\necho "$nums"`;
+    return spawnSync("bash", ["-c", script], { env: { ...process.env, BODY: body }, encoding: "utf8" }).stdout.trim();
+  };
+  assert.equal(run("Merge after: #12 and #13"), "12 13");
+  assert.equal(run("intro\n**Merge after:** #5, #7\nmore"), "5 7");
+  assert.equal(run("no dependency"), "");
+});
