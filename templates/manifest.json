@@ -27,6 +27,11 @@
       "policy": "managed"
     },
     {
+      "src": "tools/check-private.mjs",
+      "dest": "scripts/check-private.mjs",
+      "policy": "managed"
+    },
+    {
       "src": "tools/check-qa-report.mjs",
       "dest": "scripts/check-qa-report.mjs",
       "policy": "managed"
@@ -222,6 +227,11 @@
       "policy": "managed"
     },
     {
+      "src": "templates/security/dependabot-automerge.yml",
+      "dest": ".github/workflows/dependabot-automerge.yml",
+      "policy": "seed"
+    },
+    {
       "src": "templates/claude-settings.json",
       "dest": ".claude/settings.json",
       "policy": "seed"
@@ -250,6 +260,36 @@
       "src": "docs/references/ux/dark-mode.md",
       "dest": "docs/references/ux/dark-mode.md",
       "policy": "managed"
+    },
+    {
+      "src": "templates/lint/eslint.config.mjs",
+      "dest": "eslint.config.mjs",
+      "policy": "managed"
+    },
+    {
+      "src": "templates/lint/lint.yml",
+      "dest": ".github/workflows/lint.yml",
+      "policy": "seed"
+    },
+    {
+      "src": "tools/check-actions-pinned.mjs",
+      "dest": "scripts/check-actions-pinned.mjs",
+      "policy": "managed"
+    },
+    {
+      "src": "templates/ci/ci.yml",
+      "dest": ".github/workflows/ci.yml",
+      "policy": "seed"
+    },
+    {
+      "src": "templates/ci/prettierrc.json",
+      "dest": ".prettierrc.json",
+      "policy": "seed"
+    },
+    {
+      "src": "templates/ci/prettierignore",
+      "dest": ".prettierignore",
+      "policy": "seed"
     }
   ],
   "ignore": [

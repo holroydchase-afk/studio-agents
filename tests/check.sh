@@ -226,7 +226,11 @@ check "SKT-9..16 claim-check (SKT-17 manual; SKT-28..30 parts): register formats
 check "STK-PS-R20..R24,R27 claim-check hardening: quadratic hang and caps, hedge clauses, Unicode phones, list caps, closed stdout, data-not-instructions docs" node --test "$root/tests/stakeholder-claim-check-hardening.test.mjs"
 check "SKT-18..26 stakeholder-intake (SKT-27 manual; SKT-28..30 parts): classify, index through the checker, splitting, caps, secrets stop, allow-email, data not instructions, repo facts, hardening" node --test "$root/tests/stakeholder-intake.test.mjs"
 check "STK-PS-R30..R38 stakeholder-intake hardening: tag-stripped and unescaped scans, entities, --out inside the folder, empty comments, untrusted flag, total-bytes cap, known limits" node --test "$root/tests/stakeholder-intake-hardening.test.mjs"
+check "R40..R43 stakeholder M2.4 first-real-run fixes: block tags as space in the scan, entity decoding, wrapped lines and table rows, lockfile fix text" node --test "$root/tests/stakeholder-intake-m24.test.mjs"
+check "R50..R52 stakeholder block-tag splits, joined-line scan, fix text from a boolean" node --test "$root/tests/stakeholder-intake-r50.test.mjs"
+check "R54..R56 stakeholder allowed-address boundary, join-point scan, speed, three-way split limit" node --test "$root/tests/stakeholder-intake-r54.test.mjs"
 check "PDRIFT-1..6 TRAIN-1..9 portfolio drift check and nightly release train logic" node --test "$root/tests/portfolio-drift.test.mjs"
+check "PMR-1..9 pm-receipts tool and staff-pm reply rules" node --test "$root/tests/pm-receipts.test.mjs"
 check "ux-shots tests" node --test "$root/tests/ux-shots.test.mjs"
 check "ux-flows tests" node --test "$root/tests/ux-flows.test.mjs"
 check "UXREL-1..5 ux-flows reliability and permissions tests" node --test "$root/tests/ux-reliability.test.mjs"
@@ -254,6 +258,13 @@ check "SLINT-1 tool spec-lint exists and is listed in the README" bash -c "test 
 check "SLINT-2 spec-lint tests" node --test "$root/tests/spec-lint.test.mjs"
 check "EVP-1..12 eval-protocol tool (freeze, verify, check-run, report, reply-checks; fails until tools/eval-protocol.mjs exists)" node --test "$root/tests/eval-protocol.test.mjs"
 check "EVPL-1..18 eval-pipeline tool (init, check-suite, freeze, jobs, collect, ledger, report, calibrate; fails until tools/eval-pipeline.mjs exists)" node --test "$root/tests/eval-pipeline.test.mjs"
+check "EVPL-19..22 eval-pipeline migration (import-v1, staff-pm and qa-tdd suites, extra arms, tool_calls, reply-checks; fails until built)" node --test "$root/tests/eval-pipeline-migrate.test.mjs"
+check "EVPL-23 ux-reviewer eval suite from the miss issues" node --test "$root/tests/eval-pipeline-ux.test.mjs"
+check "EVPL-26..29 eval-pipeline CI, runbook skill, eval READMEs and no-leak checks (fails until built)" node --test "$root/tests/eval-pipeline-ci.test.mjs"
+check "EVPM-1..10, 13 EvalPM demo, claim gate, ledger, no network, neutral names (fails until evalpm/ exists)" node --test "$root/tests/evalpm.test.mjs"
+check "EVPM-C1..C9 evalpm capture: add, build, split, leak guard, stamp, README (fails until evalpm/capture.mjs exists)" node --test "$root/tests/evalpm-capture.test.mjs"
+check "EVPM-12 evalpm README numbers match the named runs" node --test "$root/tests/evalpm-readme.test.mjs"
+check "EVPM-UX polish: pluralized report, SAMPLE DATA tail, help, README links" node --test "$root/tests/evalpm-polish.test.mjs"
 check "PIPE-1..43 pipeline-run ledger, stop rules, merge class" node --test "$root/tests/pipeline-run.test.mjs"
 check "LANE-1..17 lane: and touches: spec keys, init --spec, staff-pm docs" node --test "$root/tests/lane-touches.test.mjs"
 check "REVIEW-1..17 review lane: verify accepts any valid qa verdict, skips build, verdict in ledger" node --test "$root/tests/review-lane.test.mjs"
@@ -275,6 +286,11 @@ check "FBK-19..22 feedback gate script tests" node --test "$root/tests/feedback-
 check "FBK-25 tool feedback-merge-check exists and is listed in the README" bash -c "test -f '$root/tools/feedback-merge-check.mjs' || { echo missing tools/feedback-merge-check.mjs; exit 1; }; grep -q '\`feedback-merge-check\`' '$root/README.md'"
 check "FBK-25 feedback-merge-check tests" node --test "$root/tests/feedback-merge-check.test.mjs"
 check "FBK-16..22 feedback issue form, workflow, docs page, README and agent-harness rows" node --test "$root/tests/feedback-templates.test.mjs"
+check "OWR-1..21 agent-runner tests (OWR-22 is manual; fails until tools/agent-runner.mjs and evals/runner examples exist)" node --test "$root/tests/agent-runner.test.mjs"
+check "OWR-23..29 agent-runner hardening tests (QA-R1, QA-R4..R6)" node --test "$root/tests/agent-runner-hardening.test.mjs"
+check "PS-R1..R4, R6, R7 agent-runner privacy tests" node --test "$root/tests/agent-runner-privacy.test.mjs"
+check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
+check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
 
 # install-rules.sh: installs both files, and never overwrites on a second run.
 r2="$tmp/rules"; mkdir -p "$r2"
@@ -590,11 +606,34 @@ assert len(d[\"flows\"])==1 and len(d[\"findings\"])==2, d
 assert d[\"findings\"][0][\"id\"]==\"UX-R1\" and d[\"findings\"][0][\"priority\"]==\"P1\" and d[\"findings\"][0][\"rule\"]==\"G4\", d
 assert d[\"flows\"][0][\"widths\"]==[\"phone\",\"laptop\"], d'"
 
+# .gitleaksignore (GLI-1): two known gitleaks false positives, and nothing else. Every entry is commit:file:rule:line
+# (40-hex commit, path, rule id, integer line). No wildcards, no blanket entries, at most the two expected fingerprints,
+# so widening the file later fails here and forces a review. GLI_FILE overrides the file (used to show the check red).
+gli_check='f="${GLI_FILE:-$1}"; python3 - "$f" <<"PY"
+import re, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1])]
+ent = [l for l in lines if l.strip() and not l.lstrip().startswith("#")]
+errs = []
+for l in ent:
+    p = l.split(":")
+    if len(p) != 4: errs.append("not four colon-separated fields: " + l); continue
+    c, path, rule, line = p
+    if not re.fullmatch(r"[0-9a-f]{40}", c): errs.append("commit is not 40-hex: " + l)
+    if not path or re.search(r"[*?\[\]]", path): errs.append("empty or wildcard path: " + l)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", rule): errs.append("bad or wildcard rule id: " + l)
+    if not re.fullmatch(r"[0-9]+", line): errs.append("line is not an integer: " + l)
+if len(ent) > 2: errs.append("%d entries, at most 2 allowed (widening needs a review)" % len(ent))
+if len(set(ent)) != len(ent): errs.append("duplicate entry")
+print("\n".join(errs)); sys.exit(1 if errs else 0)
+PY'
+check "GLI-1 .gitleaksignore has at most two well-formed commit:file:rule:line fingerprints, no wildcards" bash -c "test -f '$root/.gitleaksignore' || { echo 'missing .gitleaksignore'; exit 1; }; $gli_check" _ "$root/.gitleaksignore"
+
 # Public repo: no claude.ai artifact or session links, no trigger or environment ids.
 check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'claude\.ai/(artifact|code)/|trig_[0-9A-Za-z]{10,}|env_[0-9A-Za-z]{10,}' --exclude-dir=.git --exclude=check.sh '$root'"
+
+# Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
+check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
-# Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
-check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
