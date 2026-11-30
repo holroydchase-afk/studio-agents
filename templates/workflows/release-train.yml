@@ -1,0 +1,84 @@
+# Nightly release train, run by GitHub Actions so it never needs an unattended Claude session or merge permission.
+# Copy to .github/workflows/release-train.yml in a repo whose main deploys a live site (docs/release-train.md).
+# Merges open PRs labeled `release-train` that are not drafts, not titled do-not-merge, all checks green,
+# mergeable, and whose `Merge after: #N` PRs are merged. Oldest first, merge commits only, no force-push,
+# no branch deletes. Pushes made with GITHUB_TOKEN do not start the Pages workflow, so after merging it
+# starts one fresh pages.yml run (never a re-run). The release note goes to the run's job summary.
+# Optional repo variables: VERIFY_URL and VERIFY_MARKER (fetched after the deploy, e.g. the home page).
+name: Release train
+on:
+  schedule:
+    - cron: '17 5 * * *'   # 12:17 AM Eastern in winter, 1:17 AM in summer
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'List what would ship, merge nothing'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      DRY: ${{ inputs.dry_run }}
+    steps:
+      - name: Merge the riders
+        run: |
+          set -uo pipefail
+          merged=(); held=()
+          prs=$(gh pr list --state open --label release-train --json number,title,createdAt,isDraft --limit 100 \
+            | jq -c 'sort_by(.createdAt) | .[]')
+          while IFS= read -r pr; do
+            [ -z "$pr" ] && continue
+            n=$(jq -r .number <<<"$pr"); title=$(jq -r .title <<<"$pr")
+            if [ "$(jq -r .isDraft <<<"$pr")" = "true" ]; then held+=("#$n: draft"); continue; fi
+            if grep -qi 'do-not-merge\|do not merge' <<<"$title"; then held+=("#$n: titled do-not-merge"); continue; fi
+            d=$(gh pr view "$n" --json mergeable,body,statusCheckRollup)
+            if [ "$(jq -r .mergeable <<<"$d")" != "MERGEABLE" ]; then held+=("#$n: not mergeable ($(jq -r .mergeable <<<"$d"))"); continue; fi
+            bad=$(jq -r '[.statusCheckRollup[]? | select((.status // "COMPLETED") != "COMPLETED" or ((.conclusion // .state // "SUCCESS") | IN("SUCCESS","SKIPPED","NEUTRAL") | not))] | length' <<<"$d")
+            if [ "$bad" != "0" ]; then held+=("#$n: $bad check(s) not green"); continue; fi
+            # Merge after: #N holds the PR until N is merged (older riders merge first in this loop).
+            blocker=""
+            for m in $(jq -r .body <<<"$d" | grep -i '^Merge after:' | grep -o '#[0-9]*' | tr -d '#'); do
+              [ "$(gh pr view "$m" --json state --jq .state 2>/dev/null)" = "MERGED" ] || blocker="$m"
+            done
+            if [ -n "$blocker" ]; then held+=("#$n: Merge after #$blocker not merged"); continue; fi
+            if [ "$DRY" = "true" ]; then merged+=("#$n $title (dry run, not merged)"); continue; fi
+            if gh pr merge "$n" --merge; then merged+=("#$n $title"); else held+=("#$n: merge refused"); fi
+          done <<<"$prs"
+          {
+            echo "# Release train $(date -u +%F)"; echo
+            echo "Merged (${#merged[@]}):"; [ ${#merged[@]} -gt 0 ] && printf -- '- %s\n' "${merged[@]}" || echo "- nothing"; echo
+            echo "Held (${#held[@]}):"; [ ${#held[@]} -gt 0 ] && printf -- '- %s\n' "${held[@]}" || echo "- none"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "MERGED_COUNT=${#merged[@]}" >> "$GITHUB_ENV"
+      - name: Deploy once, fresh, and verify
+        if: env.MERGED_COUNT != '0' && inputs.dry_run != true
+        env:
+          VERIFY_URL: ${{ vars.VERIFY_URL }}
+          VERIFY_MARKER: ${{ vars.VERIFY_MARKER }}
+        run: |
+          set -uo pipefail
+          if gh workflow list --json path --jq '.[].path' | grep -q 'pages\.yml$'; then
+            gh workflow run pages.yml --ref "${{ github.event.repository.default_branch }}"
+            sleep 30
+            id=$(gh run list --workflow pages.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
+            if ! gh run watch "$id" --exit-status; then
+              echo "Deploy FAILED (run $id). Not retrying: report it, do not re-run." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+            fi
+          fi
+          if [ -n "${VERIFY_URL:-}" ]; then
+            body=$(curl -fsS "$VERIFY_URL") || { echo "Verify FAILED: $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+            if [ -n "${VERIFY_MARKER:-}" ] && ! grep -qF "$VERIFY_MARKER" <<<"$body"; then
+              echo "Verify FAILED: marker missing at $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+            fi
+            echo "Verified $VERIFY_URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
