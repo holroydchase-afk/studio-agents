@@ -7,3 +7,9 @@
 ^john@realco-test\.net$
 ^hello@allowed\.com(\.evil\.net)?$
 ^evil\.hello@allowed\.com$
+# studio-inbox scanner tests: fake emails and phone numbers that the content scan must block (no real people).
+^５５５-１２３-４５６７$
+^First\.Last\+tag@Sub\.Example\.CO\.UK$
+^\(555\) 123-4567$
+^\+1 555 123 4567$
+^555\.123\.4567$
