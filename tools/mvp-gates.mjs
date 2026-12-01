@@ -4,21 +4,24 @@
 // Prints eight lines `name | pass|fail|pending` (typecheck, tests, web-load, expo-go, privacy-secrets, privacy-deps,
 // privacy-licences, phone-proof), the format run-receipt --gates reads. --json prints {runs, gates:[{name,status,detail}]}.
 // Exit 0 it ran (a failing gate is in the lines, not the exit code), 1 refused (kill switch .claude/agents.off), 2 usage
-// or bad input. One-line reasons on stderr, never a stack. Plain Node, no network, never runs git or gh.
+// or bad input. One-line reasons on stderr, never a stack. Plain Node, never runs git or gh. The only network is a loopback (127.0.0.1) static HTTP server for the web-load gate, serving dist/ and nothing else.
 // Children: only `npm run typecheck|test|export:web --ignore-scripts` and scripts/check-expo-go.sh, spawned with argv
 // arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only) plus a random MVP_GATES_RUN token, detached so a
 // timeout kills the whole group; on a timeout and on a normal exit we also sweep /proc/*/environ (dir: MVP_GATES_PROC, for tests)
 // and SIGKILL every process that carries that child's token, so a setsid grandchild cannot outlive it (the group kill stays the
 // fallback where /proc is absent; the token is never printed or written). The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
 // when set, so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
-// Web load: dist/ is deleted, `export:web` runs, then dist/index.html goes to the loader: MVP_GATES_LOADER (a module whose
-// default export is async ({file}) => ({ok, errors?})) or, if resolvable, playwright (chromium on file://, network
-// aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
+// Web load: dist/ is deleted, `export:web` runs, then dist/index.html is served over a loopback-only HTTP server (127.0.0.1, port 0, GET/HEAD, regular files under dist/ only,
+// no symlinks, no traversal, no listings; closed on every exit path) and the loader gets it: MVP_GATES_LOADER (a module whose
+// default export is async ({file, url}) => ({ok, errors?})) or, if resolvable, playwright (chromium on that url, every
+// request to another origin aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
 import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { constants as fsc, createReadStream } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -214,7 +217,60 @@ function resolvePlaywright() {
   try { return createRequire(import.meta.url).resolve("playwright"); } catch { return null; }
 }
 
-async function playwrightLoader(pwPath, file, timeoutMs) {
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf", ".wasm": "application/wasm", ".webmanifest": "application/manifest+json", ".mp3": "audio/mpeg", ".mp4": "video/mp4" };
+
+// map a request target to the path parts under dist, or null (refuse). Only "/" maps to index.html.
+function distParts(target) {
+  let p = target.split("?")[0].split("#")[0];
+  if (!p.startsWith("/")) return null;
+  if (p === "/") return ["index.html"];
+  const parts = [];
+  for (const raw of p.slice(1).split("/")) {
+    let seg;
+    try { seg = decodeURIComponent(raw); } catch { return null; }
+    if (!seg || seg === "." || seg === ".." || /[\\/\0]/.test(seg)) return null;
+    parts.push(seg);
+  }
+  return parts;
+}
+
+// static server for dist/: loopback only, GET/HEAD, regular files only, symlinks never followed, no listings
+function startDistServer(distDir) {
+  return new Promise((ok, bad) => {
+    const server = createServer((req, res) => {
+      const fail = (code, extra) => { res.writeHead(code, { "Content-Type": "text/plain", "Content-Length": "0", "Cache-Control": "no-store", ...extra }); res.end(); };
+      try {
+        if (req.method !== "GET" && req.method !== "HEAD") return fail(405, { Allow: "GET, HEAD" });
+        const parts = distParts(req.url || "");
+        if (!parts) return fail(400);
+        let p = distDir;
+        for (let i = 0; i < parts.length; i++) {
+          p = join(p, parts[i]);
+          const st = lstatOrNull(p);
+          if (!st || st.isSymbolicLink()) return fail(404);
+          if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) return fail(404);
+        }
+        const size = lstatSync(p).size;
+        const ext = (p.match(/\.[^./]*$/) || [""])[0].toLowerCase();
+        res.writeHead(200, { "Content-Type": TYPES[ext] || "application/octet-stream", "Content-Length": String(size), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        if (req.method === "HEAD") return res.end();
+        const rs = createReadStream(p, { flags: fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) });
+        rs.on("error", () => res.destroy());
+        rs.pipe(res);
+      } catch { try { fail(500); } catch { res.destroy(); } }
+    });
+    server.on("clientError", (_e, sock) => { try { sock.destroy(); } catch { /* gone */ } });
+    server.once("error", bad);
+    server.listen(0, "127.0.0.1", () => ok(server));
+  });
+}
+const closeServer = (server) => new Promise((done) => {
+  try { server.closeAllConnections(); } catch { /* older node */ }
+  try { server.close(() => done()); } catch { done(); }
+  try { server.closeAllConnections(); } catch { /* none left */ }
+});
+
+async function playwrightLoader(pwPath, url, timeoutMs) {
   const { chromium } = createRequire(import.meta.url)(pwPath);
   const browser = await chromium.launch();
   try {
@@ -222,8 +278,9 @@ async function playwrightLoader(pwPath, file, timeoutMs) {
     const errors = [];
     page.on("pageerror", () => errors.push("pageerror"));
     page.on("console", (m) => { if (m.type() === "error") errors.push("console"); });
-    await page.route("**/*", (r) => (r.request().url().startsWith("file:") ? r.continue() : r.abort()));
-    await page.goto(pathToFileURL(file).href, { timeout: timeoutMs });
+    const origin = new URL(url).origin;
+    await page.route("**/*", (r) => { let o = null; try { o = new URL(r.request().url()).origin; } catch { /* abort */ } return o === origin ? r.continue() : r.abort(); });
+    await page.goto(url, { timeout: timeoutMs });
     await page.waitForTimeout(1500);
     return { ok: errors.length === 0, errors };
   } finally { await browser.close(); }
@@ -232,19 +289,19 @@ async function playwrightLoader(pwPath, file, timeoutMs) {
 // the loader is a module we do not trust to behave: it runs in its own process group (own timeout, own env, output ignored),
 // so process.exit, a leaked timer, a hung import or a late rejection cannot touch this tool. It answers through a file.
 const LOADER_RUNNER = `import{pathToFileURL}from"node:url";import{writeFileSync}from"node:fs";
-const[lp,file,rp]=process.argv.slice(1);
+const[lp,file,url,rp]=process.argv.slice(1);
 const put=(o)=>{try{writeFileSync(rp,JSON.stringify(o))}catch{}};
 let m;try{m=await import(pathToFileURL(lp).href)}catch{put({k:"load"});process.exit(0)}
 if(typeof m.default!=="function"){put({k:"nofn"});process.exit(0)}
-try{const r=await m.default({file});put({k:"res",r:r===undefined?null:r})}catch{put({k:"threw"})}
+try{const r=await m.default({file,url});put({k:"res",r:r===undefined?null:r})}catch{put({k:"threw"})}
 process.exit(0)`;
 
-async function runLoader(loaderPath, file, app, t) {
+async function runLoader(loaderPath, file, url, app, t) {
   let dir;
   try {
     dir = mkdtempSync(join(tmpdir(), "mvp-gates-l-"));
     const rp = join(dir, "r.json");
-    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, rp], app, t, process.env.HOME,
+    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, url, rp], app, t, process.env.HOME,
       process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : undefined);
     if (r.timedOut) return { k: "threw" };
     const st = lstatOrNull(rp);
@@ -264,20 +321,25 @@ async function gateWebLoad(pkg, app, loaderPath, t) {
   const st = lstatOrNull(idx);
   if (!dist || !dist.isDirectory() || !st || !st.isFile()) return { status: "fail", detail: "export:web left no dist/index.html" };
   let res;
-  if (loaderPath) {
-    const o = await runLoader(loaderPath, idx, app, t);
-    if (o.k === "load") return { status: "fail", detail: "the loader module failed to load" };
-    if (o.k === "nofn") return { status: "fail", detail: "the loader has no default function" };
-    if (o.k !== "res") return { status: "fail", detail: "the loader threw or timed out" };
-    res = o.r;
-  } else {
-    const pw = resolvePlaywright();
-    if (!pw) return { status: "pending", detail: "no browser loader: set MVP_GATES_LOADER or install playwright" };
-    let timer;
-    try {
-      res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, idx, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
-    } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
-  }
+  let server;
+  try {
+    try { server = await startDistServer(join(app, "dist")); } catch { return { status: "fail", detail: "could not start the local server for dist/" }; }
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    if (loaderPath) {
+      const o = await runLoader(loaderPath, idx, url, app, t);
+      if (o.k === "load") return { status: "fail", detail: "the loader module failed to load" };
+      if (o.k === "nofn") return { status: "fail", detail: "the loader has no default function" };
+      if (o.k !== "res") return { status: "fail", detail: "the loader threw or timed out" };
+      res = o.r;
+    } else {
+      const pw = resolvePlaywright();
+      if (!pw) return { status: "pending", detail: "no browser loader: set MVP_GATES_LOADER or install playwright" };
+      let timer;
+      try {
+        res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, url, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
+      } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
+    }
+  } finally { if (server) await closeServer(server); }
   if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
   return { status: "pass", detail: "page loaded with no errors" };

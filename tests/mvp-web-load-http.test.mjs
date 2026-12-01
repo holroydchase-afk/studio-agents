@@ -120,7 +120,7 @@ const PROBES = {
 };
 function probeLoader(c, tail = "return {ok:true};") {
   const out = path.join(c.side, "probe.json");
-  const src = PROBE.replace("${TAIL}", tail).replace("PROBES", q(Object.fromEntries(Object.entries(PROBES).filter(([, v]) => v)))).replace("DISTNEW", q(path.join(c.app, "dist", "new.txt"))).replace("OUT", q(out));
+  const src = PROBE.replace("${TAIL}", tail).replace("PROBES", q(Object.fromEntries(Object.entries(PROBES).filter(([, v]) => v)))).replace("DISTNEW", q(path.join(c.app, "dist", "new.txt"))).replaceAll("OUT", q(out));
   const p = path.join(c.side, "probe-loader.mjs");
   fs.writeFileSync(p, src);
   return { p, out };
