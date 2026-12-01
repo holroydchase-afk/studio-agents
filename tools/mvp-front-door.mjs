@@ -4,8 +4,8 @@
 // `mvp-intake check` accepts, a runner (submit, status, result) and a result card read from the receipt and gates.
 //   node tools/mvp-front-door.mjs demo --seed WORD     a scripted fake conversation for humans (exit 0; bad usage exit 2)
 // Plain Node, no network, no model, no files and no processes: pure functions plus injected I/O (the runner's io).
-// The secret patterns are imported from mvp-intake.mjs, never copied. Idea text is never logged or echoed.
-import { SECRET_LINE } from "./mvp-intake.mjs";
+// The secret patterns are imported from secret-patterns.mjs (pure, browser-safe), never copied. Idea text is never logged or echoed.
+import { SECRET_LINE } from "./secret-patterns.mjs";
 
 export const STATES = ["queued", "specifying", "building", "checking", "done", "partial", "no"];
 const TERMINAL = new Set(["done", "partial", "no"]);
@@ -71,7 +71,7 @@ function splitList(s) {
 export function restate(text) {
   const empty = { ok: false, kind: "empty", reason: "Tell me a few sentences about the idea." };
   if (typeof text !== "string" || !text.trim()) return empty;
-  if (Buffer.byteLength(text) > MAX_BYTES) return { ok: false, kind: "too-long", reason: "That is too long. Keep it to a few sentences." };
+  if (new TextEncoder().encode(text).length > MAX_BYTES) return { ok: false, kind: "too-long", reason: "That is too long. Keep it to a few sentences." };
   if (secretIn(text)) return { ok: false, kind: "secret", reason: SECRET_REASON };
   const sentences = clean(text).split(/\n+|(?<=[.!?])\s+|(?<=[。！？])/)
     .map((s) => s.replace(/^[\s\-*•]+/, "").replace(/[.!?。！？\s]+$/, ""))
@@ -343,9 +343,9 @@ export function githubQueueRunner({ io } = {}) {
   };
   let queue = Promise.resolve();
   // io contract: writeFile(path, text), readFile(path) -> text or null, exists(path) -> boolean, and optionally
-  // createFile(path, text) -> true if it created the file, false if it already existed (exclusive create, like fs "wx").
+  // createFile(path, text) -> false only if the file already existed; true or undefined means created (exclusive create, like fs "wx").
   const submitOne = async (ideaText) => {
-    if (typeof ideaText !== "string" || !ideaText.trim() || Buffer.byteLength(ideaText) > MAX_BYTES) throw new Error("submit needs the idea text");
+    if (typeof ideaText !== "string" || !ideaText.trim() || new TextEncoder().encode(ideaText).length > MAX_BYTES) throw new Error("submit needs the idea text");
     if (secretIn(ideaText)) throw new Error("the idea looks like it holds a key or password");
     const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [, ""])[1];
     let base = slugOf(title);
@@ -355,7 +355,7 @@ export function githubQueueRunner({ io } = {}) {
       const id = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, "")}${suffix}`;
       const path = `${dir(id)}/README.md`;
       if (typeof io.createFile === "function") {
-        if (await io.createFile(path, ideaText)) return { id };
+        if ((await io.createFile(path, ideaText)) !== false) return { id };
         continue;
       }
       if (await io.exists(path)) continue;
@@ -540,7 +540,7 @@ export async function main(argv) {
   return { code: 0, out: await demoText(seed), err: "" };
 }
 
-if (process.argv[1] && /(^|[\\/])mvp-front-door\.mjs$/.test(process.argv[1])) {
+if (typeof process !== "undefined" && process.argv[1] && /(^|[\\/])mvp-front-door\.mjs$/.test(process.argv[1])) {
   main(process.argv.slice(2)).then((r) => {
     if (r.out) process.stdout.write(r.out);
     if (r.err) process.stderr.write(r.err);

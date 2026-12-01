@@ -279,6 +279,7 @@ check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refu
 check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/abort, one at a time, concurrency, safe paths, attack round" node --test "$root/tests/mvp-intake.test.mjs"
 check "FD-1..40 mvp-front-door: restate, questions, answers, runner swap, result card, demo CLI" node --test "$root/tests/mvp-front-door.test.mjs"
 check "QAFD-1..6 mvp-front-door post-build probes: concurrent submit, whole-answer and split secrets, card secrets, intake entry guard, demo seed" node --test "$root/tests/mvp-front-door-qa.test.mjs"
+check "FDS-22 mvp-front-door is browser-safe (pure secret patterns, no Buffer, no process) and createFile treats only false as already-exists" node --test "$root/tests/mvp-front-door-web.test.mjs"
 check "FIRSTRUN-1..34 MVP first-run fixes: blind dependency count, loader browser path, tokens not measured, gates JSON, deps parsing, sandbox init creates root" node --test "$root/tests/first-run-fixes.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
