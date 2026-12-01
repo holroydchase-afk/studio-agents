@@ -1,0 +1,493 @@
+#!/usr/bin/env node
+// mvp-gates: the done-gates for an MVP-o-matic app (docs/mvp-o-matic-plan.md, step 6): Gate A, Gate B and the privacy gate.
+//   node tools/mvp-gates.mjs --app DIR [--runs 3] [--out FILE] [--json] [--expo-token-present]
+// Prints eight lines `name | pass|fail|pending` (typecheck, tests, web-load, expo-go, privacy-secrets, privacy-deps,
+// privacy-licences, phone-proof), the format run-receipt --gates reads. --json prints {runs, gates:[{name,status,detail}]}.
+// Exit 0 it ran (a failing gate is in the lines, not the exit code), 1 refused (kill switch .claude/agents.off), 2 usage
+// or bad input. One-line reasons on stderr, never a stack. Plain Node, no network, never runs git or gh.
+// Children: only `npm run typecheck|test|export:web --ignore-scripts` and scripts/check-expo-go.sh, spawned with argv
+// arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only), detached so a timeout kills the whole
+// group, stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
+// Web load: dist/ is deleted, `export:web` runs, then dist/index.html goes to the loader: MVP_GATES_LOADER (a module whose
+// default export is async ({file}) => ({ok, errors?})) or, if resolvable, playwright (chromium on file://, network
+// aborted; unverified in CI, QA-R2). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
+// app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
+import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join, dirname, basename, relative, isAbsolute } from "node:path";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { pathToFileURL, fileURLToPath } from "node:url";
+
+const NAMES = ["typecheck", "tests", "web-load", "expo-go", "privacy-secrets", "privacy-deps", "privacy-licences", "phone-proof"];
+const VALUE_FLAGS = new Set(["app", "runs", "out"]);
+const BOOL_FLAGS = new Set(["json", "expo-token-present"]);
+const DEFAULT_TIMEOUT = 300000;
+const FILE_MAX = 5 * 1024 * 1024;
+const SCAN_MAX = 512 * 1024 * 1024; // bigger files are skipped (a bundle is a few MB)
+const CHUNK = 4 * 1024 * 1024, OVERLAP = 4096; // scan big files in windows that overlap, so a token on an edge is seen
+const MAX_TIMEOUT = 2147483647; // setTimeout turns anything larger into 1 ms
+const ROOT_SKIP = new Set(["node_modules", "dist", ".git", ".expo"]); // at the app root only
+const ANY_SKIP = new Set(["node_modules", ".git"]);
+const ENV_KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM"];
+
+const SECRET_LINE = [
+  /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*\S{8,}/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
+  /gh[pousr]_[A-Za-z0-9]{30,}/,
+  /github_pat_[A-Za-z0-9_]{20,}/,
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}/,
+  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/,
+  /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
+  /AIza[0-9A-Za-z_-]{35}/,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/, // user:password@host
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+];
+// built output is minified, so the loose keyword rule would trip on code: bare token shapes plus an inlined EXPO_PUBLIC secret
+// Expo inlines EXPO_PUBLIC_ values and drops the name, so a key-named string literal of 16+ key characters counts too
+const DIST_LINE = [...SECRET_LINE.slice(1), /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i, /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i];
+
+class Usage extends Error {}
+class Refused extends Error {}
+
+function parse(argv) {
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--") || a.length < 3) throw new Usage(`unexpected argument ${JSON.stringify(a.slice(0, 40))}`);
+    const name = a.slice(2);
+    if (VALUE_FLAGS.has(name)) {
+      if (name in flags) throw new Usage(`--${name} given twice`);
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) throw new Usage(`--${name} needs a value`);
+      flags[name] = argv[++i];
+    } else if (BOOL_FLAGS.has(name)) flags[name] = true;
+    else throw new Usage(`unknown flag --${name}`);
+  }
+  return flags;
+}
+
+const lstatOrNull = (p) => { try { return lstatSync(p); } catch { return null; } };
+const inside = (base, p) => { const r = relative(base, p); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
+
+function realPlace(p) {
+  let head = p;
+  const tail = [];
+  for (;;) {
+    try { return join(realpathSync(head), ...tail.reverse()); } catch { /* not there yet */ }
+    const up = dirname(head);
+    if (up === head) return p;
+    tail.push(basename(head));
+    head = up;
+  }
+}
+
+let childHome = null; // an empty scratch HOME for app children: ~/.npmrc, ~/.netrc and friends are not theirs to read
+function scrubbedEnv(home) {
+  const env = { CI: "1", npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", EXPO_NO_TELEMETRY: "1" };
+  for (const k of ENV_KEEP) if (process.env[k] !== undefined) env[k] = process.env[k];
+  const h = home === undefined ? childHome : home;
+  if (h) env.HOME = h;
+  return env;
+}
+
+// run one child; resolves {code, timedOut}. Never throws. Output is ignored.
+function runChild(cmd, args, cwd, timeoutMs, home) {
+  return new Promise((done) => {
+    let child;
+    let timedOut = false;
+    let finished = false;
+    const finish = (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+      done({ code, timedOut });
+    };
+    let timer;
+    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
+    timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
+    child.on("error", () => finish(null));
+    child.on("exit", (code) => finish(code === null ? -1 : code));
+  });
+}
+
+const npmRun = (script, cwd, t) => runChild("npm", ["run", script, "--ignore-scripts"], cwd, t);
+
+function hasScript(pkg, name) {
+  return !!pkg.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts) && typeof pkg.scripts[name] === "string" && pkg.scripts[name].trim() !== "";
+}
+
+async function gateSingle(pkg, name, app, t) {
+  if (!hasScript(pkg, name)) return { status: "fail", detail: `no ${name} script in package.json` };
+  const r = await npmRun(name, app, t);
+  if (r.timedOut) return { status: "fail", detail: `timeout after ${t} ms` };
+  return r.code === 0 ? { status: "pass", detail: "passed" } : { status: "fail", detail: "failed" };
+}
+
+async function gateTests(pkg, app, runs, t) {
+  if (!hasScript(pkg, "test")) return { status: "fail", detail: "no test script in package.json" };
+  let passed = 0, timeouts = 0;
+  for (let i = 0; i < runs; i++) {
+    const r = await npmRun("test", app, t);
+    if (r.timedOut) timeouts++;
+    else if (r.code === 0) passed++;
+  }
+  const tail = timeouts ? ` (${timeouts} timeout)` : "";
+  if (passed === runs) return { status: "pass", detail: `${passed} of ${runs} runs passed` };
+  if (passed === 0) return { status: "fail", detail: `0 of ${runs} runs passed${tail}` };
+  return { status: "fail", detail: `flaky: ${passed} of ${runs} runs passed${tail}` };
+}
+
+function resolvePlaywright() {
+  try { return createRequire(import.meta.url).resolve("playwright"); } catch { return null; }
+}
+
+async function playwrightLoader(pwPath, file, timeoutMs) {
+  const { chromium } = createRequire(import.meta.url)(pwPath);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", () => errors.push("pageerror"));
+    page.on("console", (m) => { if (m.type() === "error") errors.push("console"); });
+    await page.route("**/*", (r) => (r.request().url().startsWith("file:") ? r.continue() : r.abort()));
+    await page.goto(pathToFileURL(file).href, { timeout: timeoutMs });
+    await page.waitForTimeout(1500);
+    return { ok: errors.length === 0, errors };
+  } finally { await browser.close(); }
+}
+
+// the loader is a module we do not trust to behave: it runs in its own process group (own timeout, own env, output ignored),
+// so process.exit, a leaked timer, a hung import or a late rejection cannot touch this tool. It answers through a file.
+const LOADER_RUNNER = `import{pathToFileURL}from"node:url";import{writeFileSync}from"node:fs";
+const[lp,file,rp]=process.argv.slice(1);
+const put=(o)=>{try{writeFileSync(rp,JSON.stringify(o))}catch{}};
+let m;try{m=await import(pathToFileURL(lp).href)}catch{put({k:"load"});process.exit(0)}
+if(typeof m.default!=="function"){put({k:"nofn"});process.exit(0)}
+try{const r=await m.default({file});put({k:"res",r:r===undefined?null:r})}catch{put({k:"threw"})}
+process.exit(0)`;
+
+async function runLoader(loaderPath, file, app, t) {
+  let dir;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "mvp-gates-l-"));
+    const rp = join(dir, "r.json");
+    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, rp], app, t, process.env.HOME);
+    if (r.timedOut) return { k: "threw" };
+    const st = lstatOrNull(rp);
+    if (!st || !st.isFile() || st.size > 1024 * 1024) return { k: "threw" };
+    return JSON.parse(readFileSync(rp, "utf8"));
+  } catch { return { k: "threw" }; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+}
+
+async function gateWebLoad(pkg, app, loaderPath, t) {
+  rmSync(join(app, "dist"), { recursive: true, force: true }); // a stale export must not stand in for this one
+  if (!hasScript(pkg, "export:web")) return { status: "fail", detail: "no export:web script in package.json" };
+  const r = await npmRun("export:web", app, t);
+  if (r.timedOut) return { status: "fail", detail: `export:web timeout after ${t} ms` };
+  if (r.code !== 0) return { status: "fail", detail: "export:web failed" };
+  const dist = lstatOrNull(join(app, "dist"));
+  const idx = join(app, "dist", "index.html");
+  const st = lstatOrNull(idx);
+  if (!dist || !dist.isDirectory() || !st || !st.isFile()) return { status: "fail", detail: "export:web left no dist/index.html" };
+  let res;
+  if (loaderPath) {
+    const o = await runLoader(loaderPath, idx, app, t);
+    if (o.k === "load") return { status: "fail", detail: "the loader module failed to load" };
+    if (o.k === "nofn") return { status: "fail", detail: "the loader has no default function" };
+    if (o.k !== "res") return { status: "fail", detail: "the loader threw or timed out" };
+    res = o.r;
+  } else {
+    const pw = resolvePlaywright();
+    if (!pw) return { status: "pending", detail: "no browser loader: set MVP_GATES_LOADER or install playwright" };
+    let timer;
+    try {
+      res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, idx, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
+    } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
+  }
+  if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
+  if (Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
+  return { status: "pass", detail: "page loaded with no errors" };
+}
+
+async function gateExpoGo(app, t) {
+  const script = join(app, "scripts", "check-expo-go.sh");
+  const st = lstatOrNull(script);
+  if (!st || !st.isFile()) return { status: "pending", detail: "no scripts/check-expo-go.sh" };
+  let real;
+  try { real = realpathSync(script); } catch { return { status: "pending", detail: "scripts/check-expo-go.sh is not usable" }; }
+  if (!inside(realpathSync(app), real)) return { status: "pending", detail: "scripts/check-expo-go.sh leads outside the app" };
+  const r = await runChild("sh", [script], app, t);
+  if (r.timedOut) return { status: "fail", detail: `timeout after ${t} ms` };
+  return r.code === 0 ? { status: "pass", detail: "passed" } : { status: "fail", detail: "failed" };
+}
+
+function isText(buf) { return !buf.subarray(0, 8192).includes(0); }
+
+// text of one window: UTF-16 (BOM) is decoded, other binary is read as latin1 with the loose keyword rule off
+function windowHits(buf, res, first, utf16) {
+  let text, use = res;
+  if (utf16 === "le") text = buf.subarray(first ? 2 : 0).toString("utf16le");
+  else if (utf16 === "be") { const b = Buffer.from(buf.subarray(first ? 2 : 0)); text = b.subarray(0, b.length & ~1).swap16().toString("utf16le"); }
+  else if (isText(buf)) text = buf.toString("utf8");
+  else { text = buf.toString("latin1"); use = res.filter((re) => re !== SECRET_LINE[0]); }
+  return text.split(/\r?\n/).some((line) => use.some((re) => re.test(line)));
+}
+
+function scanFile(abs, res) {
+  let st;
+  try { st = lstatSync(abs); } catch { return false; }
+  if (!st.isFile() || st.size > SCAN_MAX) return false;
+  let fd;
+  try {
+    fd = openSync(abs, "r");
+    let utf16 = null;
+    for (let pos = 0; ; pos += CHUNK) {
+      const len = Math.min(CHUNK + OVERLAP, st.size - pos);
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) { const r = readSync(fd, buf, got, len - got, pos + got); if (r <= 0) break; got += r; }
+      if (pos === 0) utf16 = buf[0] === 0xff && buf[1] === 0xfe ? "le" : buf[0] === 0xfe && buf[1] === 0xff ? "be" : null;
+      if (windowHits(buf.subarray(0, got), res, pos === 0, utf16)) return true;
+      if (pos + CHUNK >= st.size) return false;
+    }
+  } catch { return false; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// app tree: node_modules and .git are skipped at any depth; dist and .expo only at the app root (the root dist is scanned
+// separately, after the export). A folder named dist or .expo lower down is ordinary source, so it is scanned: a dist folder
+// with the built-output rules. The built output itself is scanned with nothing skipped.
+function scanTree(root, res, isApp) {
+  let hits = 0;
+  const walk = (dir, top) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        if (isApp) {
+          if (ANY_SKIP.has(e.name)) continue;
+          if (top && ROOT_SKIP.has(e.name)) continue;
+          if (e.name === "dist") { hits += scanTree(p, DIST_LINE, false); continue; }
+        }
+        walk(p, false);
+        continue;
+      }
+      if (e.isFile() && scanFile(p, res)) hits++;
+    }
+  };
+  walk(root, true);
+  return hits;
+}
+
+function gateSecrets(app) {
+  const src = scanTree(app, SECRET_LINE, true);
+  const dist = lstatOrNull(join(app, "dist"));
+  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false) : 0;
+  const n = src + built;
+  if (!n) return { status: "pass", detail: "no token-shaped text found" };
+  return { status: "fail", detail: `${n} file(s) look like they hold a secret (values not shown)${built ? `, ${built} in the built output` : ""}` };
+}
+
+function depNames(pkg) {
+  const names = new Set();
+  for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    const d = pkg[k];
+    if (d && typeof d === "object" && !Array.isArray(d)) for (const n of Object.keys(d)) names.add(n);
+  }
+  return [...names];
+}
+
+const PLACEHOLDER = /^(todo|tbd|none|fixme|xxx|na)$/i;
+function goodReason(r) {
+  const compact = r.replace(/[^\p{L}\p{N}]/gu, "");
+  return compact.length >= 2 && !PLACEHOLDER.test(compact);
+}
+
+function gateDeps(app, names) {
+  if (!names.length) return { status: "pass", detail: "no dependencies" };
+  const f = join(app, "DEPS.md");
+  const st = lstatOrNull(f);
+  const have = new Set();
+  if (st && st.isFile() && st.size <= FILE_MAX) {
+    for (let line of readFileSync(f, "utf8").split(/\r?\n/)) {
+      line = line.trim();
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith("|")) line = line.slice(1).replace(/\|\s*$/, ""); // a markdown table row
+      const i = line.indexOf("|");
+      if (i < 0) continue;
+      if (goodReason(line.slice(i + 1))) have.add(line.slice(0, i).replace(/[`\s]/g, "").toLowerCase());
+    }
+  }
+  const missing = names.filter((n) => !have.has(n.toLowerCase())).length;
+  return missing ? { status: "fail", detail: `${missing} of ${names.length} dependencies have no "name | reason" line in DEPS.md` } : { status: "pass", detail: `all ${names.length} dependencies have a reason` };
+}
+
+// true when every part exists under base, none is a symlink, and the last is a regular file
+function plainFile(base, ...parts) {
+  let p = base;
+  for (let i = 0; i < parts.length; i++) {
+    p = join(p, parts[i]);
+    const st = lstatOrNull(p);
+    if (!st || st.isSymbolicLink()) return false;
+    if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+const NO_LICENCE = /^(unlicen[sc]ed|none|unknown|n\/a)$/i;
+function licenceText(v) {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && !Array.isArray(v)) return [v.type, v.name].find((x) => typeof x === "string" && x.trim() !== "") || "";
+  return "";
+}
+// pkgParts: the package folder under the app, as path parts, so "SEE LICENSE IN file" can be checked without following links
+function statedLicence(v, app, pkgParts) {
+  const t = licenceText(v).trim();
+  if (!t || NO_LICENCE.test(t)) return false;
+  const m = /^SEE LICEN[SC]E IN\s+(.+)$/i.exec(t);
+  if (!m) return true;
+  const rel = m[1].trim().split(/[\\/]/).filter((x) => x && x !== ".");
+  if (!rel.length || rel.includes("..")) return false;
+  return plainFile(app, ...pkgParts, ...rel);
+}
+
+function hasLicence(p, app, pkgParts) {
+  if (statedLicence(p.license, app, pkgParts)) return true;
+  return Array.isArray(p.licenses) && p.licenses.some((x) => statedLicence(x, app, pkgParts));
+}
+
+function gateLicences(app, names) {
+  if (!names.length) return { status: "pass", detail: "no dependencies" };
+  let missing = 0, notInstalled = 0;
+  for (const n of names) {
+    if (!/^(@[A-Za-z0-9._-]+\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n)) { missing++; continue; }
+    const parts = ["node_modules", ...n.split("/")];
+    if (!plainFile(app, ...parts, "package.json")) { notInstalled++; continue; } // absent, or reached through a link: never followed
+    let p;
+    try { p = JSON.parse(readFileSync(join(app, ...parts, "package.json"), "utf8")); } catch { missing++; continue; }
+    if (!p || typeof p !== "object" || !hasLicence(p, app, parts)) missing++;
+  }
+  if (missing) return { status: "fail", detail: `${missing} of ${names.length} installed dependencies state no licence` };
+  if (notInstalled) return { status: "pending", detail: `${notInstalled} of ${names.length} dependencies are not installed, so licences are unchecked` };
+  return { status: "pass", detail: `all ${names.length} dependencies state a licence` };
+}
+
+function checkArgs(flags) {
+  if (typeof flags.app !== "string" || !flags.app) throw new Usage("--app DIR is required");
+  let runs = 3;
+  if ("runs" in flags) {
+    if (!/^(10|[1-9])$/.test(flags.runs)) throw new Usage("--runs must be a whole number from 1 to 10");
+    runs = Number(flags.runs);
+  }
+  let timeout = DEFAULT_TIMEOUT;
+  const tv = process.env.MVP_GATES_TIMEOUT_MS;
+  if (tv !== undefined) {
+    if (!/^[1-9][0-9]*$/.test(tv) || Number(tv) > MAX_TIMEOUT) throw new Usage(`MVP_GATES_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_TIMEOUT}`);
+    timeout = Number(tv);
+  }
+  let loader = null;
+  if (process.env.MVP_GATES_LOADER) {
+    loader = resolve(process.env.MVP_GATES_LOADER);
+    const st = lstatOrNull(loader);
+    if (!st || !(st.isFile() || st.isSymbolicLink()) || !existsSync(loader)) throw new Usage("MVP_GATES_LOADER does not point to a module file");
+  }
+  return { runs, timeout, loader };
+}
+
+// the export step deletes <app>/dist, so an app folder that is / or HOME (or holds them, or holds this repo) is never safe
+function tooBroad(app) {
+  if (dirname(app) === app) return true;
+  const repo = realPlace(dirname(dirname(fileURLToPath(import.meta.url))));
+  if (app !== repo && inside(app, repo)) return true;
+  return [process.env.HOME, homedir()].some((h) => h && inside(app, realPlace(resolve(h))));
+}
+
+function loadApp(flags) {
+  const given = resolve(flags.app);
+  let st;
+  try { st = statSync(given); } catch { throw new Usage("the app folder (--app) does not exist"); }
+  if (!st.isDirectory()) throw new Usage("--app is not a folder");
+  const app = realpathSync(given);
+  if (tooBroad(app)) throw new Usage("--app is too broad (the filesystem root, your home folder or a parent of it, or a parent of this tool's repo): nothing was run or deleted");
+  const pj = join(app, "package.json");
+  let pkg;
+  try { pkg = JSON.parse(readFileSync(pj, "utf8").replace(/^﻿/, "")); } catch (e) {
+    throw new Usage(e && e.code === "ENOENT" ? "no package.json in the app folder" : "package.json in the app folder is not valid JSON");
+  }
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Usage("package.json is not a JSON object");
+  return { app, pkg };
+}
+
+function killSwitch(app) {
+  for (const base of [process.cwd(), app]) {
+    if (lstatOrNull(join(base, ".claude", "agents.off"))) throw new Refused("the kill switch (.claude/agents.off) is on: nothing was run"); // a dangling link counts
+  }
+}
+
+function checkOut(flags, app) {
+  if (!("out" in flags)) return null;
+  const out = resolve(flags.out);
+  const st = lstatOrNull(out);
+  let dirOk = false;
+  try { dirOk = statSync(dirname(out)).isDirectory(); } catch { dirOk = false; }
+  if (!dirOk) throw new Usage("the folder for --out does not exist");
+  let target = null;
+  try { target = statSync(out); } catch { target = null; }
+  if (target && target.isDirectory()) throw new Usage("--out is a folder, not a file");
+  if (target && !target.isFile()) throw new Usage("--out is not a regular file");
+  if (st && !target && !st.isSymbolicLink()) throw new Usage("--out is not usable");
+  if (inside(app, realPlace(out))) throw new Usage("--out points inside the app: the tool never writes there");
+  return out;
+}
+
+function writeAtomic(out, text) {
+  const tmp = join(dirname(out), `.${basename(out)}.${process.pid}.tmp`);
+  try { writeFileSync(tmp, text); renameSync(tmp, out); } catch { rmSync(tmp, { force: true }); throw new Usage("could not write --out"); }
+}
+
+export async function main(argv) {
+  let scratch = null;
+  try {
+    const flags = parse(argv);
+    const { runs, timeout, loader } = checkArgs(flags);
+    const { app, pkg } = loadApp(flags);
+    killSwitch(app);
+    const out = checkOut(flags, app);
+    scratch = mkdtempSync(join(tmpdir(), "mvp-gates-h-"));
+    childHome = scratch;
+    const names = depNames(pkg);
+    const g = {};
+    g.typecheck = await gateSingle(pkg, "typecheck", app, timeout);
+    g.tests = await gateTests(pkg, app, runs, timeout);
+    g["web-load"] = await gateWebLoad(pkg, app, loader, timeout);
+    g["expo-go"] = await gateExpoGo(app, timeout);
+    g["privacy-secrets"] = gateSecrets(app);
+    g["privacy-deps"] = gateDeps(app, names);
+    g["privacy-licences"] = gateLicences(app, names);
+    g["phone-proof"] = { status: "pending", detail: flags["expo-token-present"] ? "device proof is not automated yet" : "needs Expo token" };
+    const list = NAMES.map((name) => ({ name, status: g[name].status, detail: g[name].detail }));
+    const text = flags.json ? JSON.stringify({ runs, gates: list }, null, 2) + "\n" : list.map((x) => `${x.name} | ${x.status}`).join("\n") + "\n";
+    if (out) writeAtomic(out, text);
+    process.stdout.write(text);
+    return 0;
+  } catch (e) {
+    if (e instanceof Refused) { process.stderr.write(`${e.message}\n`); return 1; }
+    process.stderr.write(`${e instanceof Usage ? e.message : "unexpected failure: nothing was changed beyond dist/"}\n`);
+    return 2;
+  } finally { if (scratch) rmSync(scratch, { recursive: true, force: true }); childHome = null; }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const code = await main(process.argv.slice(2));
+  process.exitCode = code;
+  // end now, once both streams are flushed: a leaked handle (the Playwright path runs in this process) must not keep it alive
+  const flush = (s) => new Promise((r) => s.write("", r));
+  await Promise.all([flush(process.stdout), flush(process.stderr)]);
+  process.exit(code);
+}
