@@ -14,7 +14,7 @@ Past graders and agents ran mostly on Hearth, which had Easy view baked in (bigg
 |---|---|---|---|---|---|
 | Visual design | A | Default look, inconsistent spacing and type | Consistent but generic | Clear hierarchy, restrained palette, real type scale, dark mode correct, would pass as a shipped consumer app | Distinct, delightful, nothing to fix |
 | Interaction and states | A | Blank or broken screens on empty, loading, error | States exist but plain | Every state designed, motion purposeful, no dead ends, partial results explained | Feels inevitable |
-| Story of the run | A | A result with no explanation | Log of steps | Timeline of stages, what was cut and why, receipts, screenshots, honest partial state | Reads like a product launch note |
+| Story of the run and product judgment | A | A result with no explanation; scope is whatever the model produced | Log of steps; scope is complete but unfocused | Timeline of stages, what was cut and why, receipts, screenshots, honest partial state; the MVP is one sharp job done well, with a visible point of view on what it refuses to build | Reads like a product launch note |
 | Accessibility (mainstream) | A and B | Fails WCAG 2.2 AA basics | Mostly AA | AA met and checked by tooling; targets and contrast to the verified standards; text scales; labels present | Exceeds, with real-device checks |
 | Architecture and contracts | B | Loose scripts, implicit formats | Modules with some tests | Typed contracts at stage boundaries, swappable runner, ADRs, one-command local run | Easy to extend by a stranger |
 | Test and CI rigor | B | Few or no tests | Tests exist | Test-first receipts, suites 3x, gates in CI, no flaky tests, pinned reproducible builds | Mutation or property tests where it counts |
@@ -32,12 +32,16 @@ Bar for "top": on the 4 held-out ideas (scored once), at least 3 score 8 or more
 - TBR-R7: The grader model is pinned in config and is never the same family as the generator it grades in that comparison. The grader's own noise is measured first: one fixed input scored 5 times, spread per lane at most 1 point, or the prompt is revised.
 - TBR-R8: 16 of 20 agreement is reported with its 95 percent interval and called "consistent with", never "proven".
 - TBR-R9: Baseline targets are pinned by commit SHA; a moved target is a new baseline.
+- TBR-R10 (objective floor): where a tool can check a lane, the tool result caps the grader. Accessibility: any axe-style violation at serious or critical, or a contrast or target failure against the verified standards, caps the lane at 5. Test and CI rigor: a red or flaky suite in 3 runs caps it at 5. Architecture: a stage boundary without a schema validation caps it at 5. Lint count of off-token values above 0 caps visual design at 5. Caps are reported beside the raw grader score.
+- TBR-R11 (sealed set): the held-out ideas are chosen and hashed (idea text, hash committed) before the dry run and before any fix round, by someone who has not seen the scores. Held-out scores are read once. Fixing after reading them spends the set: a new sealed set (v2) is drawn for the final claim, and the spent set is reported as development.
+- TBR-R12 (grader independence in practice): Claude-generated output is graded by a non-Claude grader or by a mixed panel where each member is outside the generator's family; open-weight arms are graded by a Claude grader. Which family graded which arm is part of every score record (TBR-R6).
+- TBR-R13: the hero app is chosen before the A/B by written criteria (mainstream consumer, 3 screens or fewer, no account, visual, a clear single job), not picked from the best-looking output; the gallery of all run outputs, including the weakest, sits beside it with scores.
 
 ## Baseline run (first use)
 Freeze this file as rubric v1.0 first. Score the existing first-run output (Pantry check), the front-door demo, and the Building Blocks Storybook against the lanes. Record in `docs/evals/mvp-top-bar/baseline-01.md` with the receipts. This replaces Chase's "2 to 4" estimate with a measured number, and every later round compares to it.
 
 ## Acceptance (auto)
-- TBR-1: the rubric file parses: seven lanes, each with anchors for 2, 5 and 8, and the six rules.
+- TBR-1: the rubric file parses: seven lanes, each with anchors for 2, 5 and 8, and rules TBR-R1 to TBR-R13.
 - TBR-2: a grader prompt builder takes the rubric plus two screenshot sets and returns a prompt that contains no arm label, no author text and none of the banned criteria (TBR-R1, R2).
 - TBR-3: a score record has n, arm, grader model, rubric version and the vote split, or the tool refuses to write it.
 - TBR-4: running the builder twice on the same input yields identical prompts (so a cycle is reproducible).
@@ -46,3 +50,6 @@ Freeze this file as rubric v1.0 first. Score the existing first-run output (Pant
 - TBR-7: given five scorings of one fixed input with a lane spread of 2, then the noise check fails and names the lane.
 - TBR-8: given a baseline target with a moved commit SHA, then the record is rejected as a new baseline.
 - TBR-9 (manual): 3 outside reviewers give the 60-second and 20-minute reads on the hero app; notes are filed beside the scores and disagreements are listed.
+- TBR-10: given an app whose web export has one serious axe violation and a grader score of 8 for accessibility, then the reported lane score is 5 with the raw 8 shown.
+- TBR-11: given a held-out idea whose hash differs from the one committed before the dry run, then the record is rejected; given held-out scores read before a fix round, then the tool marks that set as spent and refuses to count it toward the claim.
+- TBR-12: given Claude output and a Claude grader in the same record, then the tool refuses to score (extends TBR-6 to the family list in config).
