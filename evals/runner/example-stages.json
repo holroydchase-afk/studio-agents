@@ -1,0 +1,68 @@
+{
+  "_note": "EXAMPLE only: made-up hosts, models and prices. Swapping a stage to another provider is an edit to this file and nothing else. Keys come from the env var NAMED in api_key_env.",
+  "product": "Example Product",
+  "providers": {
+    "example-closed-host": {
+      "base_url": "https://api.closed.example.invalid/v1",
+      "api_key_env": "EXAMPLE_CLOSED_API_KEY",
+      "weights": "closed-api",
+      "prices_file": "example-stages-prices.json"
+    },
+    "example-open-host": {
+      "base_url": "https://api.open.example.invalid/v1",
+      "api_key_env": "EXAMPLE_OPEN_API_KEY",
+      "weights": "open",
+      "prices_file": "example-stages-prices.json"
+    }
+  },
+  "stages": {
+    "staff-pm": {
+      "agent": "runner-staff-pm",
+      "provider": "example-closed-host",
+      "model": "example-closed-model",
+      "max_steps": 8,
+      "max_cost_usd": 0.25,
+      "system_prompt_file": "example-system.md",
+      "tools": [
+        {
+          "name": "read_file",
+          "description": "Read a text file from the task folder",
+          "parameters": {
+            "type": "object",
+            "properties": { "path": { "type": "string", "description": "Relative path of the file" } },
+            "required": ["path"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "build": {
+      "agent": "runner-build",
+      "provider": "example-open-host",
+      "model": "example-open-model",
+      "max_steps": 12,
+      "max_cost_usd": 0.25,
+      "system_prompt_file": "example-system.md",
+      "tools": [
+        {
+          "name": "read_file",
+          "description": "Read a text file from the task folder",
+          "parameters": {
+            "type": "object",
+            "properties": { "path": { "type": "string", "description": "Relative path of the file" } },
+            "required": ["path"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "grader": {
+      "agent": "runner-grader",
+      "provider": "example-closed-host",
+      "model": "example-grader-model",
+      "max_steps": 2,
+      "max_cost_usd": 0.1,
+      "system_prompt_file": "example-system.md"
+    }
+  }
+}
