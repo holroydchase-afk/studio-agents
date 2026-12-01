@@ -12,7 +12,8 @@
 // stderr, never a stack. Plain Node, no network, no processes, never a model. Writes only inside DIR/ideas/<slug>
 // and one short-lived lock folder in DIR. Never follows a symlink. Secret values are never printed.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { resolve, join, basename } from "node:path";
+import { resolve, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MARKER = ".mvp-sandbox.json";
 const KILL = join(".claude", "agents.off");
@@ -33,7 +34,7 @@ const KEYS = { queued: BASE, started: [...BASE, "started"], finished: [...BASE, 
 class Usage extends Error {}
 class Refused extends Error {}
 
-const SECRET_LINE = [
+export const SECRET_LINE = [
   /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
   /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
@@ -452,6 +453,6 @@ export function main(argv) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && import.meta.url.endsWith(basename(process.argv[1])))) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   process.exitCode = main(process.argv.slice(2));
 }
