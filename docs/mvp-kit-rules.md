@@ -2,7 +2,7 @@
 
 **Provisional:** Chase (Dec 1) said to come back to gluestack, so this file is a draft to revisit with him. Nothing is built on it yet, and `/chat` (Building Blocks' own block) does not use it.
 
-The rules file the MVP-o-matic builder must follow. Draft Dec 1; it ships inside generated apps once `create-app --kit gluestack` exists (see `docs/mvp-o-matic-plan.md`, section 7). Chase's call (Dec 1): gluestack v5 (Uniwind) is the component base; Building Blocks supplies the tokens and themes; the Easy view contract is an opt-in layer.
+The rules file the MVP-o-matic builder must follow. Draft Dec 1; it ships inside generated apps once `create-app --kit gluestack` exists (see `docs/mvp-o-matic-plan.md`, section 7). Chase's earlier call (Dec 1), now provisional: gluestack v5 (Uniwind) is the intended component base; Building Blocks supplies the tokens and themes; the Easy view contract is an opt-in layer.
 
 Every rule has an ID so a finding or a `check-kit` failure can name it.
 
