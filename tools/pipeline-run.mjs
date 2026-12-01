@@ -10,7 +10,9 @@
 //   stop   --ledger F --reason TEXT
 //   resume --ledger F                         clears a "plan-limit" stop only
 //   class  --ledger F --files a,b,c [--feedback] [--json]
-//   status --ledger F [--json]
+//   status --ledger F [--json]                start stamps started_at once, done stamps finished_at (UTC), from PIPELINE_NOW or the clock;
+//                                             status --json adds started_at, finished_at, duration_min (raw minutes) and duration_reason.
+//                                             Times never come from flags (--started-at, --at, --now ... exit 2).
 //   prove  red|green --ledger F [--root DIR] -- CMD [ARGS...]   test-first evidence (docs/product/SPEC-TEST-FIRST-EVIDENCE.md)
 //
 // Stages in order: staff-pm, tests-pre, build, verify, pr. docs and config lanes skip tests-pre and build.
@@ -65,11 +67,31 @@ function parse(argv) {
     if (a === "--") { cmd = argv.slice(i + 1); break; } // everything after -- belongs to the command
     if (a === "--json" || a === "--feedback") flags[a.slice(2)] = true;
     else if (a.startsWith("--")) {
+      if (TIME_FLAGS.includes(a.slice(2))) throw new Usage(`${a} is not accepted: times come from the clock (PIPELINE_NOW in tests), never the command line`);
       if (i + 1 >= argv.length) throw new Usage(`${a} needs a value`);
       flags[a.slice(2)] = argv[++i];
     } else pos.push(a);
   }
   return { flags, pos, cmd };
+}
+
+const TIME_FLAGS = ["started-at", "finished-at", "at", "now", "time", "timestamp"];
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+// A readable instant (ISO 8601 with a time and a zone) as epoch ms, or null. A naive time is never trusted: it depends on the reader's zone.
+function instantMs(v) {
+  if (typeof v !== "string" || !ISO_INSTANT.test(v)) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// The clock: PIPELINE_NOW (any ISO 8601 instant) when set, else the real time. Always stored as UTC "...Z". Never read from the command line.
+function nowIso() {
+  const v = process.env.PIPELINE_NOW;
+  if (v === undefined) return new Date().toISOString();
+  const ms = instantMs(v);
+  if (ms === null) throw new Usage(`PIPELINE_NOW must be an ISO 8601 time with a zone, got ${JSON.stringify(v)}`);
+  return new Date(ms).toISOString();
 }
 
 function need(flags, name) {
@@ -165,6 +187,7 @@ function cmdStart({ flags, pos }) {
   const stage = stageArg(pos);
   const model = flags.model;
   if (model !== undefined && !MODELS.includes(model)) throw new Usage(`--model must be one of ${MODELS.join(", ")}`);
+  const now = nowIso();
   const { path, ledger } = loadLedger(flags);
   killSwitch(flags);
   if (ledger.stopped) throw new Tripped(`run is stopped (${ledger.stop_reason}); ${ledger.stop_reason === "plan-limit" ? "resume it first" : "start a new run"}`);
@@ -174,6 +197,7 @@ function cmdStart({ flags, pos }) {
   const prev = previousStage(ledger, stage);
   if (prev && ledger.stages[prev].state !== "done") throw new Tripped(`previous stage ${prev} is ${ledger.stages[prev].state}, not done`);
   st.state = "started";
+  if (instantMs(st.started_at) === null) st.started_at = now; // the first start is kept
   if (model) st.model = model;
   save(path, ledger);
   return `${stage} started${model ? ` on ${model}` : ""}`;
@@ -198,6 +222,7 @@ function cmdDone({ flags, pos }) {
   let blockText;
   try { blockText = readFileSync(blockPath, "utf8"); } catch { throw new Usage(`block file cannot be read as text: ${blockPath}`); }
   killSwitch(flags);
+  const now = nowIso();
   const tokens = intFlag(flags, "tokens", { min: 0 });
   const budget = intFlag(flags, "budget", { min: 1 });
   if (budget !== undefined && tokens === undefined) throw new Usage("--budget needs --tokens");
@@ -219,6 +244,7 @@ function cmdDone({ flags, pos }) {
   }
   if (stage === "verify" && note !== "green" && ledger.lane !== "review") throw new Tripped(`verify needs a green qa verdict, got ${note}; fix and report again`);
   st.state = "done";
+  st.finished_at = now;
   if (stage === "verify") st.verdict = note;
   if (tokens !== undefined) st.tokens = tokens;
   if (budget !== undefined && tokens > BUDGET_FACTOR * budget) {
@@ -351,11 +377,27 @@ function evidenceLine(ev) {
   return `evidence: red ${red ? `${red}` : "none"}, green ${green ? `${green}` : "none"}`;
 }
 
+// Derived on read, never stored: finished minus started, raw minutes. Null with a reason when it cannot be told.
+function durationOf(x) {
+  const has = (v) => v !== undefined && v !== null;
+  if (!has(x.started_at) && !has(x.finished_at)) return { started_at: null, finished_at: null, duration_min: null, duration_reason: "no times recorded" };
+  const a = has(x.started_at) ? x.started_at : null, b = has(x.finished_at) ? x.finished_at : null;
+  const t = { started_at: a, finished_at: b, duration_min: null };
+  if (a === null) return { ...t, duration_reason: "no start time recorded" };
+  if (b === null) return { ...t, duration_reason: "not finished yet" };
+  const sa = instantMs(a), sb = instantMs(b);
+  if (sa === null || sb === null) return { ...t, duration_reason: "a recorded time is unreadable" };
+  if (sb < sa) return { ...t, duration_reason: "finished before it started (the clock went backwards)" };
+  return { ...t, duration_min: (sb - sa) / 60000, duration_reason: null };
+}
+
 function cmdStatus({ flags }, out) {
   const { ledger } = loadLedger(flags);
   const stages = {};
   for (const s of STAGES) { const { state, model, tokens, rounds, verdict } = ledger.stages[s]; stages[s] = { state, model, tokens, rounds }; if (s === "verify") stages[s].verdict = verdict; }
-  out.json = { lane: ledger.lane, touches: ledger.touches, stopped: ledger.stopped, stop_reason: ledger.stop_reason, stages };
+  const jsonStages = {};
+  for (const s of STAGES) jsonStages[s] = { ...stages[s], ...durationOf(ledger.stages[s]) };
+  out.json = { lane: ledger.lane, touches: ledger.touches, stopped: ledger.stopped, stop_reason: ledger.stop_reason, stages: jsonStages };
   const lines = [`lane ${ledger.lane}, touches ${ledger.touches}, ${ledger.stopped ? `STOPPED (${ledger.stop_reason})` : "running"}`];
   for (const s of STAGES) { const x = stages[s]; lines.push(`${s.padEnd(10)} ${x.state.padEnd(8)} ${String(x.model || "-").padEnd(7)} tokens ${x.tokens} rounds ${x.rounds}${s === "verify" ? ` verdict ${x.verdict || "-"}` : ""}`); }
   lines.push(evidenceLine(ledger.evidence));
