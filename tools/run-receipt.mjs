@@ -2,8 +2,12 @@
 // run-receipt: one short morning card per run, built from a pipeline-run ledger (docs/mvp-o-matic-plan.md, step 1).
 //   node tools/run-receipt.mjs --ledger L.json [--elapsed-min N] [--deps FILE] [--gates FILE] [--idea NAME]
 //                              [--out FILE] [--json] [--blind]
-//   --deps FILE   lines "name | reason" (reason required, may contain pipes, never truncated)
-//   --gates FILE  lines "name | pass|fail|pending"
+//   --deps FILE   lines "name | reason" (reason required, may contain pipes, never truncated). Blank lines, "#"
+//                 lines, markdown table header and separator lines are skipped; table pipes and backticks are stripped.
+//   --gates FILE  lines "name | pass|fail|pending", or the JSON that mvp-gates --json writes (BOM and CRLF ok;
+//                 only name and status are read, detail text is never printed). Malformed JSON exits 2.
+//   Tokens: a ledger whose five stages total 0 tokens is "not measured" (card says so; --json has
+//   tokens_measured false and null token totals); "on <model>" is dropped when a stage has no model.
 //   --blind       strips everything that could tell a grader which arm made it: models, stage names, tokens,
 //                 rounds, times, the stop reason and the verdict. Keeps idea, outcome, gate names and counts,
 //                 and the number of dependencies added.
@@ -66,17 +70,24 @@ function readLedger(file) {
   return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages };
 }
 
+function readText(file, what) {
+  try { return readFileSync(resolve(file), "utf8").replace(/^\uFEFF/, ""); } catch { throw new Usage(`${what} file not found or unreadable`); }
+}
+
 function readLines(file, what) {
-  let text;
-  try { text = readFileSync(resolve(file), "utf8"); } catch { throw new Usage(`${what} file not found or unreadable`); }
+  const text = readText(file, what);
   return text.split(/\r?\n/).map((s, i) => ({ s: s.trim(), n: i + 1 })).filter((x) => x.s);
 }
 
 function readDeps(file) {
   if (file === undefined) return [];
-  return readLines(file, "dependencies").map(({ s, n }) => {
+  const SEP = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
+  const lines = readLines(file, "dependencies").filter(({ s }) => !s.startsWith("#"));
+  const rows = lines.filter(({ s }, i) => !(s.includes("|") && SEP.test(s)) && !(lines[i + 1] && lines[i + 1].s.includes("|") && SEP.test(lines[i + 1].s)));
+  return rows.map(({ s: raw, n }) => {
+    const s = raw.replace(/^\|/, "").replace(/\|$/, "").trim();
     const k = s.indexOf("|");
-    const name = k < 0 ? "" : s.slice(0, k).trim();
+    const name = (k < 0 ? "" : s.slice(0, k)).trim().replace(/^`+|`+$/g, "").trim();
     const reason = k < 0 ? "" : s.slice(k + 1).trim();
     if (!name || !reason) throw new Usage(`dependency line ${n} needs "name | reason" with both filled in`);
     return { name, reason };
@@ -85,6 +96,17 @@ function readDeps(file) {
 
 function readGates(file) {
   if (file === undefined) return [];
+  const text = readText(file, "gates");
+  if (text.trimStart().startsWith("{")) {
+    let j;
+    try { j = JSON.parse(text); } catch { throw new Usage("gates file looks like JSON but is not valid JSON"); }
+    if (!j || !Array.isArray(j.gates)) throw new Usage("gates JSON needs a gates array");
+    return j.gates.map((g, i) => {
+      const name = g && typeof g.name === "string" ? g.name.trim() : "";
+      if (!name || !GATE_STATUS.includes(g.status)) throw new Usage(`gate ${i + 1} in the gates JSON needs a name and a status of pass, fail or pending`);
+      return { name, status: g.status };
+    });
+  }
   return readLines(file, "gates").map(({ s, n }) => {
     const k = s.lastIndexOf("|");
     const name = k < 0 ? "" : s.slice(0, k).trim();
@@ -128,11 +150,13 @@ function build(flags) {
   const o = outcome(l, gates);
   const totals = STAGES.reduce((t, s) => ({ tokens: t.tokens + l.stages[s].tokens, rounds: t.rounds + l.stages[s].rounds }), { tokens: 0, rounds: 0 });
   if (!Number.isSafeInteger(totals.tokens) || !Number.isSafeInteger(totals.rounds)) throw new Usage("ledger totals are too large to add exactly");
+  const measured = totals.tokens > 0;
   return {
     idea: flags.idea !== undefined ? flags.idea.trim() : "unnamed",
     lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: l.stop_reason,
-    stages: Object.fromEntries(STAGES.map((s) => { const { state, model, tokens, rounds } = l.stages[s]; return [s, { state, model, tokens, rounds }]; })),
-    totals,
+    stages: Object.fromEntries(STAGES.map((s) => { const { state, model, tokens, rounds } = l.stages[s]; return [s, { state, model, tokens: measured ? tokens : null, rounds }]; })),
+    tokens_measured: measured,
+    totals: { tokens: measured ? totals.tokens : null, rounds: totals.rounds },
     verify_verdict: l.stages.verify.verdict,
     elapsed_min: el,
     dependencies_added: deps,
@@ -159,16 +183,16 @@ function card(r, isBlind) {
   if (!isBlind) {
     out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
     out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`, "", "## Stages");
-    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens} tokens, ${x.rounds} rounds`); }
+    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}, ${x.rounds} rounds`); }
   }
   out.push("", "## Gates");
   if (!r.gates.length) out.push("- none recorded");
   for (const g of r.gates) out.push(`- ${clean(g.name)}: ${g.status}`);
   out.push("", "## Dependencies");
-  if (isBlind) out.push(`- ${r.dependencies_added} added`);
+  if (isBlind) out.push(`- ${r.dependencies_added.length} added`);
   else if (!r.dependencies_added.length) out.push("- none added");
   else for (const d of r.dependencies_added) out.push(`- ${clean(d.name)}: ${clean(d.reason)}`);
-  if (!isBlind) out.push("", "## Totals", `- ${r.totals.tokens} tokens, ${r.totals.rounds} rounds`);
+  if (!isBlind) out.push("", "## Totals", `- ${r.totals.tokens === null ? "tokens not measured" : `${r.totals.tokens} tokens`}, ${r.totals.rounds} rounds`);
   return out.join("\n") + "\n";
 }
 
