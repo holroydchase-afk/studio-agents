@@ -121,11 +121,11 @@ test("FD-4 CHAT-4 a secret is refused before anything is stored or echoed, in ev
   assert.match(a.reason, /key or password/i);
 });
 
-test("FD-5 secret patterns come from mvp-intake by import, not a copy (QA-R1)", async () => {
+test("FD-5 secret patterns come from the shared secret-patterns module by import (M2.1: browser-safe), not a copy (QA-R1)", async () => {
   const intake = await import(pathToFileURL(INTAKE).href);
   assert.ok(Array.isArray(intake.SECRET_LINE) && intake.SECRET_LINE.length >= 10 && intake.SECRET_LINE.every((r) => r instanceof RegExp), "mvp-intake.mjs must export SECRET_LINE");
   const src = fs.readFileSync(MOD, "utf8");
-  assert.match(src, /from\s+["']\.\/mvp-intake\.mjs["']/);
+  assert.match(src, /from\s+["']\.\/secret-patterns\.mjs["']/);
   assert.ok(!/sk-\[A-Za-z0-9_-\]\{20/.test(src), "no pasted copy of the sk- pattern");
 });
 

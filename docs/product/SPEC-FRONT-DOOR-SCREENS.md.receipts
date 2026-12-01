@@ -1,0 +1,5 @@
+Checks: all 3 passed
+tool: agent-guard kill staff-pm | ok | exit 0
+tool: check-spec | ok | exit 0
+tool: spec-lint | ok | exit 0
+waivers: 2
