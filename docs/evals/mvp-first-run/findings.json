@@ -1,0 +1,10 @@
+{"run":"mvp-first-run","date":"2026-12-01","idea":"pantry-check","outcome":"complete","elapsed_min":8,"tokens":"not measured","gates_first_try_pass":false,"findings":[
+{"id":"EF-MV-1","severity":"P1","where":"tools/run-receipt.mjs","summary":"--blind card prints [object Object] for dependencies"},
+{"id":"EF-MV-2","severity":"P1","where":"tools/mvp-gates.mjs","summary":"scrubbed env drops PLAYWRIGHT_BROWSERS_PATH so the real web-load path fails"},
+{"id":"EF-MV-3","severity":"P1","where":"receipt","summary":"unmeasured tokens and model printed as measured (0 tokens, sonnet)"},
+{"id":"EF-MV-4","severity":"P2","where":"mvp-gates --json --out","summary":"JSON output cannot feed run-receipt --gates"},
+{"id":"EF-MV-5","severity":"P2","where":"privacy-deps","summary":"needs a reason line for every dependency incl. devDependencies"},
+{"id":"EF-MV-6","severity":"P2","where":"run-receipt --deps","summary":"rejects heading and comment lines; counts all lines as added"},
+{"id":"EF-MV-7","severity":"P2","where":"tools/mvp-sandbox.mjs init","summary":"root folder must already exist"},
+{"id":"EF-MV-8","severity":"P1","where":"building-blocks create-app v0.1.0","summary":"no npx bin, no export:web, no check-expo-go.sh, three web deps added by hand"},
+{"id":"EF-MV-9","severity":"P2","where":"ledger","summary":"tests-pre stage was a hand-written note, not independently verified"}]}

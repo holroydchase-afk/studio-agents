@@ -1,0 +1,8 @@
+typecheck | pass
+tests | pass
+web-load | pass
+expo-go | pending
+privacy-secrets | pass
+privacy-deps | pass
+privacy-licences | pass
+phone-proof | pending

@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "lane": "ui",
+  "touches": "non-live",
+  "stopped": false,
+  "stop_reason": null,
+  "stages": {
+    "staff-pm": {
+      "state": "done",
+      "model": "sonnet",
+      "tokens": 0,
+      "rounds": 0,
+      "failures": 0,
+      "bugs": {}
+    },
+    "tests-pre": {
+      "state": "done",
+      "model": "sonnet",
+      "tokens": 0,
+      "rounds": 0,
+      "failures": 0,
+      "bugs": {}
+    },
+    "build": {
+      "state": "done",
+      "model": "sonnet",
+      "tokens": 0,
+      "rounds": 0,
+      "failures": 0,
+      "bugs": {}
+    },
+    "verify": {
+      "state": "done",
+      "model": "sonnet",
+      "tokens": 0,
+      "rounds": 0,
+      "failures": 0,
+      "bugs": {},
+      "verdict": "green"
+    },
+    "pr": {
+      "state": "done",
+      "model": "sonnet",
+      "tokens": 0,
+      "rounds": 0,
+      "failures": 0,
+      "bugs": {}
+    }
+  }
+}
