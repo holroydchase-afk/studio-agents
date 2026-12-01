@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+// run-receipt: one short morning card per run, built from a pipeline-run ledger (docs/mvp-o-matic-plan.md, step 1).
+//   node tools/run-receipt.mjs --ledger L.json [--elapsed-min N] [--deps FILE] [--gates FILE] [--idea NAME]
+//                              [--out FILE] [--json] [--blind]
+//   --deps FILE   lines "name | reason" (reason required, may contain pipes, never truncated)
+//   --gates FILE  lines "name | pass|fail|pending"
+//   --blind       strips everything that could tell a grader which arm made it: models, stage names, tokens,
+//                 rounds, times, the stop reason and the verdict. Keeps idea, outcome, gate names and counts,
+//                 and the number of dependencies added.
+// Exit 0 ok, 2 usage error or unusable input (one-line reason, never a stack). Never exits 1. Plain Node, no network.
+// Writes only the --out file (atomic). Never prints ledger paths or any text from the ledger except stop_reason.
+import { readFileSync, writeFileSync, renameSync, existsSync, statSync, unlinkSync, realpathSync } from "node:fs";
+import { resolve, dirname, basename, join } from "node:path";
+
+const STAGES = ["staff-pm", "tests-pre", "build", "verify", "pr"];
+const STATES = ["pending", "started", "done", "skipped"];
+const MODELS = ["sonnet", "opus", "haiku"];
+const VERDICTS = ["green", "red", "flaky", "blocked"];
+const GATE_STATUS = ["pass", "fail", "pending"];
+const FLAGS = new Set(["ledger", "elapsed-min", "deps", "gates", "idea", "out", "json", "blind"]);
+const VALUE_FLAGS = new Set(["ledger", "elapsed-min", "deps", "gates", "idea", "out"]);
+const USAGE = "usage: run-receipt.mjs --ledger L.json [--elapsed-min N] [--deps FILE] [--gates FILE] [--idea NAME] [--out FILE] [--json] [--blind]";
+
+class Usage extends Error {}
+
+function parse(argv) {
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) throw new Usage(`unexpected argument ${JSON.stringify(a)}`);
+    const name = a.slice(2);
+    if (!FLAGS.has(name)) throw new Usage(`unknown flag --${name}`);
+    if (VALUE_FLAGS.has(name)) {
+      if (i + 1 >= argv.length || (argv[i + 1].startsWith("--") && FLAGS.has(argv[i + 1].slice(2)))) throw new Usage(`--${name} needs a value`);
+      flags[name] = argv[++i];
+    } else flags[name] = true;
+  }
+  return flags;
+}
+
+function readLedger(file) {
+  if (typeof file !== "string") throw new Usage("--ledger is required");
+  const p = resolve(file);
+  let text;
+  try {
+    if (!existsSync(p) || !statSync(p).isFile()) throw new Error("no file");
+    text = readFileSync(p, "utf8");
+  } catch { throw new Usage("ledger not found or not a readable file"); }
+  let l;
+  try { l = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { throw new Usage("ledger is not valid JSON"); }
+  const bad = (why) => new Usage(`ledger is not a usable pipeline ledger: ${why}`);
+  if (!l || typeof l !== "object" || Array.isArray(l) || !l.stages || typeof l.stages !== "object") throw bad("no stages");
+  if (l.version !== 1) throw bad(`version ${JSON.stringify(l.version)}, this tool reads version 1`);
+  if (typeof l.lane !== "string" || typeof l.touches !== "string" || typeof l.stopped !== "boolean") throw bad("lane, touches or stopped is wrong");
+  const stages = {};
+  for (const s of STAGES) {
+    const x = l.stages[s];
+    if (!x || typeof x !== "object" || !STATES.includes(x.state) || !Number.isSafeInteger(x.tokens) || !Number.isSafeInteger(x.rounds) || x.tokens < 0 || x.rounds < 0 ||
+      (x.model !== null && x.model !== undefined && !MODELS.includes(x.model))) throw bad(`stage ${s} is missing or has a bad field`);
+    if (s === "verify" && x.verdict != null && !VERDICTS.includes(x.verdict)) throw bad("the verify stage has an unknown verdict");
+    stages[s] = { state: x.state, model: x.model ?? null, tokens: x.tokens, rounds: x.rounds };
+    if (s === "verify") stages[s].verdict = x.verdict ?? null;
+  }
+  return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages };
+}
+
+function readLines(file, what) {
+  let text;
+  try { text = readFileSync(resolve(file), "utf8"); } catch { throw new Usage(`${what} file not found or unreadable`); }
+  return text.split(/\r?\n/).map((s, i) => ({ s: s.trim(), n: i + 1 })).filter((x) => x.s);
+}
+
+function readDeps(file) {
+  if (file === undefined) return [];
+  return readLines(file, "dependencies").map(({ s, n }) => {
+    const k = s.indexOf("|");
+    const name = k < 0 ? "" : s.slice(0, k).trim();
+    const reason = k < 0 ? "" : s.slice(k + 1).trim();
+    if (!name || !reason) throw new Usage(`dependency line ${n} needs "name | reason" with both filled in`);
+    return { name, reason };
+  });
+}
+
+function readGates(file) {
+  if (file === undefined) return [];
+  return readLines(file, "gates").map(({ s, n }) => {
+    const k = s.lastIndexOf("|");
+    const name = k < 0 ? "" : s.slice(0, k).trim();
+    const status = k < 0 ? "" : s.slice(k + 1).trim();
+    if (!name || !GATE_STATUS.includes(status)) throw new Usage(`gate line ${n} needs "name | pass|fail|pending"`);
+    return { name, status };
+  });
+}
+
+function elapsed(v) {
+  if (v === undefined) return null;
+  if (!/^\d+(\.\d+)?$/.test(v) || !Number.isFinite(Number(v))) throw new Usage("--elapsed-min must be a non-negative number");
+  return Number(v);
+}
+
+function outcome(l) {
+  const v = l.stages.verify.verdict;
+  const notDone = STAGES.filter((s) => l.stages[s].state !== "done" && l.stages[s].state !== "skipped");
+  if (l.stopped) return { outcome: "partial", reason: `the run was stopped: ${l.stop_reason || "no reason recorded"}` };
+  if (l.stages.verify.state !== "done") return { outcome: "partial", reason: "the run did not finish its checks" };
+  if (l.stages.pr.state !== "done") return { outcome: "partial", reason: "the run did not reach its pull request" };
+  if (notDone.length) return { outcome: "partial", reason: `${notDone.length} stage${notDone.length === 1 ? "" : "s"} did not finish` };
+  if (v !== "green") return { outcome: "partial", reason: v ? `every stage finished but the checks ended ${v}` : "every stage finished but no check verdict was recorded" };
+  return { outcome: "complete", reason: "every stage finished and the checks passed" };
+}
+
+function sameFile(a, b) {
+  const real = (f) => { try { return realpathSync(resolve(f)); } catch { return resolve(f); } };
+  return real(a) === real(b);
+}
+
+function build(flags) {
+  if (flags.out !== undefined) for (const k of ["ledger", "deps", "gates"]) if (flags[k] !== undefined && sameFile(flags.out, flags[k])) throw new Usage(`--out must not be the same file as --${k}`);
+  const l = readLedger(flags.ledger);
+  if (flags.idea !== undefined && !flags.idea.trim()) throw new Usage("--idea must not be empty");
+  const deps = readDeps(flags.deps);
+  const gates = readGates(flags.gates);
+  const el = elapsed(flags["elapsed-min"]);
+  const o = outcome(l);
+  const totals = STAGES.reduce((t, s) => ({ tokens: t.tokens + l.stages[s].tokens, rounds: t.rounds + l.stages[s].rounds }), { tokens: 0, rounds: 0 });
+  if (!Number.isSafeInteger(totals.tokens) || !Number.isSafeInteger(totals.rounds)) throw new Usage("ledger totals are too large to add exactly");
+  return {
+    idea: flags.idea !== undefined ? flags.idea.trim() : "unnamed",
+    lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: l.stop_reason,
+    stages: Object.fromEntries(STAGES.map((s) => { const { state, model, tokens, rounds } = l.stages[s]; return [s, { state, model, tokens, rounds }]; })),
+    totals,
+    verify_verdict: l.stages.verify.verdict,
+    elapsed_min: el,
+    dependencies_added: deps,
+    gates,
+    gates_passed: gates.filter((g) => g.status === "pass").length,
+    gates_failed: gates.filter((g) => g.status === "fail").length,
+    outcome: o.outcome,
+    outcome_reason: o.reason,
+  };
+}
+
+function blind(r) {
+  return {
+    idea: r.idea, outcome: r.outcome,
+    gates: r.gates, gates_passed: r.gates_passed, gates_failed: r.gates_failed,
+    dependencies_added: r.dependencies_added.length,
+  };
+}
+
+const clean = (t) => String(t).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+
+function card(r, isBlind) {
+  const out = [`# Run receipt: ${clean(r.idea)}`, "", `Outcome: **${r.outcome}**${isBlind ? "" : ` (${clean(r.outcome_reason)})`}`];
+  if (!isBlind) {
+    out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
+    out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`, "", "## Stages");
+    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens} tokens, ${x.rounds} rounds`); }
+  }
+  out.push("", "## Gates");
+  if (!r.gates.length) out.push("- none recorded");
+  for (const g of r.gates) out.push(`- ${clean(g.name)}: ${g.status}`);
+  out.push("", "## Dependencies");
+  if (isBlind) out.push(`- ${r.dependencies_added} added`);
+  else if (!r.dependencies_added.length) out.push("- none added");
+  else for (const d of r.dependencies_added) out.push(`- ${clean(d.name)}: ${clean(d.reason)}`);
+  if (!isBlind) out.push("", "## Totals", `- ${r.totals.tokens} tokens, ${r.totals.rounds} rounds`);
+  return out.join("\n") + "\n";
+}
+
+function atomicWrite(file, text) {
+  const p = resolve(file);
+  const tmp = join(dirname(p), `.${basename(p)}.tmp-${process.pid}`);
+  try { writeFileSync(tmp, text); renameSync(tmp, p); }
+  catch { try { unlinkSync(tmp); } catch { /* nothing to clean */ } throw new Usage("--out cannot be written (does its folder exist?)"); }
+  return p;
+}
+
+export function main(argv) {
+  try {
+    const flags = parse(argv);
+    const full = build(flags);
+    const isBlind = flags.blind === true;
+    const shown = isBlind ? blind(full) : full;
+    const text = flags.json === true ? JSON.stringify(shown, null, 2) + "\n" : card(full, isBlind);
+    if (flags.out !== undefined) {
+      if (!flags.out) throw new Usage("--out must not be empty");
+      process.stdout.write(`${atomicWrite(flags.out, text)}\n`);
+    } else process.stdout.write(text);
+    return 0;
+  } catch (e) {
+    if (e instanceof Usage) { process.stderr.write(`${e.message}\n${USAGE}\n`); return 2; }
+    process.stderr.write("unexpected failure: run with a valid ledger\n");
+    return 2;
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && import.meta.url.endsWith(basename(process.argv[1])))) {
+  process.exitCode = main(process.argv.slice(2));
+}
