@@ -46,7 +46,7 @@ Plan: `docs/mvp-o-matic-plan.md`. One idea at a time, in a private sandbox, with
 5. **Eval.** `node tools/mvp-eval.mjs plan|pack|tally` prepares and tallies the blind A/B (build each receipt with `run-receipt.mjs --ledger L.json --blind`; `pack` strips the rest). Never claim a lift from fewer than 6 pairs.
 
 ## Status
-`pipeline-run status --ledger L.json [--json]` shows lane, touches, each stage's state, tokens and rounds, and the verify verdict, plus one `evidence:` line for the red and green runs.
+`pipeline-run status --ledger L.json [--json]` shows lane, touches, each stage's state, tokens and rounds, and the verify verdict, plus one `evidence:` line for the red and green runs. `--json` also gives each stage `started_at`, `finished_at`, `duration_min` (raw minutes) and `duration_reason`; times come from the clock, never a flag.
 
 ## Never
 - Skip, delete or weaken a test to get green.

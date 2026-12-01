@@ -8,6 +8,10 @@
 //                 only name and status are read, detail text is never printed). Malformed JSON exits 2.
 //   Tokens: a ledger whose five stages total 0 tokens is "not measured" (card says so; --json has
 //   tokens_measured false and null token totals); "on <model>" is dropped when a stage has no model.
+//   Stage times: --json has a top-level stage_times {stage: {started_at, finished_at, duration_min, duration_reason}} read from the
+//                 ledger's per-stage started_at/finished_at (stage rows keep exactly state, model, tokens, rounds). duration_min is
+//                 raw minutes, null with a reason when a time is missing, unreadable or backwards. The card's stage line ends with
+//                 "about N min", "under a minute" (under 30 s) or "time not recorded". Never summed, never printed raw.
 //   --blind       strips everything that could tell a grader which arm made it: models, stage names, tokens,
 //                 rounds, times, the stop reason and the verdict. Keeps idea, outcome, gate names and counts,
 //                 and the number of dependencies added.
@@ -48,6 +52,27 @@ function parse(argv) {
   return flags;
 }
 
+// Stage times are read, never written: finished minus started in raw minutes, null with a reason when it cannot be told.
+// Only an ISO 8601 time with a zone is trusted; anything else (text, numbers, naive times, objects) is "unreadable", never an error.
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+const instantMs = (v) => { if (typeof v !== "string" || !ISO_INSTANT.test(v)) return null; const ms = Date.parse(v); return Number.isFinite(ms) ? ms : null; };
+function stageTime(x) {
+  const has = (v) => v !== undefined && v !== null;
+  const a = has(x.started_at) ? x.started_at : null, b = has(x.finished_at) ? x.finished_at : null;
+  const t = { started_at: a, finished_at: b, duration_min: null };
+  if (a === null && b === null) return { ...t, duration_reason: "no times recorded" };
+  if (a === null) return { ...t, duration_reason: "no start time recorded" };
+  if (b === null) return { ...t, duration_reason: "not finished yet" };
+  const sa = instantMs(a), sb = instantMs(b);
+  if (sa === null || sb === null) return { ...t, duration_reason: "a recorded time is unreadable" };
+  if (sb < sa) return { ...t, duration_reason: "finished before it started (the clock went backwards)" };
+  return { ...t, duration_min: (sb - sa) / 60000, duration_reason: null };
+}
+function timeText(t) {
+  if (t.duration_min === null) return "time not recorded";
+  return t.duration_min < 0.5 ? "under a minute" : `about ${Math.round(t.duration_min)} min`;
+}
+
 function readLedger(file) {
   if (typeof file !== "string") throw new Usage("--ledger is required");
   const p = resolve(file);
@@ -62,16 +87,17 @@ function readLedger(file) {
   if (!l || typeof l !== "object" || Array.isArray(l) || !l.stages || typeof l.stages !== "object") throw bad("no stages");
   if (l.version !== 1) throw bad(`version ${JSON.stringify(l.version)}, this tool reads version 1`);
   if (typeof l.lane !== "string" || typeof l.touches !== "string" || typeof l.stopped !== "boolean") throw bad("lane, touches or stopped is wrong");
-  const stages = {};
+  const stages = {}, times = {};
   for (const s of STAGES) {
     const x = l.stages[s];
     if (!x || typeof x !== "object" || !STATES.includes(x.state) || !Number.isSafeInteger(x.tokens) || !Number.isSafeInteger(x.rounds) || x.tokens < 0 || x.rounds < 0 ||
       (x.model !== null && x.model !== undefined && !MODELS.includes(x.model))) throw bad(`stage ${s} is missing or has a bad field`);
     if (s === "verify" && x.verdict != null && !VERDICTS.includes(x.verdict)) throw bad("the verify stage has an unknown verdict");
     stages[s] = { state: x.state, model: x.model ?? null, tokens: x.tokens, rounds: x.rounds };
+    times[s] = stageTime(x);
     if (s === "verify") stages[s].verdict = x.verdict ?? null;
   }
-  return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages, evidence: l.evidence };
+  return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages, times, evidence: l.evidence };
 }
 
 function evidenceOk(x) {
@@ -183,6 +209,7 @@ function build(flags) {
   return {
     idea: flags.idea !== undefined ? flags.idea.trim() : "unnamed",
     lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: l.stop_reason,
+    stage_times: l.times,
     stages: Object.fromEntries(STAGES.map((s) => { const { state, model, tokens, rounds } = l.stages[s]; return [s, { state, model, tokens: measured ? tokens : null, rounds }]; })),
     tokens_measured: measured,
     totals: { tokens: measured ? totals.tokens : null, rounds: totals.rounds },
@@ -214,7 +241,7 @@ function card(r, isBlind) {
     out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
     out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`);
     out.push(`Test-first: ${r.test_first.status} (${clean(r.test_first.reason)})`, "", "## Stages");
-    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}, ${x.rounds} rounds`); }
+    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}, ${x.rounds} rounds, ${timeText(r.stage_times[s])}`); }
   }
   out.push("", "## Gates");
   if (!r.gates.length) out.push("- none recorded");
