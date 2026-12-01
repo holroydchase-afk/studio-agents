@@ -94,36 +94,35 @@ const treeHash = (dir) => {
 };
 
 // ---- (a) pid reuse ----
-test("GP2-1 pid reuse: a pid whose environ carried the run token on the first read but not on the re-check (the pid was reused) is never signalled; the hung child is still timed out", { skip: !hasProc && "needs /proc (Linux)" }, () => {
-  const c = mk();
-  const fakeProc = path.join(c.base, "fakeproc");
-  fs.mkdirSync(fakeProc);
-  const fifo = path.join(c.side, "environ.fifo");
-  const reads = path.join(c.side, "reads");
-  const victimPid = path.join(c.side, "victim.pid");
-  const writerPid = path.join(c.side, "writer.pid");
-  // the writer feeds a FIFO: the first open gets a record carrying this run's token, every later open does not
-  const writer = path.join(c.side, "writer.js");
-  fs.writeFileSync(writer, `const fs=require('fs');let i=0;const tok=process.env.MVP_GATES_RUN;\nfor(;;){const first=i++===0;fs.writeFileSync(${q(fifo)},first?'PATH=/bin\\0MVP_GATES_RUN='+tok+'\\0':'PATH=/bin\\0HOME=/nobody\\0');fs.appendFileSync(${q(reads)},first?'1':'2');}\n`);
-  const script = path.join(c.side, "g1.js");
-  fs.writeFileSync(script, [
-    "const fs=require('fs'),cp=require('child_process');",
-    `cp.execFileSync('mkfifo',[${q(fifo)}]);`,
-    // an innocent bystander: its own process group, and an environment with no token
-    `const v=cp.spawn('sleep',['300'],{detached:true,stdio:'ignore',env:{PATH:process.env.PATH}});v.unref();fs.writeFileSync(${q(victimPid)},String(v.pid));`,
-    `const d=${q(fakeProc)}+'/'+v.pid;fs.mkdirSync(d);fs.symlinkSync(${q(fifo)},d+'/environ');`,
-    `const w=cp.spawn(process.execPath,[${q(writer)}],{detached:true,stdio:'ignore'});w.unref();fs.writeFileSync(${q(writerPid)},String(w.pid));`,
-    "setTimeout(()=>{},300000);",
-  ].join("\n"));
-  fs.writeFileSync(path.join(c.app, "package.json"), JSON.stringify({ name: "x", scripts: { typecheck: `node ${script}`, test: OKS, "export:web": OKS } }));
-  const j = jg(c.app, { env: { MVP_GATES_TIMEOUT_MS: "1500", MVP_GATES_PROC: fakeProc } });
-  const v = readPid(victimPid), w = readPid(writerPid);
-  for (const p of [v, w]) if (p > 0) sleepers.add(p);
-  assert.ok(v > 0 && w > 0, "the child never started the bystander and the FIFO writer");
-  assert.match(j.typecheck.detail, /time ?out/i);
-  const nReads = (fs.existsSync(reads) ? fs.readFileSync(reads, "utf8") : "").length;
-  assert.ok(nReads >= 2, `the sweep read the candidate's environ ${nReads} time(s): it must re-read it right before signalling`);
-  assert.equal(gone(v), false, "the sweep SIGKILLed a pid whose environ no longer carried the run token (pid reuse)");
+// Black-box simulation is impossible under the strict MVP_GATES_PROC seam (PS-R3: regular files only), so the sweep's reader is
+// injected (sweep(token, read)). The sweep must read a candidate's environ again right before SIGKILL.
+test("GP2-1 pid reuse: a pid whose environ carried the run token on the first read but not on the re-check (the pid was reused) is never signalled", { skip: !hasProc && "needs /proc (Linux)" }, async () => {
+  const { sweep } = await import(GATES);
+  const mkVictim = (name) => {
+    const fakeProc = path.join(tmp, `fakeproc-${name}`);
+    fs.mkdirSync(fakeProc);
+    const v = spawn("sleep", ["300"], { detached: true, stdio: "ignore", env: { PATH: process.env.PATH } });
+    v.unref();
+    sleepers.add(v.pid);
+    fs.mkdirSync(path.join(fakeProc, String(v.pid)));
+    fs.writeFileSync(path.join(fakeProc, String(v.pid), "environ"), "x");
+    return { fakeProc, pid: v.pid };
+  };
+  const run = (fakeProc, read) => {
+    const old = process.env.MVP_GATES_PROC;
+    process.env.MVP_GATES_PROC = fakeProc;
+    try { sweep("tok", read); } finally { if (old === undefined) delete process.env.MVP_GATES_PROC; else process.env.MVP_GATES_PROC = old; }
+  };
+  const reused = mkVictim("reused");
+  let calls = 0;
+  run(reused.fakeProc, () => (++calls === 1 ? "PATH=/bin\0MVP_GATES_RUN=tok\0" : "PATH=/bin\0HOME=/nobody\0"));
+  assert.ok(calls >= 2, `the sweep read the candidate's environ ${calls} time(s): it must re-read it right before signalling`);
+  assert.equal(gone(reused.pid), false, "the sweep SIGKILLed a pid whose environ no longer carried the run token (pid reuse)");
+  // control: a pid that still carries the token on both reads is killed
+  const owned = mkVictim("owned");
+  run(owned.fakeProc, () => "PATH=/bin\0MVP_GATES_RUN=tok\0");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(gone(owned.pid), true, "a pid that still carries the run token on both reads must be killed");
 });
 
 // ---- (b) dist swap race ----

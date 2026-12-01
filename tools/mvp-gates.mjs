@@ -8,8 +8,8 @@
 // Children: only `npm run typecheck|test|export:web --ignore-scripts` and scripts/check-expo-go.sh, spawned with argv
 // arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only) plus a random MVP_GATES_RUN token, detached so a
 // timeout kills the whole group; on a timeout and on a normal exit we also sweep /proc/*/environ (dir: MVP_GATES_PROC, for tests)
-// and SIGKILL every process that carries that child's token, so a setsid grandchild cannot outlive it (the group kill stays the
-// fallback where /proc is absent; the token is never printed or written). The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
+// and SIGKILL every process that carries that child's token: best effort on Linux (a grandchild that clears its environment or rewrites its environ escapes; the group kill stays the
+// fallback where /proc is absent; the token is never printed or written). MVP_GATES_PROC is honoured only for a directory outside the app, owned by us and not group/world-writable. The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
 // when set, so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
 // GP2 (docs/product/SPEC-GATES-P2.md): (a) the sweep re-reads a pid's environ right before each SIGKILL, so a pid reused after the
 // first read is not signalled; the group kill process.kill(-pid) is only sent while the child is still unreaped (timeout path), and
@@ -23,7 +23,7 @@
 // default export is async ({file, url}) => ({ok, errors?})) or, if resolvable, playwright (chromium on that url, every
 // request to another origin aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
-import { readFileSync, writeFileSync, copyFileSync, mkdirSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync, fstatSync, copyFileSync, mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "node:child_process";
@@ -59,19 +59,19 @@ const SECRET_LINE = [
   R("google-api-key", /AIza[0-9A-Za-z_-]{35}/),
   R("gitlab-token", /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/),
   R("huggingface-token", /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/),
-  R("url-password", /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/), // user:password@host
-  R("jwt", /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/),
+  R("url-password", /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/), // user:password@host
+  R("jwt", /(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/),
 ];
 // built output is minified, so the loose keyword rule would trip on code: bare token shapes plus an inlined EXPO_PUBLIC secret
 // Expo inlines EXPO_PUBLIC_ values and drops the name, so a key-named string literal of 16+ key characters counts too
-const DIST_LINE = [...SECRET_LINE.slice(1), R("expo-public-secret", /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i), R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i)];
+const DIST_LINE = [...SECRET_LINE.slice(1), R("expo-public-secret", /EXPO_PUBLIC_\w{0,64}(KEY|TOKEN|SECRET|PASSWORD)\w{0,64}["']?\s*[:=]\s*["']?[^\s"']{8,}/i), R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i)];
 
 // Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
 // Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
 // Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
 const JOIN_SPAN = 512;
-const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]$/i;
-const KEY_QUOTED = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]\s*["'`][^\s"'`]{8,}/i;
+const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]{0,64}["']?\s*[:=]$/i;
+const KEY_QUOTED = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]{0,64}["']?\s*[:=]\s*["'`][^\s"'`]{8,}/i;
 function joinStep(cur, next) {
   const a = cur.slice(-JOIN_SPAN).trimEnd(), b = next.slice(0, JOIN_SPAN);
   const last = a.slice(-1);
@@ -148,22 +148,49 @@ function scrubbedEnv(home, extra) {
   return env;
 }
 
-// kill every process whose environ carries this run's token (never ourselves); a process we cannot read is skipped
-function sweep(token) {
-  const dir = process.env.MVP_GATES_PROC || "/proc";
+let appRoot = null; // set by main: a fake proc dir may not live inside the app (the app's children could plant entries there)
+// the directory to sweep: MVP_GATES_PROC only if it is a real directory outside the app, owned by us, not group/world-writable
+function procDir() {
+  const want = process.env.MVP_GATES_PROC;
+  if (!want) return "/proc";
+  try {
+    const real = realpathSync(want);
+    const st = statSync(real);
+    if (!st.isDirectory() || typeof process.getuid !== "function" || st.uid !== process.getuid() || (st.mode & 0o022) !== 0) return "/proc";
+    if (appRoot && inside(appRoot, real)) return "/proc";
+    return real;
+  } catch { return "/proc"; }
+}
+
+// the environ of one pid as text, or null: a regular file only (lstat), opened without following links or blocking
+function readEnviron(file) {
+  let fd;
+  try {
+    const st = lstatSync(file);
+    if (!st.isFile()) return null;
+    fd = openSync(file, fsc.O_RDONLY | (fsc.O_NONBLOCK || 0) | (fsc.O_NOFOLLOW || 0));
+    if (!fstatSync(fd).isFile()) return null;
+    return readFileSync(fd, "latin1");
+  } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// kill every process whose environ carries this run's token (never ourselves or our parent, never pid 0 or 1); a process we cannot read is skipped
+// `read` is injectable so tests can simulate a pid reused between the two reads (GP2-1); it is not reachable from the CLI or env
+export function sweep(token, read = readEnviron) {
+  const dir = procDir();
   const want = `MVP_GATES_RUN=${token}`;
   for (let pass = 0; pass < 3; pass++) {
     let killed = 0, names;
     try { names = readdirSync(dir); } catch { return; }
     for (const name of names) {
-      if (!/^[0-9]+$/.test(name) || Number(name) === process.pid) continue;
-      try {
-        const carries = () => readFileSync(join(dir, name, "environ"), "latin1").split("\0").includes(want);
-        if (!carries()) continue;
-        if (!carries()) continue; // re-check right before the signal: the pid may have exited and been reused by an unrelated process
-        process.kill(Number(name), "SIGKILL");
-        killed++;
-      } catch { /* unreadable or already gone */ }
+      if (!/^[1-9][0-9]{0,6}$/.test(name)) continue; // plain decimal, no leading zero: "0" and "00" would signal a whole group
+      const pid = Number(name);
+      if (pid <= 1 || pid > 4194304 || pid === process.pid || pid === process.ppid) continue;
+      const env = read(join(dir, name, "environ"));
+      if (env === null || !env.split("\0").includes(want)) continue;
+      const again = read(join(dir, name, "environ")); // re-check right before the signal: the pid may have exited and been reused by an unrelated process
+      if (again === null || !again.split("\0").includes(want)) continue;
+      try { process.kill(pid, "SIGKILL"); killed++; } catch { /* already gone */ }
     }
     if (!killed) return;
   }
@@ -252,6 +279,7 @@ function startDistServer(distDir) {
     const server = createServer((req, res) => {
       const fail = (code, extra) => { res.writeHead(code, { "Content-Type": "text/plain", "Content-Length": "0", "Cache-Control": "no-store", ...extra }); res.end(); };
       try {
+        if (req.headers.host !== `127.0.0.1:${server.address().port}`) return fail(421); // DNS rebinding: only the exact loopback host
         if (req.method !== "GET" && req.method !== "HEAD") return fail(405, { Allow: "GET, HEAD" });
         const parts = distParts(req.url || "");
         if (!parts) return fail(400);
@@ -462,7 +490,7 @@ function scanTree(root, res, isApp, base = root, out = []) {
       }
       if (e.isFile()) {
         const rules = scanFile(p, res);
-        if (rules.length) out.push({ path: relative(base, p).split(sep).join("/").replace(/[\x00-\x1f\x7f]/g, "?"), rules });
+        if (rules.length) out.push({ path: relative(base, p).split(sep).join("/"), rules });
       }
     }
   };
@@ -470,7 +498,16 @@ function scanTree(root, res, isApp, base = root, out = []) {
   return out;
 }
 
-const LIST_MAX = 50;
+const LIST_MAX = 50, PATH_MAX = 80, LIST_BYTES = 7000;
+const PATH_RULES = [...SECRET_LINE, ...DIST_LINE.slice(SECRET_LINE.length - 1)];
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff;()]/g;
+// a path as shown: a segment that looks like a secret is replaced, controls and list punctuation become "?", capped at 80 characters
+function shownPath(p) {
+  let t = p.split("/").map((seg) => (PATH_RULES.some((re) => re.test(seg)) ? "[redacted-name]" : seg)).join("/");
+  t = t.replace(UNSAFE, "?").replace(/\+(?=\d+ more)/g, "?");
+  if (t.length > PATH_MAX) { t = t.slice(0, PATH_MAX - 3); if (/[\ud800-\udbff]$/.test(t)) t = t.slice(0, -1); t += "..."; }
+  return t;
+}
 function gateSecrets(app, exportHash) {
   if (exportHash && safeHash(join(app, "dist")) !== exportHash) return { status: "fail", detail: `${CHANGED}: it is not the tree the web-load gate checked, so it was not vouched for` };
   const src = scanTree(app, SECRET_LINE, true);
@@ -478,8 +515,15 @@ function gateSecrets(app, exportHash) {
   const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false, app) : [];
   const all = [...src, ...built].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
   if (!all.length) return { status: "pass", detail: "no token-shaped text found" };
-  const list = all.slice(0, LIST_MAX).map((f) => `${f.path} (${f.rules.join(", ")})`);
-  if (all.length > LIST_MAX) list.push(`+${all.length - LIST_MAX} more`);
+  const list = [];
+  let bytes = 0;
+  for (const f of all.slice(0, LIST_MAX)) {
+    const e = `${shownPath(f.path)} (${f.rules.join(", ")})`;
+    bytes += Buffer.byteLength(e) + 2;
+    if (bytes > LIST_BYTES) break;
+    list.push(e);
+  }
+  if (all.length > list.length) list.push(`+${all.length - list.length} more`);
   return { status: "fail", detail: `${all.length} file(s) look like they hold a secret (values not shown)${built.length ? `, ${built.length} in the built output` : ""}: ${list.join("; ")}` };
 }
 
@@ -647,6 +691,7 @@ export async function main(argv) {
     const { runs, timeout, loader } = checkArgs(flags);
     const { app, pkg } = loadApp(flags);
     killSwitch(app);
+    appRoot = app;
     const out = checkOut(flags, app);
     scratch = mkdtempSync(join(tmpdir(), "mvp-gates-h-"));
     childHome = scratch;

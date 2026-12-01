@@ -23,9 +23,9 @@ const FILE_MAX = 1024 * 1024;
 const MIN_N = 6;
 
 const SECRET_LINE = [
-  /(api[_-]?key|secret|token|passw(?:or)?d|pwd)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?\S{8,}/i,
+  /(api[_-]?key|secret|token|passw(?:or)?d|pwd)[A-Za-z0-9_-]{0,64}["']?\s*[:=]\s*["']?\S{8,}/i,
   /(?<![A-Za-z0-9])[sr]k_test_[A-Za-z0-9]{16,}/,
-  /(?<![A-Za-z0-9_])re_(?=[A-Za-z_]*[0-9])(?=[A-Za-z0-9_]*[A-Z])[A-Za-z0-9_]{24,}/,
+  /(?<![A-Za-z0-9_])re_(?=[A-Za-z_]{0,63}[0-9])(?=[A-Za-z0-9_]{0,63}[A-Z])[A-Za-z0-9_]{24,}/,
   /(?<![A-Za-z0-9])sbp_[0-9a-f]{40}/,
   /(?<![A-Za-z0-9])sb_secret_[A-Za-z0-9_-]{20,}/,
   /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
@@ -33,7 +33,7 @@ const SECRET_LINE = [
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
   /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9_-]{20,}/,
   /Bearer\s+[A-Za-z0-9._~+\/=-]{20,}/i,
-  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{4,}@/,
+  /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:\/@]+:[^\s@\/]{4,}@/,
   /hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
   /gh[pousr]_[A-Za-z0-9]{30,}/,
@@ -44,7 +44,7 @@ const SECRET_LINE = [
   /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
   /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
   /AIza[0-9A-Za-z_-]{35}/,
-  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+  /(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 
 // Words that would tell a grader which arm or model made a packet (matched as whole words, any case).

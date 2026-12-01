@@ -1,9 +1,9 @@
 // Secret-line patterns shared by mvp-intake (Node) and mvp-front-door (browser-safe).
 // Pure module: imports nothing and touches no runtime globals. One list, never copied.
 export const SECRET_LINE = [
-  /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
+  /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]{0,64}["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
   /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
+  /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
   /glpat-[A-Za-z0-9_-]{20,}/,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
   /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
@@ -17,14 +17,14 @@ export const SECRET_LINE = [
   /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
   /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
   /AIza[0-9A-Za-z_-]{35}/,
-  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+  /(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 
 // Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
 // Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
 // Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
 const JOIN_SPAN = 512;
-const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]$/i;
+const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]{0,64}["']?\s*[:=]$/i;
 export function joinStep(cur, next) {
   const a = cur.slice(-JOIN_SPAN).trimEnd(), b = next.slice(0, JOIN_SPAN);
   const last = a.slice(-1);
