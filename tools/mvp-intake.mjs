@@ -12,7 +12,9 @@
 // stderr, never a stack. Plain Node, no network, no processes, never a model. Writes only inside DIR/ideas/<slug>
 // and one short-lived lock folder in DIR. Never follows a symlink. Secret values are never printed.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { resolve, join, basename } from "node:path";
+import { resolve, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SECRET_LINE } from "./secret-patterns.mjs";
 
 const MARKER = ".mvp-sandbox.json";
 const KILL = join(".claude", "agents.off");
@@ -23,6 +25,8 @@ const IDEA_MAX = 20 * 1024;
 const REC_MAX = 64 * 1024;
 const REASON_MAX = 300;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+// Windows device names, any case, also with a dot and extension (CON.txt)
+const DEVICE = /^(con|prn|aux|nul|conin|conout|com[0-9]|lpt[0-9])(\..*)?$/i;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const STATES = new Set(["queued", "started", "finished", "aborted"]);
 const DAY = 86400000;
@@ -38,7 +42,6 @@ class Refused extends Error {}
 // Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
 const JOIN_SPAN = 512;
 const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]$/i;
-const KEY_QUOTED = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]\s*["'`][^\s"'`]{8,}/i;
 function joinStep(cur, next) {
   const a = cur.slice(-JOIN_SPAN).trimEnd(), b = next.slice(0, JOIN_SPAN);
   const last = a.slice(-1);
@@ -61,25 +64,7 @@ function joinedViews(lines, i) {
   return out;
 }
 
-const SECRET_LINE = [
-  /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
-  /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
-  /glpat-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
-  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
-  /hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
-  /gh[pousr]_[A-Za-z0-9]{30,}/,
-  /github_pat_[A-Za-z0-9_]{20,}/,
-  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}/,
-  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/,
-  /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
-  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
-  /AIza[0-9A-Za-z_-]{35}/,
-  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-];
+export { SECRET_LINE };
 
 const FLAGS = {
   check: { value: ["idea-file"], bool: [] },
@@ -134,7 +119,7 @@ function killSwitch(root) {
 }
 
 function checkSlug(slug) {
-  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug)) {
+  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug) || DEVICE.test(slug)) {
     throw new Usage("the idea name must be 3 to 40 lowercase letters, digits and single hyphens, and not a reserved name");
   }
   return slug;
@@ -252,8 +237,9 @@ function skeleton(i) {
 }
 
 function slugFromTitle(title) {
+  if (DEVICE.test(title.trim())) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
   let s = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
-  if (s.length < 3 || RESERVED.has(s)) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
+  if (s.length < 3 || RESERVED.has(s) || DEVICE.test(s)) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
   return s;
 }
 
@@ -481,6 +467,6 @@ export function main(argv) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && import.meta.url.endsWith(basename(process.argv[1])))) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   process.exitCode = main(process.argv.slice(2));
 }
