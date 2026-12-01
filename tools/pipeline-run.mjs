@@ -11,13 +11,20 @@
 //   resume --ledger F                         clears a "plan-limit" stop only
 //   class  --ledger F --files a,b,c [--feedback] [--json]
 //   status --ledger F [--json]
+//   prove  red|green --ledger F [--root DIR] -- CMD [ARGS...]   test-first evidence (docs/product/SPEC-TEST-FIRST-EVIDENCE.md)
 //
 // Stages in order: staff-pm, tests-pre, build, verify, pr. docs and config lanes skip tests-pre and build.
 // Exit 0 pass, 1 tripped (one reason per line on stderr), 2 usage error or unreadable input.
 // The only file ever written is the ledger (JSON). --root is only where DIR/.claude/agents.off is looked for.
+// prove runs CMD (no shell, in --root or ".", 10 minute cap, output discarded) and records {exit, passed, command, state, sha, at}
+// under the ledger's top-level evidence.red or evidence.green. red needs tests-pre started and build not started; green needs build
+// done. It exits 0 whenever evidence was recorded, whatever the command's own exit was; a command that cannot start records
+// exit null, passed false. run-receipt reads this evidence to report test-first honestly.
 // Needs check-spec.mjs and check-qa-report.mjs beside it.
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { resolve, basename } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { checkSpec, LANES, TOUCHES } from "./check-spec.mjs";
 import { checkQaReport } from "./check-qa-report.mjs";
 import { checkMerge } from "./feedback-merge-check.mjs";
@@ -46,20 +53,23 @@ const USAGE = [
   "       pipeline-run.mjs stop --ledger F --reason TEXT | resume --ledger F",
   "       pipeline-run.mjs class --ledger F --files a,b,c [--feedback] [--json]",
   "       pipeline-run.mjs status --ledger F [--json]",
+  "       pipeline-run.mjs prove red|green --ledger F [--root DIR] -- CMD [ARGS...]",
   `stages: ${STAGES.join(", ")}`,
 ].join("\n");
 
 function parse(argv) {
   const flags = {}, pos = [];
+  let cmd = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "--") { cmd = argv.slice(i + 1); break; } // everything after -- belongs to the command
     if (a === "--json" || a === "--feedback") flags[a.slice(2)] = true;
     else if (a.startsWith("--")) {
       if (i + 1 >= argv.length) throw new Usage(`${a} needs a value`);
       flags[a.slice(2)] = argv[++i];
     } else pos.push(a);
   }
-  return { flags, pos };
+  return { flags, pos, cmd };
 }
 
 function need(flags, name) {
@@ -295,6 +305,52 @@ function cmdClass({ flags }, out) {
   return r.class;
 }
 
+const EVIDENCE_CAP_MS = 10 * 60 * 1000;
+
+function gitOut(root, args) {
+  const r = spawnSync("git", ["-c", "core.quotepath=off", ...args], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return r.error || r.status !== 0 ? null : r.stdout;
+}
+
+function treeState(root) {
+  const sha = (gitOut(root, ["rev-parse", "HEAD"]) || "").trim() || null;
+  const diff = gitOut(root, ["diff", "HEAD"]) || "";
+  const untracked = gitOut(root, ["ls-files", "--others", "--exclude-standard"]) || "";
+  const state = createHash("sha1").update(`${sha}\0${diff}\0${untracked}`).digest("hex");
+  return { sha, state };
+}
+
+function cmdProve({ flags, pos, cmd }) {
+  const kind = pos[0];
+  if (kind !== "red" && kind !== "green") throw new Usage(`prove needs red or green, got ${JSON.stringify(kind)}`);
+  if (!cmd || !cmd.length || !cmd[0]) throw new Usage("prove needs a command after --");
+  const { ledger } = loadLedger(flags);
+  killSwitch(flags);
+  if (ledger.stopped) throw new Tripped(`run is stopped (${ledger.stop_reason})`);
+  const tp = ledger.stages["tests-pre"].state, bd = ledger.stages.build.state;
+  if (kind === "red") {
+    if (tp !== "started" && tp !== "done") throw new Tripped(`prove red needs tests-pre started, but tests-pre is ${tp}`);
+    if (bd !== "pending") throw new Tripped(`prove red must run before build starts, but build is ${bd}`);
+  } else if (bd !== "done") throw new Tripped(`prove green needs build done, but build is ${bd}`);
+  const root = resolve(typeof flags.root === "string" ? flags.root : ".");
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: root, stdio: "ignore", shell: false, timeout: EVIDENCE_CAP_MS });
+  const exit = r.error || r.signal || typeof r.status !== "number" ? null : r.status;
+  const { sha, state } = treeState(root);
+  const record = { exit, passed: exit === 0, command: cmd.join(" "), state, sha, at: new Date().toISOString() };
+  const fresh = loadLedger(flags); // the command may have taken minutes: write into the ledger as it is now
+  if (!fresh.ledger.evidence || typeof fresh.ledger.evidence !== "object" || Array.isArray(fresh.ledger.evidence)) fresh.ledger.evidence = {};
+  fresh.ledger.evidence[kind] = record;
+  save(fresh.path, fresh.ledger);
+  return `${kind} evidence recorded: ${exit === null ? "did not run to completion" : exit === 0 ? "passed" : `failed with exit ${exit}`}`;
+}
+
+function evidenceLine(ev) {
+  const part = (k) => { const x = ev && typeof ev === "object" && !Array.isArray(ev) ? ev[k] : null; return x && typeof x === "object" ? (x.passed === true ? "passed" : x.exit === null ? "did not finish" : "failed") : null; };
+  const red = part("red"), green = part("green");
+  if (!red && !green) return "evidence: none recorded";
+  return `evidence: red ${red ? `${red}` : "none"}, green ${green ? `${green}` : "none"}`;
+}
+
 function cmdStatus({ flags }, out) {
   const { ledger } = loadLedger(flags);
   const stages = {};
@@ -302,10 +358,11 @@ function cmdStatus({ flags }, out) {
   out.json = { lane: ledger.lane, touches: ledger.touches, stopped: ledger.stopped, stop_reason: ledger.stop_reason, stages };
   const lines = [`lane ${ledger.lane}, touches ${ledger.touches}, ${ledger.stopped ? `STOPPED (${ledger.stop_reason})` : "running"}`];
   for (const s of STAGES) { const x = stages[s]; lines.push(`${s.padEnd(10)} ${x.state.padEnd(8)} ${String(x.model || "-").padEnd(7)} tokens ${x.tokens} rounds ${x.rounds}${s === "verify" ? ` verdict ${x.verdict || "-"}` : ""}`); }
+  lines.push(evidenceLine(ledger.evidence));
   return lines.join("\n");
 }
 
-const COMMANDS = { init: cmdInit, start: cmdStart, done: cmdDone, round: cmdRound, stop: cmdStop, resume: cmdResume, class: cmdClass, status: cmdStatus };
+const COMMANDS = { init: cmdInit, start: cmdStart, done: cmdDone, round: cmdRound, stop: cmdStop, resume: cmdResume, class: cmdClass, status: cmdStatus, prove: cmdProve };
 
 export function main(argv) {
   const [cmd, ...rest] = argv;
