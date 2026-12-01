@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // mvp-sandbox: a zero-tap place to build MVP ideas (docs/mvp-o-matic-plan.md, sections 2 and 3, steps 2 and 4).
 // One PRIVATE sandbox repo, a folder per idea (ideas/<slug>/); a folder graduates to its own repo later.
-//   node tools/mvp-sandbox.mjs init --root DIR --private-confirmed   (creates DIR and parents if missing; refuses a file or symlink)
+//   node tools/mvp-sandbox.mjs init --root DIR --private-confirmed   (creates DIR itself if missing, never its parents; refuses a file or symlink)
 //   node tools/mvp-sandbox.mjs new SLUG --root DIR [--idea-file F]
 //   node tools/mvp-sandbox.mjs status --root DIR [--json]
 //   node tools/mvp-sandbox.mjs graduate SLUG --root DIR --to NEWDIR
@@ -19,6 +19,8 @@ const RESERVED = new Set(["ideas", "node_modules", "git", "con", "nul", "aux", "
 const IDEA_MAX = 20 * 1024;
 const FILE_MAX = 5 * 1024 * 1024;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+// Windows device names, any case, also with a dot and extension (CON.txt)
+const DEVICE = /^(con|prn|aux|nul|conin|conout|com[0-9]|lpt[0-9])(\..*)?$/i;
 
 class Usage extends Error {}
 class Refused extends Error {}
@@ -82,7 +84,7 @@ function killSwitch(root) {
 }
 
 function checkSlug(slug) {
-  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug)) {
+  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug) || DEVICE.test(slug)) {
     throw new Usage("the idea name must be 3 to 40 lowercase letters, digits and single hyphens, and not a reserved name");
   }
   return slug;
@@ -123,8 +125,8 @@ function readIdea(file) {
   return text;
 }
 
-// init alone may create a missing --root (and its parents). Nothing is created before --private-confirmed is checked,
-// and a symlink anywhere on the way (the root itself, live or dangling, or the nearest existing parent) is refused.
+// init alone may create a missing --root, and only that folder: its parent must already exist. Nothing is created before
+// --private-confirmed is checked, and a symlink (the root itself, live or dangling, or its parent) is refused.
 function initRoot(flags) {
   if (typeof flags.root !== "string" || !flags.root) throw new Usage("--root is required");
   if (flags["private-confirmed"] !== true) throw new Usage("init needs --private-confirmed: the owner must confirm this repo is private");
@@ -136,19 +138,13 @@ function initRoot(flags) {
     if (!st.isDirectory()) throw new Usage("--root exists and is not a folder");
     return root;
   }
-  let up = dirname(root);
-  for (;;) {
-    let u = null;
-    try { u = lstatSync(up); } catch { /* keep climbing */ }
-    if (u) {
-      if (u.isSymbolicLink() || realpathSync(up) !== up) throw new Refused("--root sits under a symlink: init does not follow links");
-      if (!u.isDirectory()) throw new Usage("a parent of --root is not a folder");
-      break;
-    }
-    if (dirname(up) === up) break;
-    up = dirname(up);
-  }
-  try { mkdirSync(root, { recursive: true }); } catch { throw new Usage("could not create the sandbox folder (--root)"); }
+  const up = dirname(root);
+  let u = null;
+  try { u = lstatSync(up); } catch { /* missing: refused below */ }
+  if (!u) throw new Usage("the parent folder of --root does not exist: init creates only --root itself");
+  if (u.isSymbolicLink() || realpathSync(up) !== up) throw new Refused("--root sits under a symlink: init does not follow links");
+  if (!u.isDirectory()) throw new Usage("the parent of --root is not a folder");
+  try { mkdirSync(root); } catch { throw new Usage("could not create the sandbox folder (--root)"); }
   return root;
 }
 
