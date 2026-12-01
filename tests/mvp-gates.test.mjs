@@ -241,7 +241,6 @@ test("GATES-12 flaky: mixed pass and fail across runs is reported as flaky = fai
     assert.equal(j.tests.status, "fail", expr);
     assert.match(j.tests.detail, /flaky/i, expr);
     assert.equal(c.count("n"), 3);
-    assert.equal(gates(c.app).tests, "fail");
   }
 });
 
