@@ -40,11 +40,18 @@ test("FDS-21 own lockfile path: apps/front-door/package-lock.json, none at the r
   assert.ok(!existsSync(join(root, "package-lock.json")), "no root lockfile");
 });
 
-test("FDS-21 pins @holroyd/building-blocks by a full 40-hex commit, never main or a tag", () => {
+const BB_PIN = /^github:holroydchase-afk\/building-blocks#(?:[0-9a-f]{40}|v0\.2\.0)$/;
+
+test("FDS-21 pins @holroyd/building-blocks by a full 40-hex commit or the tag v0.2.0, never main", () => {
   const pkg = JSON.parse(read(join(APP, "package.json")));
   const spec = (pkg.dependencies ?? {})["@holroyd/building-blocks"];
   assert.ok(spec, "@holroyd/building-blocks is not a dependency");
-  assert.match(spec, /^github:holroydchase-afk\/building-blocks#[0-9a-f]{40}$/, `got ${spec}`);
+  assert.match(spec, BB_PIN, `got ${spec}`);
+});
+
+test("FDS-21 M2.3 package.json pins the tag github:holroydchase-afk/building-blocks#v0.2.0 (the tag now exists)", () => {
+  const pkg = JSON.parse(read(join(APP, "package.json")));
+  assert.equal((pkg.dependencies ?? {})["@holroyd/building-blocks"], "github:holroydchase-afk/building-blocks#v0.2.0");
 });
 
 test("FDS-21 no token or backend URL anywhere in apps/front-door sources", () => {
@@ -76,8 +83,9 @@ test("FDS-24 the production adapter file exists and never imports the fake chat 
 });
 
 test("FDS-24 first screen source contains the exact words 'Demo: this runs a pretend pipeline.'", () => {
-  const hits = appSources().filter((p) => read(p).includes("Demo: this runs a pretend pipeline."));
-  assert.ok(hits.length > 0, "the demo banner words are not in any apps/front-door source");
+  // UX-R1: the words live in the first card (src/flow.ts), not in a Banner; App.tsx may also carry them but a Banner is gone.
+  const hits = appSources().filter((p) => /[\\/]src[\\/](flow\.ts|App\.tsx)$/.test(p) && read(p).includes("Demo: this runs a pretend pipeline."));
+  assert.ok(hits.some((p) => /flow\.ts$/.test(p)), "the demo words are not in the first card source (src/flow.ts)");
 });
 
 test("FDS-21 metro.config.js uses watchFolders with ../../tools", () => {
