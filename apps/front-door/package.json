@@ -1,0 +1,25 @@
+{
+  "name": "front-door",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The front door app (M2.2): a chat screen from Building Blocks over the pretend pipeline.",
+  "main": "index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "export:web": "expo export --platform web"
+  },
+  "dependencies": {
+    "@holroyd/building-blocks": "github:holroydchase-afk/building-blocks#c94ac595699e05d208bc22cfdef6dedfd1a933ed",
+    "expo": "~58.0.19",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.0",
+    "react-native-safe-area-context": "~5.10.1",
+    "react-native-web": "~0.21.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  }
+}

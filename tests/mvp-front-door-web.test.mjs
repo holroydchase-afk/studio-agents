@@ -195,3 +195,47 @@ test("FDS-22b two submits of the same title through an undefined-returning creat
   assert.notEqual(a.id, b.id);
   assert.equal(files.size, 2);
 });
+
+// M2.2: under Metro `process` exists but `process.argv` is undefined. The CLI entry guard must not throw on load.
+// FDS-23 is loaded in a vm context whose process object has no argv. FDS_MODULE_OVERRIDE lets qa-tdd point the
+// same check at a temp copy of the module to prove the test is red against the old `process.argv[1]` line.
+function loadWithArgvlessProcess(file) {
+  const script = `
+    import vm from "node:vm";
+    import { readFileSync } from "node:fs";
+    import { fileURLToPath, pathToFileURL } from "node:url";
+    import { resolve, dirname } from "node:path";
+    const entry = ${JSON.stringify(file)};
+    const ctx = vm.createContext({ TextEncoder, TextDecoder, URL, process: {} });
+    const mods = new Map();
+    const load = (f) => {
+      if (mods.has(f)) return mods.get(f);
+      const m = new vm.SourceTextModule(readFileSync(f, "utf8"), { context: ctx, identifier: pathToFileURL(f).href });
+      mods.set(f, m);
+      return m;
+    };
+    const linker = (spec, ref) => {
+      if (!spec.startsWith(".")) throw new Error("cannot link " + spec);
+      return load(resolve(dirname(fileURLToPath(ref.identifier)), spec));
+    };
+    const out = { hasArgv: vm.runInContext("typeof process.argv", ctx) };
+    try {
+      const m = load(entry);
+      await m.link(linker);
+      await m.evaluate();
+      out.restateOk = m.namespace.restate("A tiny app for my dad.").ok;
+    } catch (e) { out.error = String(e && e.message || e); }
+    process.stdout.write(JSON.stringify(out));
+  `;
+  const r = spawnSync(process.execPath, ["--experimental-vm-modules", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+test("FDS-23 the module loads in a context whose process object has no argv (Metro), without throwing, and restate still works", () => {
+  const file = process.env.FDS_MODULE_OVERRIDE || ENTRY;
+  const out = loadWithArgvlessProcess(file);
+  assert.equal(out.hasArgv, "undefined", "the context's process must lack argv");
+  assert.equal(out.error, undefined, `loading must not throw when process.argv is undefined: ${out.error}`);
+  assert.equal(out.restateOk, true);
+});

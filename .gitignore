@@ -2,3 +2,6 @@ plugins/studio/evals/results/
 evals/ux-build/results/.shots/
 
 templates/lint/node_modules/
+apps/front-door/node_modules/
+apps/front-door/dist/
+apps/front-door/.expo/
