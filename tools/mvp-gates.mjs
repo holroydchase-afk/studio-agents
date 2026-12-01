@@ -12,22 +12,27 @@
 // default export is async ({file}) => ({ok, errors?})) or, if resolvable, playwright (chromium on file://, network
 // aborted; unverified in CI, QA-R2). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
-import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname, basename, relative, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 const NAMES = ["typecheck", "tests", "web-load", "expo-go", "privacy-secrets", "privacy-deps", "privacy-licences", "phone-proof"];
 const VALUE_FLAGS = new Set(["app", "runs", "out"]);
 const BOOL_FLAGS = new Set(["json", "expo-token-present"]);
 const DEFAULT_TIMEOUT = 300000;
 const FILE_MAX = 5 * 1024 * 1024;
-const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".expo"]);
+const SCAN_MAX = 512 * 1024 * 1024; // bigger files are skipped (a bundle is a few MB)
+const CHUNK = 4 * 1024 * 1024, OVERLAP = 4096; // scan big files in windows that overlap, so a token on an edge is seen
+const MAX_TIMEOUT = 2147483647; // setTimeout turns anything larger into 1 ms
+const ROOT_SKIP = new Set(["node_modules", "dist", ".git", ".expo"]); // at the app root only
+const ANY_SKIP = new Set(["node_modules", ".git"]);
 const ENV_KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM"];
 
 const SECRET_LINE = [
-  /(api[_-]?key|secret|token|password)\s*[:=]\s*\S{8,}/i,
+  /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*\S{8,}/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
   /gh[pousr]_[A-Za-z0-9]{30,}/,
   /github_pat_[A-Za-z0-9_]{20,}/,
@@ -37,10 +42,14 @@ const SECRET_LINE = [
   /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
   /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
   /AIza[0-9A-Za-z_-]{35}/,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/, // user:password@host
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 // built output is minified, so the loose keyword rule would trip on code: bare token shapes plus an inlined EXPO_PUBLIC secret
-const DIST_LINE = [...SECRET_LINE.slice(1), /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i];
+// Expo inlines EXPO_PUBLIC_ values and drops the name, so a key-named string literal of 16+ key characters counts too
+const DIST_LINE = [...SECRET_LINE.slice(1), /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i, /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i];
 
 class Usage extends Error {}
 class Refused extends Error {}
@@ -76,14 +85,17 @@ function realPlace(p) {
   }
 }
 
-function scrubbedEnv() {
+let childHome = null; // an empty scratch HOME for app children: ~/.npmrc, ~/.netrc and friends are not theirs to read
+function scrubbedEnv(home) {
   const env = { CI: "1", npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", EXPO_NO_TELEMETRY: "1" };
   for (const k of ENV_KEEP) if (process.env[k] !== undefined) env[k] = process.env[k];
+  const h = home === undefined ? childHome : home;
+  if (h) env.HOME = h;
   return env;
 }
 
 // run one child; resolves {code, timedOut}. Never throws. Output is ignored.
-function runChild(cmd, args, cwd, timeoutMs) {
+function runChild(cmd, args, cwd, timeoutMs, home) {
   return new Promise((done) => {
     let child;
     let timedOut = false;
@@ -96,7 +108,7 @@ function runChild(cmd, args, cwd, timeoutMs) {
       done({ code, timedOut });
     };
     let timer;
-    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
+    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
     timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
     child.on("error", () => finish(null));
     child.on("exit", (code) => finish(code === null ? -1 : code));
@@ -149,6 +161,29 @@ async function playwrightLoader(pwPath, file, timeoutMs) {
   } finally { await browser.close(); }
 }
 
+// the loader is a module we do not trust to behave: it runs in its own process group (own timeout, own env, output ignored),
+// so process.exit, a leaked timer, a hung import or a late rejection cannot touch this tool. It answers through a file.
+const LOADER_RUNNER = `import{pathToFileURL}from"node:url";import{writeFileSync}from"node:fs";
+const[lp,file,rp]=process.argv.slice(1);
+const put=(o)=>{try{writeFileSync(rp,JSON.stringify(o))}catch{}};
+let m;try{m=await import(pathToFileURL(lp).href)}catch{put({k:"load"});process.exit(0)}
+if(typeof m.default!=="function"){put({k:"nofn"});process.exit(0)}
+try{const r=await m.default({file});put({k:"res",r:r===undefined?null:r})}catch{put({k:"threw"})}
+process.exit(0)`;
+
+async function runLoader(loaderPath, file, app, t) {
+  let dir;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "mvp-gates-l-"));
+    const rp = join(dir, "r.json");
+    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, rp], app, t, process.env.HOME);
+    if (r.timedOut) return { k: "threw" };
+    const st = lstatOrNull(rp);
+    if (!st || !st.isFile() || st.size > 1024 * 1024) return { k: "threw" };
+    return JSON.parse(readFileSync(rp, "utf8"));
+  } catch { return { k: "threw" }; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function gateWebLoad(pkg, app, loaderPath, t) {
   rmSync(join(app, "dist"), { recursive: true, force: true }); // a stale export must not stand in for this one
   if (!hasScript(pkg, "export:web")) return { status: "fail", detail: "no export:web script in package.json" };
@@ -159,20 +194,21 @@ async function gateWebLoad(pkg, app, loaderPath, t) {
   const idx = join(app, "dist", "index.html");
   const st = lstatOrNull(idx);
   if (!dist || !dist.isDirectory() || !st || !st.isFile()) return { status: "fail", detail: "export:web left no dist/index.html" };
-  let load = null;
+  let res;
   if (loaderPath) {
-    try { load = (await import(pathToFileURL(loaderPath).href)).default; } catch { return { status: "fail", detail: "the loader module failed to load" }; }
-    if (typeof load !== "function") return { status: "fail", detail: "the loader has no default function" };
+    const o = await runLoader(loaderPath, idx, app, t);
+    if (o.k === "load") return { status: "fail", detail: "the loader module failed to load" };
+    if (o.k === "nofn") return { status: "fail", detail: "the loader has no default function" };
+    if (o.k !== "res") return { status: "fail", detail: "the loader threw or timed out" };
+    res = o.r;
   } else {
     const pw = resolvePlaywright();
     if (!pw) return { status: "pending", detail: "no browser loader: set MVP_GATES_LOADER or install playwright" };
-    load = ({ file }) => playwrightLoader(pw, file, t);
+    let timer;
+    try {
+      res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, idx, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
+    } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
   }
-  let res;
-  let timer;
-  try {
-    res = await Promise.race([Promise.resolve().then(() => load({ file: idx })), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
-  } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
   if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
   if (Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   return { status: "pass", detail: "page loaded with no errors" };
@@ -192,41 +228,67 @@ async function gateExpoGo(app, t) {
 
 function isText(buf) { return !buf.subarray(0, 8192).includes(0); }
 
-function scanFile(abs, res) {
-  let st;
-  try { st = lstatSync(abs); } catch { return false; }
-  if (!st.isFile() || st.size > FILE_MAX) return false;
-  let buf;
-  try {
-    const fd = openSync(abs, "r");
-    buf = Buffer.alloc(st.size);
-    try { readSync(fd, buf, 0, st.size, 0); } finally { closeSync(fd); }
-  } catch { return false; }
-  const use = isText(buf) ? res : res.filter((re) => re !== SECRET_LINE[0]);
-  const text = isText(buf) ? buf.toString("utf8") : buf.toString("latin1");
+// text of one window: UTF-16 (BOM) is decoded, other binary is read as latin1 with the loose keyword rule off
+function windowHits(buf, res, first, utf16) {
+  let text, use = res;
+  if (utf16 === "le") text = buf.subarray(first ? 2 : 0).toString("utf16le");
+  else if (utf16 === "be") { const b = Buffer.from(buf.subarray(first ? 2 : 0)); text = b.subarray(0, b.length & ~1).swap16().toString("utf16le"); }
+  else if (isText(buf)) text = buf.toString("utf8");
+  else { text = buf.toString("latin1"); use = res.filter((re) => re !== SECRET_LINE[0]); }
   return text.split(/\r?\n/).some((line) => use.some((re) => re.test(line)));
 }
 
-function scanTree(root, res, skip) {
+function scanFile(abs, res) {
+  let st;
+  try { st = lstatSync(abs); } catch { return false; }
+  if (!st.isFile() || st.size > SCAN_MAX) return false;
+  let fd;
+  try {
+    fd = openSync(abs, "r");
+    let utf16 = null;
+    for (let pos = 0; ; pos += CHUNK) {
+      const len = Math.min(CHUNK + OVERLAP, st.size - pos);
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) { const r = readSync(fd, buf, got, len - got, pos + got); if (r <= 0) break; got += r; }
+      if (pos === 0) utf16 = buf[0] === 0xff && buf[1] === 0xfe ? "le" : buf[0] === 0xfe && buf[1] === 0xff ? "be" : null;
+      if (windowHits(buf.subarray(0, got), res, pos === 0, utf16)) return true;
+      if (pos + CHUNK >= st.size) return false;
+    }
+  } catch { return false; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// app tree: node_modules and .git are skipped at any depth; dist and .expo only at the app root (the root dist is scanned
+// separately, after the export). A folder named dist or .expo lower down is ordinary source, so it is scanned: a dist folder
+// with the built-output rules. The built output itself is scanned with nothing skipped.
+function scanTree(root, res, isApp) {
   let hits = 0;
-  const walk = (dir) => {
+  const walk = (dir, top) => {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const p = join(dir, e.name);
       if (e.isSymbolicLink()) continue;
-      if (e.isDirectory()) { if (!skip.has(e.name)) walk(p); continue; }
+      if (e.isDirectory()) {
+        if (isApp) {
+          if (ANY_SKIP.has(e.name)) continue;
+          if (top && ROOT_SKIP.has(e.name)) continue;
+          if (e.name === "dist") { hits += scanTree(p, DIST_LINE, false); continue; }
+        }
+        walk(p, false);
+        continue;
+      }
       if (e.isFile() && scanFile(p, res)) hits++;
     }
   };
-  walk(root);
+  walk(root, true);
   return hits;
 }
 
 function gateSecrets(app) {
-  const src = scanTree(app, SECRET_LINE, SKIP_DIRS);
+  const src = scanTree(app, SECRET_LINE, true);
   const dist = lstatOrNull(join(app, "dist"));
-  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, new Set()) : 0;
+  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false) : 0;
   const n = src + built;
   if (!n) return { status: "pass", detail: "no token-shaped text found" };
   return { status: "fail", detail: `${n} file(s) look like they hold a secret (values not shown)${built ? `, ${built} in the built output` : ""}` };
@@ -234,11 +296,17 @@ function gateSecrets(app) {
 
 function depNames(pkg) {
   const names = new Set();
-  for (const k of ["dependencies", "devDependencies"]) {
+  for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
     const d = pkg[k];
     if (d && typeof d === "object" && !Array.isArray(d)) for (const n of Object.keys(d)) names.add(n);
   }
   return [...names];
+}
+
+const PLACEHOLDER = /^(todo|tbd|none|fixme|xxx|na)$/i;
+function goodReason(r) {
+  const compact = r.replace(/[^\p{L}\p{N}]/gu, "");
+  return compact.length >= 2 && !PLACEHOLDER.test(compact);
 }
 
 function gateDeps(app, names) {
@@ -247,22 +315,51 @@ function gateDeps(app, names) {
   const st = lstatOrNull(f);
   const have = new Set();
   if (st && st.isFile() && st.size <= FILE_MAX) {
-    for (const line of readFileSync(f, "utf8").split(/\r?\n/)) {
-      if (!line.trim() || line.trim().startsWith("#")) continue;
+    for (let line of readFileSync(f, "utf8").split(/\r?\n/)) {
+      line = line.trim();
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith("|")) line = line.slice(1).replace(/\|\s*$/, ""); // a markdown table row
       const i = line.indexOf("|");
       if (i < 0) continue;
-      if (line.slice(i + 1).trim()) have.add(line.slice(0, i).trim());
+      if (goodReason(line.slice(i + 1))) have.add(line.slice(0, i).replace(/[`\s]/g, "").toLowerCase());
     }
   }
-  const missing = names.filter((n) => !have.has(n)).length;
+  const missing = names.filter((n) => !have.has(n.toLowerCase())).length;
   return missing ? { status: "fail", detail: `${missing} of ${names.length} dependencies have no "name | reason" line in DEPS.md` } : { status: "pass", detail: `all ${names.length} dependencies have a reason` };
 }
 
-function hasLicence(p) {
-  const l = p.license;
-  const ok = (v) => (typeof v === "string" && v.trim() !== "") || (v && typeof v === "object" && !Array.isArray(v) && ((typeof v.type === "string" && v.type.trim() !== "") || (typeof v.name === "string" && v.name.trim() !== "")));
-  if (ok(l)) return true;
-  return Array.isArray(p.licenses) && p.licenses.some(ok);
+// true when every part exists under base, none is a symlink, and the last is a regular file
+function plainFile(base, ...parts) {
+  let p = base;
+  for (let i = 0; i < parts.length; i++) {
+    p = join(p, parts[i]);
+    const st = lstatOrNull(p);
+    if (!st || st.isSymbolicLink()) return false;
+    if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+const NO_LICENCE = /^(unlicen[sc]ed|none|unknown|n\/a)$/i;
+function licenceText(v) {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && !Array.isArray(v)) return [v.type, v.name].find((x) => typeof x === "string" && x.trim() !== "") || "";
+  return "";
+}
+// pkgParts: the package folder under the app, as path parts, so "SEE LICENSE IN file" can be checked without following links
+function statedLicence(v, app, pkgParts) {
+  const t = licenceText(v).trim();
+  if (!t || NO_LICENCE.test(t)) return false;
+  const m = /^SEE LICEN[SC]E IN\s+(.+)$/i.exec(t);
+  if (!m) return true;
+  const rel = m[1].trim().split(/[\\/]/).filter((x) => x && x !== ".");
+  if (!rel.length || rel.includes("..")) return false;
+  return plainFile(app, ...pkgParts, ...rel);
+}
+
+function hasLicence(p, app, pkgParts) {
+  if (statedLicence(p.license, app, pkgParts)) return true;
+  return Array.isArray(p.licenses) && p.licenses.some((x) => statedLicence(x, app, pkgParts));
 }
 
 function gateLicences(app, names) {
@@ -270,12 +367,11 @@ function gateLicences(app, names) {
   let missing = 0, notInstalled = 0;
   for (const n of names) {
     if (!/^(@[A-Za-z0-9._-]+\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n)) { missing++; continue; }
-    const f = join(app, "node_modules", ...n.split("/"), "package.json");
-    const st = lstatOrNull(f);
-    if (!st || !st.isFile()) { notInstalled++; continue; }
+    const parts = ["node_modules", ...n.split("/")];
+    if (!plainFile(app, ...parts, "package.json")) { notInstalled++; continue; } // absent, or reached through a link: never followed
     let p;
-    try { p = JSON.parse(readFileSync(f, "utf8")); } catch { missing++; continue; }
-    if (!p || typeof p !== "object" || !hasLicence(p)) missing++;
+    try { p = JSON.parse(readFileSync(join(app, ...parts, "package.json"), "utf8")); } catch { missing++; continue; }
+    if (!p || typeof p !== "object" || !hasLicence(p, app, parts)) missing++;
   }
   if (missing) return { status: "fail", detail: `${missing} of ${names.length} installed dependencies state no licence` };
   if (notInstalled) return { status: "pending", detail: `${notInstalled} of ${names.length} dependencies are not installed, so licences are unchecked` };
@@ -292,7 +388,7 @@ function checkArgs(flags) {
   let timeout = DEFAULT_TIMEOUT;
   const tv = process.env.MVP_GATES_TIMEOUT_MS;
   if (tv !== undefined) {
-    if (!/^[1-9][0-9]*$/.test(tv) || !Number.isSafeInteger(Number(tv))) throw new Usage("MVP_GATES_TIMEOUT_MS must be a positive whole number of milliseconds");
+    if (!/^[1-9][0-9]*$/.test(tv) || Number(tv) > MAX_TIMEOUT) throw new Usage(`MVP_GATES_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_TIMEOUT}`);
     timeout = Number(tv);
   }
   let loader = null;
@@ -304,12 +400,21 @@ function checkArgs(flags) {
   return { runs, timeout, loader };
 }
 
+// the export step deletes <app>/dist, so an app folder that is / or HOME (or holds them, or holds this repo) is never safe
+function tooBroad(app) {
+  if (dirname(app) === app) return true;
+  const repo = realPlace(dirname(dirname(fileURLToPath(import.meta.url))));
+  if (app !== repo && inside(app, repo)) return true;
+  return [process.env.HOME, homedir()].some((h) => h && inside(app, realPlace(resolve(h))));
+}
+
 function loadApp(flags) {
   const given = resolve(flags.app);
   let st;
   try { st = statSync(given); } catch { throw new Usage("the app folder (--app) does not exist"); }
   if (!st.isDirectory()) throw new Usage("--app is not a folder");
   const app = realpathSync(given);
+  if (tooBroad(app)) throw new Usage("--app is too broad (the filesystem root, your home folder or a parent of it, or a parent of this tool's repo): nothing was run or deleted");
   const pj = join(app, "package.json");
   let pkg;
   try { pkg = JSON.parse(readFileSync(pj, "utf8").replace(/^﻿/, "")); } catch (e) {
@@ -335,6 +440,7 @@ function checkOut(flags, app) {
   let target = null;
   try { target = statSync(out); } catch { target = null; }
   if (target && target.isDirectory()) throw new Usage("--out is a folder, not a file");
+  if (target && !target.isFile()) throw new Usage("--out is not a regular file");
   if (st && !target && !st.isSymbolicLink()) throw new Usage("--out is not usable");
   if (inside(app, realPlace(out))) throw new Usage("--out points inside the app: the tool never writes there");
   return out;
@@ -346,12 +452,15 @@ function writeAtomic(out, text) {
 }
 
 export async function main(argv) {
+  let scratch = null;
   try {
     const flags = parse(argv);
     const { runs, timeout, loader } = checkArgs(flags);
     const { app, pkg } = loadApp(flags);
     killSwitch(app);
     const out = checkOut(flags, app);
+    scratch = mkdtempSync(join(tmpdir(), "mvp-gates-h-"));
+    childHome = scratch;
     const names = depNames(pkg);
     const g = {};
     g.typecheck = await gateSingle(pkg, "typecheck", app, timeout);
@@ -371,9 +480,14 @@ export async function main(argv) {
     if (e instanceof Refused) { process.stderr.write(`${e.message}\n`); return 1; }
     process.stderr.write(`${e instanceof Usage ? e.message : "unexpected failure: nothing was changed beyond dist/"}\n`);
     return 2;
-  }
+  } finally { if (scratch) rmSync(scratch, { recursive: true, force: true }); childHome = null; }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  process.exitCode = await main(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
+  process.exitCode = code;
+  // end now, once both streams are flushed: a leaked handle (the Playwright path runs in this process) must not keep it alive
+  const flush = (s) => new Promise((r) => s.write("", r));
+  await Promise.all([flush(process.stdout), flush(process.stderr)]);
+  process.exit(code);
 }
