@@ -275,6 +275,7 @@ check "RECEIPT-1..32 run receipt tool: ledger to short card or JSON, blind mode,
 check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, secret guard, kill switch" node --test "$root/tests/mvp-sandbox.test.mjs"
 check "GATES-1..48 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"
 check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refusal, no-card count, attack round" node --test "$root/tests/mvp-eval.test.mjs"
+check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/abort, one at a time, concurrency, safe paths, attack round" node --test "$root/tests/mvp-intake.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
 check "GUARD-2 agent-guard tests" node --test "$root/tests/agent-guard.test.mjs"
