@@ -276,6 +276,8 @@ check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, 
 check "GATES-1..48 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"
 check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refusal, no-card count, attack round" node --test "$root/tests/mvp-eval.test.mjs"
 check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/abort, one at a time, concurrency, safe paths, attack round" node --test "$root/tests/mvp-intake.test.mjs"
+check "FD-1..40 mvp-front-door: restate, questions, answers, runner swap, result card, demo CLI" node --test "$root/tests/mvp-front-door.test.mjs"
+check "QAFD-1..6 mvp-front-door post-build probes: concurrent submit, whole-answer and split secrets, card secrets, intake entry guard, demo seed" node --test "$root/tests/mvp-front-door-qa.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
 check "GUARD-2 agent-guard tests" node --test "$root/tests/agent-guard.test.mjs"
