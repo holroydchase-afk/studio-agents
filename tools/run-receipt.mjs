@@ -13,6 +13,10 @@
 //                 and the number of dependencies added.
 //   Outcome: from the ledger (stopped, unfinished stage or non-green verify is partial); a run that would be
 //   complete becomes partial when any gate has status fail ("<n> gate(s) failed"). Pending gates never do.
+//   Test-first: "Test-first: <status> (<reason>)" and --json test_first {status, reason}, read from the ledger's evidence
+//   (pipeline-run prove). n/a (tests-pre skipped), proven (red run failed, then green run passed, same command, tree changed),
+//   unproven (tests-pre done but evidence missing or contradicting), missing (tests-pre not done). It never alters the outcome,
+//   never prints commands, paths or times, and is left out of --blind. "proven" says only that: not that the tests are meaningful.
 // Exit 0 ok, 2 usage error or unusable input (one-line reason, never a stack). Never exits 1. Plain Node, no network.
 // Writes only the --out file (atomic). Never prints ledger paths or any text from the ledger except stop_reason.
 import { readFileSync, writeFileSync, renameSync, existsSync, statSync, unlinkSync, realpathSync } from "node:fs";
@@ -67,7 +71,32 @@ function readLedger(file) {
     stages[s] = { state: x.state, model: x.model ?? null, tokens: x.tokens, rounds: x.rounds };
     if (s === "verify") stages[s].verdict = x.verdict ?? null;
   }
-  return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages };
+  return { lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: typeof l.stop_reason === "string" ? l.stop_reason : null, stages, evidence: l.evidence };
+}
+
+function evidenceOk(x) {
+  return !!x && typeof x === "object" && !Array.isArray(x) && (x.exit === null || Number.isSafeInteger(x.exit)) && typeof x.passed === "boolean" && x.passed === (x.exit === 0) &&
+    typeof x.command === "string" && x.command.length > 0 && typeof x.state === "string" && x.state.length > 0 && typeof x.at === "string" && !Number.isNaN(Date.parse(x.at));
+}
+
+function testFirst(l) {
+  const tp = l.stages["tests-pre"].state;
+  if (tp === "skipped") return { status: "n/a", reason: "this lane has no test stage" };
+  if (tp !== "done") return { status: "missing", reason: "the test stage did not finish" };
+  const un = (reason) => ({ status: "unproven", reason });
+  const e = l.evidence;
+  if (!e || typeof e !== "object" || Array.isArray(e) || (e.red == null && e.green == null)) return un("no evidence recorded, only a hand-written note");
+  if (e.red == null) return un("no red run was recorded");
+  if (!evidenceOk(e.red)) return un("the red run record could not be read");
+  if (e.red.exit === null) return un("the red run was killed or never started, so it shows no failing test");
+  if (e.red.passed) return un("the red run passed, so the tests were not shown to fail first");
+  if (e.green == null) return un("no green run was recorded after the build");
+  if (!evidenceOk(e.green)) return un("the green run record could not be read");
+  if (!e.green.passed) return un("the green run did not pass");
+  if (e.red.command !== e.green.command) return un("red and green ran different commands");
+  if (!(Date.parse(e.red.at) < Date.parse(e.green.at))) return un("the red run was not recorded before the green run");
+  if (e.red.state === e.green.state) return un("the tree did not change between the red and green runs");
+  return { status: "proven", reason: "red run failed, then green run passed after the tree changed" };
 }
 
 function readText(file, what) {
@@ -165,6 +194,7 @@ function build(flags) {
     gates_failed: gates.filter((g) => g.status === "fail").length,
     outcome: o.outcome,
     outcome_reason: o.reason,
+    test_first: testFirst(l),
   };
 }
 
@@ -182,7 +212,8 @@ function card(r, isBlind) {
   const out = [`# Run receipt: ${clean(r.idea)}`, "", `Outcome: **${r.outcome}**${isBlind ? "" : ` (${clean(r.outcome_reason)})`}`];
   if (!isBlind) {
     out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
-    out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`, "", "## Stages");
+    out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`);
+    out.push(`Test-first: ${r.test_first.status} (${clean(r.test_first.reason)})`, "", "## Stages");
     for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}, ${x.rounds} rounds`); }
   }
   out.push("", "## Gates");
