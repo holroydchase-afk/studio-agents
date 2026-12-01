@@ -243,19 +243,20 @@ test("FIRSTRUN-26 EF-MV-2 the npm children (typecheck, test, export:web) still g
 // ---- EF-MV-7: sandbox init creates a missing root ----
 const init = (root) => sh(SANDBOX, ["init", "--root", root, "--private-confirmed"]);
 const marker = (root) => JSON.parse(fs.readFileSync(path.join(root, ".mvp-sandbox.json"), "utf8"));
-test("FIRSTRUN-27 EF-MV-7 init creates a --root that does not exist (single level) and writes the marker", () => {
+test("FIRSTRUN-27 EF-MV-7 init creates a --root that does not exist (single level, parent exists) and writes the marker", () => {
   const root = path.join(tmp, `sb-${n++}`);
   const r = init(root);
   assert.equal(r.code, 0, r.err);
   assert.equal(marker(root).private, true);
 });
-test("FIRSTRUN-28 EF-MV-7 init creates a nested missing --root (a/b/c) and leaves nothing outside it", () => {
+test("FIRSTRUN-28 EF-MV-7 init does NOT create missing parents: a/b/c with no a is refused (exit 2, one line) and nothing is created (spec change, SAFETY-8..12)", () => {
   const base = path.join(tmp, `nest-${n++}`); fs.mkdirSync(base);
   const root = path.join(base, "a", "b", "c");
-  assert.equal(init(root).code, 0);
-  assert.equal(marker(root).version, 1);
-  assert.deepEqual(fs.readdirSync(base), ["a"]);
-  assert.deepEqual(fs.readdirSync(path.join(base, "a", "b")), ["c"]);
+  const r = init(root);
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.doesNotMatch(r.err, /\n\s+at |Error:|node:internal/);
+  assert.equal(r.err.trim().split("\n").length, 1);
+  assert.deepEqual(fs.readdirSync(base), [], "no parent folder may be created");
 });
 test("FIRSTRUN-29 EF-MV-7 init refuses a --root that is a file (exit 2, one line, no stack) and does not touch it", () => {
   const f = write("a-file.txt", "keep me");

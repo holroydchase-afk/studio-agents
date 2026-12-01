@@ -24,6 +24,8 @@ const IDEA_MAX = 20 * 1024;
 const REC_MAX = 64 * 1024;
 const REASON_MAX = 300;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+// Windows device names, any case, also with a dot and extension (CON.txt)
+const DEVICE = /^(con|prn|aux|nul|conin|conout|com[0-9]|lpt[0-9])(\..*)?$/i;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const STATES = new Set(["queued", "started", "finished", "aborted"]);
 const DAY = 86400000;
@@ -107,7 +109,7 @@ function killSwitch(root) {
 }
 
 function checkSlug(slug) {
-  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug)) {
+  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug) || RESERVED.has(slug) || DEVICE.test(slug)) {
     throw new Usage("the idea name must be 3 to 40 lowercase letters, digits and single hyphens, and not a reserved name");
   }
   return slug;
@@ -224,8 +226,9 @@ function skeleton(i) {
 }
 
 function slugFromTitle(title) {
+  if (DEVICE.test(title.trim())) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
   let s = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
-  if (s.length < 3 || RESERVED.has(s)) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
+  if (s.length < 3 || RESERVED.has(s) || DEVICE.test(s)) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
   return s;
 }
 
