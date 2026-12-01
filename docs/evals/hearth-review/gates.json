@@ -1,0 +1,45 @@
+{
+  "runs": 3,
+  "gates": [
+    {
+      "name": "typecheck",
+      "status": "fail",
+      "detail": "failed"
+    },
+    {
+      "name": "tests",
+      "status": "fail",
+      "detail": "0 of 3 runs passed"
+    },
+    {
+      "name": "web-load",
+      "status": "fail",
+      "detail": "no export:web script in package.json"
+    },
+    {
+      "name": "expo-go",
+      "status": "pending",
+      "detail": "no scripts/check-expo-go.sh"
+    },
+    {
+      "name": "privacy-secrets",
+      "status": "fail",
+      "detail": "11 file(s) look like they hold a secret (values not shown)"
+    },
+    {
+      "name": "privacy-deps",
+      "status": "fail",
+      "detail": "61 of 61 dependencies have no \"name | reason\" line in DEPS.md"
+    },
+    {
+      "name": "privacy-licences",
+      "status": "pass",
+      "detail": "all 61 dependencies state a licence"
+    },
+    {
+      "name": "phone-proof",
+      "status": "pending",
+      "detail": "needs Expo token"
+    }
+  ]
+}
