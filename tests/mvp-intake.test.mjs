@@ -789,3 +789,290 @@ test("INTAKE-55 the gh stub was never called across the whole run", () => {
   assert.ok(fs.existsSync(TOOL), "tools/mvp-intake.mjs must exist before this can prove anything");
   assert.equal(fs.existsSync(ghLog), false);
 });
+
+// ================= post-build attack (INTAKE-61..), written by qa-tdd; each failing one is a QA-R in docs/runs/2026-12-01-qa-tdd-mvp-intake-attack.md =================
+// Fake secrets below are built by concatenation: no literal key header, token or `name = "value"` line sits in this file.
+
+const feat = (...f) => idea({ features: f });
+const rawIdea = (user, features) => `# Raw Idea\nUser: ${user}\nProblem: Bookings live in texts.\nFeatures:\n${features}\nNot in v1: Payments.\nSuccess: She sees the week.\n`;
+const checkText = (t, text) => run(["check", "--idea-file", put(t.base, text)]);
+
+test("INTAKE-61 a UTF-8 byte-order mark at the start of the idea file (Notepad and Word add one) does not hide the title", () => {
+  const t = mk();
+  const r = checkText(t, `﻿${idea()}`);
+  assert.equal(r.code, 0, `a valid idea saved with a BOM was refused: ${r.err}`);
+});
+
+test("INTAKE-62 nested bullets under a feature are details, not extra features (2 top-level + 2 nested is 2 features: refused)", () => {
+  const t = mk();
+  const r = checkText(t, rawIdea("A solo dog walker.", "- See the week\n  - with colours\n  - with a print view\n- Add a booking"));
+  fail(r, 1, /2|features/i);
+});
+
+test("INTAKE-63 bullets inside a code fence are not features (2 real + 2 fenced is 2: refused)", () => {
+  const t = mk();
+  const r = checkText(t, rawIdea("A solo dog walker.", "- See the week\n- Add a booking\n```\n- sample line one\n- sample line two\n```"));
+  fail(r, 1, /2|features/i);
+});
+
+test("INTAKE-64 a markdown rule line ('* * *' or '- - -') is not a feature (2 real + a rule is 2: refused)", () => {
+  const t = mk();
+  fail(checkText(t, rawIdea("A solo dog walker.", "- See the week\n- Add a booking\n* * *")), 1, /2|features/i);
+  fail(checkText(t, rawIdea("A solo dog walker.", "- See the week\n- Add a booking\n- - -")), 1, /2|features/i);
+});
+
+test("INTAKE-65 a second 'Features:' label does not add to the first (2 + 2 must not pass as 4): exit 1", () => {
+  const t = mk();
+  const text = "# Dup\nUser: A walker.\nProblem: Texts.\nFeatures:\n- one\n- two\nFeatures:\n- three\n- four\nNot in v1: Pay.\nSuccess: Sees it.\n";
+  fail(checkText(t, text), 1, /twice|more than once|duplicate|features/i);
+});
+
+test("INTAKE-66 the skeleton that `check` prints is itself a valid idea (a person edits it and runs check again)", () => {
+  const t = mk();
+  const sk = ok(checkText(t, idea())).out;
+  const r = checkText(t, sk);
+  assert.equal(r.code, 0, `the tool's own skeleton was refused: ${r.err}`);
+});
+
+test("INTAKE-67 a User sentence with an abbreviation (U.S., Dr., e.g.) is still one sentence", () => {
+  const t = mk();
+  const bad = [];
+  for (const u of ["A U.S. veteran who wants the week at a glance.", "Dr. Lee, a vet tech who wants the week at a glance.", "A walker, e.g. a student, who wants the week at a glance."]) {
+    const r = checkText(t, idea({ user: u }));
+    if (r.code !== 0) bad.push(u);
+  }
+  assert.deepEqual(bad, [], "valid one-sentence users refused as several sentences");
+});
+
+const secretMisses = (t, lines) => lines.filter((l) => run(["check", "--idea-file", put(t.base, idea({ problem: l }))]).code !== 1);
+const J = (...p) => p.join("");
+
+test("INTAKE-68 JSON-style and quoted secrets are refused (key and value in quotes, with the colon after the closing quote)", () => {
+  const t = mk();
+  const miss = secretMisses(t, [J('{"api', '_key": "', SECRET_VALUE, '"}'), J("{'pass", "word': '", SECRET_VALUE, "'}"), J('"tok', 'en" : "', SECRET_VALUE, '"'), J("pass", "word = '", SECRET_VALUE, "'")]);
+  assert.deepEqual(miss.map((m) => m.replace(SECRET_VALUE, "<v>")), [], "secret forms the guard let through");
+});
+
+test("INTAKE-69 secret names with a prefix or suffix are refused (aws_secret_access_key, secret_key, private_key, passwd, client_secret)", () => {
+  const t = mk();
+  const miss = secretMisses(t, [J("aws_sec", "ret_access_key = ", SECRET_VALUE), J("secret", "_key: ", SECRET_VALUE), J("private", "_key=", SECRET_VALUE), J("pass", "wd=", SECRET_VALUE), J("client", "_secret: ", SECRET_VALUE), J("DB_PASS", "WORD=", SECRET_VALUE)]);
+  assert.deepEqual(miss.map((m) => m.replace(SECRET_VALUE, "<v>")), [], "secret forms the guard let through");
+});
+
+test("INTAKE-70 bare vendor tokens are refused (GitLab, Hugging Face, SendGrid, Slack webhook, Bearer header, URL with a password)", () => {
+  const t = mk();
+  const miss = secretMisses(t, [
+    J("glpat", "-", B36.slice(0, 20)),
+    J("hf", "_", B36),
+    J("SG", ".", B36.slice(0, 22), ".", B36.slice(0, 43)),
+    J("https://hooks", ".slack.com/services/", "T01234567", "/B01234567/", B36.slice(0, 24)),
+    J("Authorization: Be", "arer ", SECRET_VALUE),
+    J("postgres", "://admin:", SECRET_VALUE, "@db.example.com/app"),
+  ]);
+  assert.deepEqual(miss.map((m) => m.replace(SECRET_VALUE, "<v>").replace(B36, "<t>")), [], "secret forms the guard let through");
+});
+
+test("INTAKE-71 a NUL byte after the first 8 KB still means 'not text' (exit 2), and the idea is not stored", () => {
+  const t = mk();
+  const text = idea() + "a".repeat(9000) + "\0\n";
+  assert.ok(Buffer.byteLength(text) < 20480);
+  fail(checkText(t, text), 2, /text/i);
+  fail(add(t, text), 2, /text/i);
+  assert.equal(fs.existsSync(path.join(t.root, "ideas")), false);
+});
+
+test("INTAKE-72 an unknown flag is named in the one-line reason, so `--root=DIR` is not a riddle", () => {
+  const t = mk();
+  fail(run(["queue", "list", "--root", t.root, "--bogus"]), 2, /--bogus/);
+  fail(run(["queue", "list", `--root=${t.root}`]), 2, /--root=/);
+});
+
+test("INTAKE-73 a --reason that begins with dashes (a person's words, not a flag name) is accepted", () => {
+  const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  const r = run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "-- the plan limit hit during the build"]);
+  assert.equal(r.code, 0, `a reason starting with two dashes was refused: ${r.err}`);
+  assert.equal(intake(t, "dog-walker-week-view").reason, "-- the plan limit hit during the build");
+  fail(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "--root"]), 2);
+});
+
+test("INTAKE-74 reason boundaries: 300 characters accepted, 301 exit 2, a newline or tab exit 2, and a refusal changes nothing", () => {
+  const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  const before = snapshot(t.root);
+  for (const bad of ["a".repeat(301), "line one\nline two", "tab\there", "bell\u0007"]) fail(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", bad]), 2, /reason/i);
+  assert.deepEqual(snapshot(t.root), before);
+  ok(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "a".repeat(300)]));
+  assert.equal(intake(t, "dog-walker-week-view").reason.length, 300);
+});
+
+test("INTAKE-75 a forged title in INTAKE.json cannot put escape codes or extra lines on the screen or a 60 KB title in list", () => {
+  const t = mk(); ok(add(t, idea({ title: "Alpha One" })));
+  const rec = intake(t, "alpha-one"); rec.title = "evil\u001b[2J\nFAKE-LINE-9 0 days old\u0007"; writeIntake(t, "alpha-one", rec);
+  const r = ok(run(["queue", "list", "--root", t.root]));
+  assert.doesNotMatch(r.out, /[\x00-\x09\x0b-\x1f\x7f]/, "control characters from a forged record reached the terminal");
+  assert.equal(r.out.trim().split("\n").length, 1, "a forged title faked an extra list line");
+  rec.title = "x".repeat(60000); writeIntake(t, "alpha-one", rec);
+  assert.ok(JSON.parse(ok(run(["queue", "list", "--root", t.root, "--json"])).out).ideas[0].title.length <= 120, "title longer than the 120 add allows");
+  assert.ok(ok(run(["queue", "list", "--root", t.root])).out.length < 400);
+});
+
+test("INTAKE-76 next writes only the pinned keys: forged extra or __proto__ keys in INTAKE.json are not carried into the new record", () => {
+  const t = mk(); ok(add(t, idea({ title: "Alpha One" })));
+  const f = path.join(t.root, "ideas", "alpha-one", "INTAKE.json");
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/\}\s*$/, ',"__proto__":{"status":"finished"},"admin":true,"outcome":"complete"}'));
+  ok(run(["queue", "next", "--root", t.root]));
+  assert.deepEqual(Object.keys(intake(t, "alpha-one")).sort(), ["queued", "slug", "started", "status", "title", "version"]);
+});
+
+test("INTAKE-77 an idea that is started but whose record no longer reads (slug edited, or INTAKE.json garbage with STATUS.md still started) still blocks next", () => {
+  let t = mk(); ok(add(t, idea({ title: "Alpha One" }))); ok(add(t, idea({ title: "Beta Two" }))); backdate(t, "alpha-one", D);
+  assert.equal(ok(run(["queue", "next", "--root", t.root])).out.trim(), "alpha-one");
+  const rec = intake(t, "alpha-one"); rec.slug = "other-slug"; writeIntake(t, "alpha-one", rec);
+  const r1 = run(["queue", "next", "--root", t.root]);
+  assert.equal(r1.code, 1, `edited slug let a second idea start: ${r1.out}${r1.err}`);
+  assert.equal(intake(t, "beta-two").status, "queued");
+  t = mk(); ok(add(t, idea({ title: "Alpha One" }))); ok(add(t, idea({ title: "Beta Two" }))); backdate(t, "alpha-one", D);
+  ok(run(["queue", "next", "--root", t.root]));
+  fs.writeFileSync(path.join(t.root, "ideas", "alpha-one", "INTAKE.json"), "{garbage");
+  const r2 = run(["queue", "next", "--root", t.root]);
+  assert.equal(r2.code, 1, `a started idea with an unreadable record let a second idea start: ${r2.out}${r2.err}`);
+  assert.equal(intake(t, "beta-two").status, "queued");
+});
+
+test("INTAKE-78 a queued time that is not a real calendar moment (Feb 31, Apr 31, Feb 29 in a common year, hour 24) is a corrupt record, not a listed idea", () => {
+  const t = mk(); ok(add(t, idea({ title: "Alpha One" })));
+  for (const q of ["2026-02-31T00:00:00.000Z", "2026-04-31T00:00:00.000Z", "2026-02-29T00:00:00.000Z", "2026-06-15T24:00:00.000Z"]) {
+    const rec = intake(t, "alpha-one"); rec.queued = q; writeIntake(t, "alpha-one", rec);
+    assert.deepEqual(list(t).ideas.map((i) => `${i.slug} ${i.queued}`), [], `${q} was accepted as a date`);
+  }
+});
+
+test("INTAKE-79 record size boundary: exactly 64 KB (65536 bytes) is read, 65537 is skipped, and 60,000 nested brackets do not crash list", () => {
+  const t = mk(); ok(add(t, idea({ title: "Alpha One" })));
+  const rec = intake(t, "alpha-one"); const f = path.join(t.root, "ideas", "alpha-one", "INTAKE.json");
+  const sized = (n) => { rec.pad = ""; const base = Buffer.byteLength(JSON.stringify(rec, null, 2) + "\n"); rec.pad = "p".repeat(n - base); return JSON.stringify(rec, null, 2) + "\n"; };
+  fs.writeFileSync(f, sized(65536)); assert.equal(fs.statSync(f).size, 65536);
+  assert.deepEqual(list(t).ideas.map((i) => i.slug), ["alpha-one"]);
+  fs.writeFileSync(f, sized(65537)); assert.equal(fs.statSync(f).size, 65537);
+  assert.deepEqual(list(t).ideas, []);
+  fs.writeFileSync(f, "[".repeat(60000));
+  assert.deepEqual(list(t).ideas, []);
+});
+
+test("INTAKE-80 a stale lock (older than a few minutes, left by a killed run) is cleared, so next and abort work at once", () => {
+  const stale = (t) => { const lock = path.join(t.root, ".mvp-intake.lock"); fs.mkdirSync(lock); const old = new Date(Date.now() - H); fs.utimesSync(lock, old, old); return lock; };
+  let t = mk(); ok(add(t, idea()));
+  stale(t);
+  let t0 = Date.now();
+  const r = run(["queue", "next", "--root", t.root]);
+  assert.equal(r.code, 0, `a lock an hour old blocked next: ${r.err}`);
+  assert.ok(Date.now() - t0 < 5000, "waited on a stale lock");
+  assert.equal(fs.existsSync(path.join(t.root, ".mvp-intake.lock")), false);
+  t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  stale(t); t0 = Date.now();
+  const a = run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "Killed mid-run."]);
+  assert.equal(a.code, 0, `the recovery command is blocked by the crash it recovers from: ${a.err}`);
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test("INTAKE-81 a lock that is a symlink to a folder outside is never followed or removed: exit 1 with one line, outside untouched", () => {
+  const t = mk(); ok(add(t, idea()));
+  const target = path.join(t.outside, "lockdir"); fs.mkdirSync(target); fs.writeFileSync(path.join(target, "keep.txt"), "x");
+  fs.symlinkSync(target, path.join(t.root, ".mvp-intake.lock"));
+  const before = snapshot(t.outside);
+  const r = run(["queue", "next", "--root", t.root]);
+  assert.notEqual(r.code, 0); assert.ok([1, 2].includes(r.code)); noStack(r);
+  assert.equal(r.err.trim().split("\n").length, 1);
+  outsideSame(t, before);
+  assert.ok(fs.lstatSync(path.join(t.root, ".mvp-intake.lock")).isSymbolicLink(), "the link was removed or replaced");
+  assert.equal(intake(t, "dog-walker-week-view").status, "queued");
+});
+
+test("INTAKE-82 finish and abort racing for one started idea: exactly one wins, the record matches the winner (4 rounds)", async () => {
+  for (let round = 0; round < 4; round++) {
+    const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+    const [f, a] = await Promise.all([
+      runAsync(["queue", "finish", "dog-walker-week-view", "--root", t.root, "--outcome", "complete"]),
+      runAsync(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "Stopped."]),
+    ]);
+    assert.deepEqual([f.code, a.code].sort(), [0, 1], `round ${round}: ${f.code}/${a.code} ${f.err}${a.err}`);
+    const rec = intake(t, "dog-walker-week-view");
+    if (f.code === 0) { assert.equal(rec.status, "finished"); assert.equal(rec.reason, undefined); assert.equal(rec.aborted, undefined); }
+    else { assert.equal(rec.status, "aborted"); assert.equal(rec.outcome, undefined); assert.equal(rec.finished, undefined); }
+    assert.match(fs.readFileSync(path.join(t.root, "ideas", "dog-walker-week-view", "STATUS.md"), "utf8"), new RegExp(`^status: ${rec.status}\\n`));
+    assert.equal(fs.existsSync(path.join(t.root, ".mvp-intake.lock")), false);
+  }
+});
+
+test("INTAKE-83 next racing finish of the idea ahead of it never leaves two started ideas (4 rounds)", async () => {
+  for (let round = 0; round < 4; round++) {
+    const t = mk(); ok(add(t, idea({ title: "Alpha One" }))); ok(add(t, idea({ title: "Beta Two" }))); backdate(t, "alpha-one", D);
+    ok(run(["queue", "next", "--root", t.root]));
+    const [f, n] = await Promise.all([runAsync(["queue", "finish", "alpha-one", "--root", t.root, "--outcome", "partial"]), runAsync(["queue", "next", "--root", t.root])]);
+    assert.equal(f.code, 0, f.err);
+    assert.ok([0, 1].includes(n.code), n.err);
+    const states = ["alpha-one", "beta-two"].map((s) => intake(t, s).status);
+    assert.ok(states.filter((s) => s === "started").length <= 1, `two started: ${states}`);
+    assert.equal(states[0], "finished");
+    assert.equal(states[1], n.code === 0 ? "started" : "queued");
+  }
+});
+
+test("INTAKE-84 finish under the kill switch is allowed (the run must be able to close itself), like abort", () => {
+  const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  fs.mkdirSync(path.join(t.root, ".claude")); fs.writeFileSync(path.join(t.root, ".claude", "agents.off"), "");
+  ok(run(["queue", "finish", "dog-walker-week-view", "--root", t.root, "--outcome", "no", "--reason", "Stopped by the kill switch."]));
+  assert.equal(intake(t, "dog-walker-week-view").status, "finished");
+});
+
+test("INTAKE-85 a symlinked .mvp-sandbox.json marker is not followed: no sandbox here (exit 1), nothing created", () => {
+  const t = mk({ marker: false });
+  fs.writeFileSync(path.join(t.outside, "marker.json"), JSON.stringify({ version: 1, private: true }));
+  fs.symlinkSync(path.join(t.outside, "marker.json"), path.join(t.root, ".mvp-sandbox.json"));
+  fail(add(t, idea()), 1, /sandbox/i);
+  fail(run(["queue", "list", "--root", t.root]), 1, /sandbox/i);
+  assert.equal(fs.existsSync(path.join(t.root, "ideas")), false);
+});
+
+test("INTAKE-86 a STATUS.md replaced by a symlink is replaced, never written through: the outside file stays as it was", () => {
+  const t = mk(); ok(add(t, idea()));
+  const target = path.join(t.outside, "status-target.txt"); fs.writeFileSync(target, "precious\n");
+  const s = path.join(t.root, "ideas", "dog-walker-week-view", "STATUS.md"); fs.rmSync(s); fs.symlinkSync(target, s);
+  ok(run(["queue", "next", "--root", t.root]));
+  assert.equal(fs.readFileSync(target, "utf8"), "precious\n");
+  assert.match(fs.readFileSync(s, "utf8"), /^status: started\n/);
+});
+
+test("INTAKE-87 titles with accents, full-width letters or a dotted capital I keep their letters in the slug (cafe, not caf)", () => {
+  const t = mk();
+  const want = { "Café Plan": "cafe-plan", "Ünïcode Ünïcode": "unicode-unicode", "İstanbul Trip": "istanbul-trip", "ｆｕｌｌｗｉｄｔｈ App": "fullwidth-app", "Crème Brûlée Tracker": "creme-brulee-tracker" };
+  const got = {};
+  for (const title of Object.keys(want)) { const r = add(t, idea({ title })); got[title] = r.code === 0 ? r.out.trim().split(" ")[0].replace("ideas/", "") : `exit ${r.code}`; }
+  assert.deepEqual(got, want);
+});
+
+test("INTAKE-88 titles that start with dashes or flags give a slug that cannot read as a flag or a branch option", () => {
+  const t = mk();
+  const r1 = ok(add(t, idea({ title: "--help me now" })));
+  assert.equal(r1.out.trim(), "ideas/help-me-now on branch idea/help-me-now");
+  fail(add(t, idea({ title: "-rf" })), 2);
+  fail(add(t, idea({ title: "--- ---" })), 2);
+  fail(add(t, idea({ title: "日本語アプリ" })), 2, /name/i);
+  assert.deepEqual(fs.readdirSync(path.join(t.root, "ideas")), ["help-me-now"]);
+});
+
+test("INTAKE-89 ideas/ that is a plain file: list, next and add are exit 1 with one line and change nothing", () => {
+  const t = mk(); fs.writeFileSync(path.join(t.root, "ideas"), "i am a file\n");
+  const before = snapshot(t.root);
+  fail(run(["queue", "list", "--root", t.root]), 1, /ideas/);
+  fail(run(["queue", "next", "--root", t.root]), 1, /ideas/);
+  fail(add(t, idea()), 1, /ideas/);
+  assert.deepEqual(snapshot(t.root), before);
+});
+
+test("INTAKE-90 --root edge cases: empty string is exit 2, '/' has no marker so exit 1 and nothing is written, 'sb/../sb' resolves to the same sandbox", () => {
+  const t = mk();
+  fail(run(["queue", "list", "--root", ""]), 2, /root/);
+  fail(run(["queue", "add", "--root", "/", "--idea-file", put(t.base, idea())]), 1, /sandbox/i);
+  ok(run(["queue", "add", "--root", path.join(t.root, "..", "sb"), "--idea-file", put(t.base, idea())]));
+  assert.deepEqual(list(t).ideas.map((i) => i.slug), ["dog-walker-week-view"]);
+});

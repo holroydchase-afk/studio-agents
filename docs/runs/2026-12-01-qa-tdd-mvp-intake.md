@@ -58,3 +58,7 @@ artifact: tests/mvp-intake.test.mjs
 escalated: yes
 escalation_reason: harness showed no token or cost count
 ```
+
+## Post-build attack (INTAKE-61..90)
+
+Full write-up and QA-R10..QA-R22 are in docs/runs/2026-12-01-qa-tdd-mvp-intake-attack.md. Result: 70 passed, 20 failed on 3 runs; proposed fix patch passes 90/0 on a scratch copy.
