@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // mvp-sandbox: a zero-tap place to build MVP ideas (docs/mvp-o-matic-plan.md, sections 2 and 3, steps 2 and 4).
 // One PRIVATE sandbox repo, a folder per idea (ideas/<slug>/); a folder graduates to its own repo later.
-//   node tools/mvp-sandbox.mjs init --root DIR --private-confirmed
+//   node tools/mvp-sandbox.mjs init --root DIR --private-confirmed   (creates DIR and parents if missing; refuses a file or symlink)
 //   node tools/mvp-sandbox.mjs new SLUG --root DIR [--idea-file F]
 //   node tools/mvp-sandbox.mjs status --root DIR [--json]
 //   node tools/mvp-sandbox.mjs graduate SLUG --root DIR --to NEWDIR
@@ -123,9 +123,37 @@ function readIdea(file) {
   return text;
 }
 
-function cmdInit(flags) {
-  const root = rootDir(flags);
+// init alone may create a missing --root (and its parents). Nothing is created before --private-confirmed is checked,
+// and a symlink anywhere on the way (the root itself, live or dangling, or the nearest existing parent) is refused.
+function initRoot(flags) {
+  if (typeof flags.root !== "string" || !flags.root) throw new Usage("--root is required");
   if (flags["private-confirmed"] !== true) throw new Usage("init needs --private-confirmed: the owner must confirm this repo is private");
+  const root = resolve(flags.root);
+  let st = null;
+  try { st = lstatSync(root); } catch { /* missing: created below */ }
+  if (st) {
+    if (st.isSymbolicLink()) throw new Refused("--root is a symlink: init does not follow links");
+    if (!st.isDirectory()) throw new Usage("--root exists and is not a folder");
+    return root;
+  }
+  let up = dirname(root);
+  for (;;) {
+    let u = null;
+    try { u = lstatSync(up); } catch { /* keep climbing */ }
+    if (u) {
+      if (u.isSymbolicLink() || realpathSync(up) !== up) throw new Refused("--root sits under a symlink: init does not follow links");
+      if (!u.isDirectory()) throw new Usage("a parent of --root is not a folder");
+      break;
+    }
+    if (dirname(up) === up) break;
+    up = dirname(up);
+  }
+  try { mkdirSync(root, { recursive: true }); } catch { throw new Usage("could not create the sandbox folder (--root)"); }
+  return root;
+}
+
+function cmdInit(flags) {
+  const root = initRoot(flags);
   if (existsSync(join(root, MARKER))) throw new Refused("this folder is already a sandbox (marker exists)");
   writeFileSync(join(root, MARKER), JSON.stringify({ version: 1, private: true, created: today() }, null, 2) + "\n");
   return "sandbox ready";
