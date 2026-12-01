@@ -563,3 +563,21 @@ test("GATES-47 an app with a broken package.json scripts field (array, string) e
   noStack(r);
   assert.ok(r.code === 2 || (r.code === 0 && parse(r.out).typecheck === "fail"), `${r.code} ${r.out}${r.err}`);
 });
+
+// ---- QA-R4: the app's built output (dist/) is scanned for tokens too ----
+
+test("GATES-48 privacy-secrets also scans the fresh dist/ the export just wrote: an inlined token fails, a clean bundle passes, the value is never printed", () => {
+  const bundle = (expr) => node(`const f=require('fs');f.mkdirSync('dist',{recursive:true});f.writeFileSync('dist/index.html','<html></html>');f.writeFileSync('dist/bundle.js',${expr})`);
+  const cases = {
+    clean: ["'var a=1;'", "pass", null],
+    ghp: [`'var t='+'ghp'+'_'+'a1B2c3D4e5'.repeat(4)+';'`, "fail", "a1B2c3D4e5a1B2c3D4e5"],
+    expoPublic: [`'EXPO_PUBLIC_API_'+'TOKEN='+'Zq9xLm4Rt7WvB2nK'`, "fail", "Zq9xLm4Rt7WvB2nK"],
+  };
+  for (const [k, [expr, want, value]] of Object.entries(cases)) {
+    const c = mk({ scripts: { "export:web": bundle(expr) } });
+    const r = ok(run(["--app", c.app, "--json"], withLoader(c, "return {ok:true};")));
+    const g = JSON.parse(r.out).gates.find((x) => x.name === "privacy-secrets");
+    assert.equal(g.status, want, k);
+    if (value) assert.ok(!(r.out + r.err).includes(value), `${k}: value leaked`);
+  }
+});
