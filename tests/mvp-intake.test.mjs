@@ -6,6 +6,7 @@
 //   node tools/mvp-intake.mjs queue list --root SANDBOX [--json]
 //   node tools/mvp-intake.mjs queue next --root SANDBOX
 //   node tools/mvp-intake.mjs queue finish SLUG --root SANDBOX --outcome complete|partial|no [--reason TEXT]
+//   node tools/mvp-intake.mjs queue abort SLUG --root SANDBOX --reason TEXT   (INTAKE-56..60, QA-R2)
 // Exit 0 ok, 1 refused by a rule, 2 usage or bad input; one-line reason on stderr, never a stack.
 // The brief did not fix the idea file format, so these tests PIN it (see QA-R in docs/runs/2026-12-01-qa-tdd-mvp-intake.md):
 //   "# Title", then labelled sections "User:", "Problem:", "Features:" (bullets "- ", "* " or "1. "), "Not in v1:",
@@ -678,6 +679,93 @@ test("INTAKE-52 finish writes nothing outside ideas/<slug> and leaves no temp fi
   assert.deepEqual(fs.readdirSync(t.root).sort(), [".mvp-sandbox.json", "ideas"]);
   assert.deepEqual(fs.readdirSync(path.join(t.root, "ideas", "dog-walker-week-view")).sort(), ["INTAKE.json", "README.md", "STATUS.md"]);
   outsideSame(t, outBefore);
+});
+
+// ================= queue abort (QA-R2, P1: a crashed or plan-limited run must not block the queue forever) =================
+//   node tools/mvp-intake.mjs queue abort SLUG --root SANDBOX --reason TEXT
+// Pinned: abort marks a STARTED idea status "aborted" with the reason and an `aborted` timestamp; the idea is not
+// re-queued; a reason is always required (exit 2); a secret in it is exit 1; anything not started is exit 1.
+// Assumed: abort is allowed under the kill switch (it only records a stop and frees the queue; it creates nothing).
+
+test("INTAKE-56 abort marks the started idea aborted (INTAKE and STATUS shapes pinned) and frees the queue for the next idea", () => {
+  const t = mk();
+  ok(add(t, idea({ title: "Crashed Idea" }))); ok(add(t, idea({ title: "Waiting Idea" })));
+  backdate(t, "crashed-idea", 2 * D);
+  assert.equal(ok(run(["queue", "next", "--root", t.root])).out, "crashed-idea\n");
+  fail(run(["queue", "next", "--root", t.root]), 1, /crashed-idea/);
+  const r = ok(run(["queue", "abort", "crashed-idea", "--root", t.root, "--reason", "Run hit the plan limit before the build finished."]));
+  assert.equal(r.err, "");
+  const rec = intake(t, "crashed-idea");
+  assert.deepEqual(Object.keys(rec).sort(), ["aborted", "queued", "reason", "slug", "started", "status", "title", "version"]);
+  assert.equal(rec.status, "aborted"); assert.equal(rec.reason, "Run hit the plan limit before the build finished."); assert.match(rec.aborted, ISO);
+  assert.ok(Date.parse(rec.aborted) >= Date.parse(rec.started));
+  assert.match(fs.readFileSync(path.join(t.root, "ideas", "crashed-idea", "STATUS.md"), "utf8"), /^status: aborted\ncreated: \d{4}-\d{2}-\d{2}\nbranch: idea\/crashed-idea\n$/);
+  assert.deepEqual(fs.readdirSync(path.join(t.root, "ideas", "crashed-idea")).sort(), ["INTAKE.json", "README.md", "STATUS.md"]);
+  assert.deepEqual(list(t).ideas.map((i) => i.slug), ["waiting-idea"], "an aborted idea is not queued again");
+  assert.equal(ok(run(["queue", "next", "--root", t.root])).out, "waiting-idea\n", "the queue is free");
+  fail(run(["queue", "finish", "crashed-idea", "--root", t.root, "--outcome", "complete"]), 1, /aborted|already/i);
+});
+
+test("INTAKE-57 abort needs a reason (missing, blank: exit 2, nothing changed); a secret in it is exit 1 and never printed or stored", () => {
+  const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  const before = snapshot(t.root);
+  fail(run(["queue", "abort", "dog-walker-week-view", "--root", t.root]), 2, /reason/i);
+  fail(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "   "]), 2, /reason/i);
+  fail(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason"]), 2);
+  for (const s of Object.values(SECRETS)) {
+    const r = run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", `Crashed ${s}`]);
+    fail(r, 1, /secret/i); noLeak(r);
+  }
+  assert.deepEqual(snapshot(t.root), before);
+  assert.equal(intake(t, "dog-walker-week-view").status, "started");
+});
+
+test("INTAKE-58 abort only works on a started idea: queued, finished, already aborted and unknown are exit 1 and change nothing", () => {
+  const t = mk(); ok(add(t, idea({ title: "Idle Idea" }))); ok(add(t, idea({ title: "Done Idea" })));
+  backdate(t, "done-idea", D);
+  let before = snapshot(t.root);
+  fail(run(["queue", "abort", "idle-idea", "--root", t.root, "--reason", "why"]), 1, /started|queued/i);
+  fail(run(["queue", "abort", "no-such-idea", "--root", t.root, "--reason", "why"]), 1, /no-such-idea|no idea/i);
+  assert.deepEqual(snapshot(t.root), before);
+  ok(run(["queue", "next", "--root", t.root]));
+  ok(run(["queue", "finish", "done-idea", "--root", t.root, "--outcome", "complete"]));
+  before = snapshot(t.root);
+  fail(run(["queue", "abort", "done-idea", "--root", t.root, "--reason", "why"]), 1, /finished|already/i);
+  assert.deepEqual(snapshot(t.root), before);
+  ok(run(["queue", "next", "--root", t.root]));
+  ok(run(["queue", "abort", "idle-idea", "--root", t.root, "--reason", "why"]));
+  before = snapshot(t.root);
+  fail(run(["queue", "abort", "idle-idea", "--root", t.root, "--reason", "again"]), 1, /aborted|already/i);
+  assert.deepEqual(snapshot(t.root), before);
+  assert.equal(intake(t, "idle-idea").reason, "why");
+});
+
+test("INTAKE-59 abort argument boundaries: bad or missing slug, extra argument, no --root are exit 2; no marker is exit 1; links are never followed", () => {
+  const t = mk();
+  const rec = { version: 1, slug: "x", title: "X", status: "started", queued: "2026-11-01T00:00:00.000Z", started: "2026-11-02T00:00:00.000Z" };
+  fs.writeFileSync(path.join(t.outside, "INTAKE.json"), JSON.stringify(rec));
+  fs.mkdirSync(path.join(t.root, "ideas", "linked-one"), { recursive: true });
+  fs.symlinkSync(path.join(t.outside, "INTAKE.json"), path.join(t.root, "ideas", "linked-one", "INTAKE.json"));
+  const before = snapshot(t.outside);
+  for (const bad of ["..", "../outside", "a/b", path.join(t.outside), "ab", "a".repeat(41), "Upper", "ideas", "con"]) {
+    fail(run(["queue", "abort", bad, "--root", t.root, "--reason", "why"]), 2);
+  }
+  fail(run(["queue", "abort", "--root", t.root, "--reason", "why"]), 2);
+  fail(run(["queue", "abort", "one-idea", "extra", "--root", t.root, "--reason", "why"]), 2);
+  fail(run(["queue", "abort", "one-idea", "--reason", "why"]), 2, /--root/);
+  fail(run(["queue", "abort", "linked-one", "--root", t.root, "--reason", "why"]), 1);
+  outsideSame(t, before);
+  fail(run(["queue", "abort", "one-idea", "--root", mk({ marker: false }).root, "--reason", "why"]), 1, /sandbox/i);
+});
+
+test("INTAKE-60 abort still works under the kill switch, leaves no lock or temp file, and never runs gh", () => {
+  const t = mk(); ok(add(t, idea())); ok(run(["queue", "next", "--root", t.root]));
+  fs.mkdirSync(path.join(t.root, ".claude")); fs.writeFileSync(path.join(t.root, ".claude", "agents.off"), "");
+  ok(run(["queue", "abort", "dog-walker-week-view", "--root", t.root, "--reason", "Stopped by the kill switch mid-run."]));
+  assert.equal(intake(t, "dog-walker-week-view").status, "aborted");
+  assert.deepEqual(fs.readdirSync(t.root).sort(), [".claude", ".mvp-sandbox.json", "ideas"]);
+  assert.deepEqual(fs.readdirSync(path.join(t.root, "ideas", "dog-walker-week-view")).sort(), ["INTAKE.json", "README.md", "STATUS.md"]);
+  assert.equal(fs.existsSync(ghLog), false);
 });
 
 // ================= usage and safety of the tool itself =================
