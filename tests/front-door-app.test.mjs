@@ -40,18 +40,18 @@ test("FDS-21 own lockfile path: apps/front-door/package-lock.json, none at the r
   assert.ok(!existsSync(join(root, "package-lock.json")), "no root lockfile");
 });
 
-const BB_PIN = /^github:holroydchase-afk\/building-blocks#(?:[0-9a-f]{40}|v0\.2\.0)$/;
+const BB_PIN = /^github:holroydchase-afk\/building-blocks#(?:[0-9a-f]{40}|v0\.2\.1)$/;
 
-test("FDS-21 pins @holroyd/building-blocks by a full 40-hex commit or the tag v0.2.0, never main", () => {
+test("FDS-21 pins @holroyd/building-blocks by a full 40-hex commit or the tag v0.2.1, never main", () => {
   const pkg = JSON.parse(read(join(APP, "package.json")));
   const spec = (pkg.dependencies ?? {})["@holroyd/building-blocks"];
   assert.ok(spec, "@holroyd/building-blocks is not a dependency");
   assert.match(spec, BB_PIN, `got ${spec}`);
 });
 
-test("FDS-21 M2.3 package.json pins the tag github:holroydchase-afk/building-blocks#v0.2.0 (the tag now exists)", () => {
+test("FDS-21 M2.3 package.json pins the tag github:holroydchase-afk/building-blocks#v0.2.1 (the tag now exists)", () => {
   const pkg = JSON.parse(read(join(APP, "package.json")));
-  assert.equal((pkg.dependencies ?? {})["@holroyd/building-blocks"], "github:holroydchase-afk/building-blocks#v0.2.0");
+  assert.equal((pkg.dependencies ?? {})["@holroyd/building-blocks"], "github:holroydchase-afk/building-blocks#v0.2.1");
 });
 
 test("FDS-21 no token or backend URL anywhere in apps/front-door sources", () => {

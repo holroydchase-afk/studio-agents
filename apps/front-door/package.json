@@ -10,7 +10,7 @@
     "export:web": "expo export --platform web"
   },
   "dependencies": {
-    "@holroyd/building-blocks": "github:holroydchase-afk/building-blocks#v0.2.0",
+    "@holroyd/building-blocks": "github:holroydchase-afk/building-blocks#v0.2.1",
     "expo": "~58.0.19",
     "react": "19.3.0",
     "react-dom": "19.3.0",
