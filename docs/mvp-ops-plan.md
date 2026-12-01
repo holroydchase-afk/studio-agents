@@ -1,4 +1,4 @@
-# MVP-o-matic ops plan (proposal, nothing here is switched on)
+# MVP-o-matic ops plan (PARKED: Chase, Dec 1: "we don't need to worry about the nightly runs right now")
 
 Dec 1, 2026. Chase: "we will need to operationalize all this." The tools exist and one supervised run worked (`docs/evals/mvp-first-run/`). This is how it runs hands-off. **No unattended nightly run starts until Chase says go** (standing rule: the first real run was supervised; the second is a watched night).
 
