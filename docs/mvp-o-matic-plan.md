@@ -8,8 +8,8 @@ Chase's goal: drop an idea at 2am, go back to sleep, wake up to an MVP. His rule
 
 | # | Input | Verdict | Why |
 |---|---|---|---|
-| 1 | Fixed component kit (gluestack v5 + a rules file) | **Keep, but as a swappable kit and behind an A/B.** | The claim "constrained components give better outputs" is a hypothesis nobody here has measured. The spike thread (relayed to me, not read here) says gluestack v5 is alpha and nothing has run on a screen yet. The rules file and a lint that enforces it are the real lever, not the library. Build the kit as an interface (list of allowed components, tokens, example screens, `check-kit`) so gluestack, Uniwind or NativeWind can be swapped. Don't convert existing products. |
-| 2 | Start every run from Building Blocks `create-app` | **Keep, and make it step 1.** | Everything else (kit, gates, receipts) hangs off the scaffold, and a pinned scaffold should cut version drift, which Hearth's LESSONS (Hearth's own doc, not read here) treats as a known failure; we have no overnight run logs yet to say it is the biggest cause. I couldn't read the `building-blocks` repo tonight (it isn't in this project's scope), so the exact contract is unverified. First task: read it and fit this plan to it. |
+| 1 | Fixed component kit (gluestack v5 + a rules file) | **Keep, but as a swappable kit and behind an A/B.** | The claim "constrained components give better outputs" is a hypothesis nobody here has measured. The spike thread (relayed to me, not read here) says gluestack v5 is alpha and nothing has run on a screen yet. The rules file and a lint that enforces it are the real lever, not the library. Build the kit as an interface (list of allowed components, tokens, example screens, `check-kit`) so gluestack, Uniwind or NativeWind can be swapped. Don't convert existing products. **Read Dec 1:** the kit already exists. `building-blocks` (`@holroyd/building-blocks`) is the studio's React Native tokens, ten themes and 13 accessible components with Storybook, seeded from Hearth, and its own spec names it as what `create-app` imports. So the kit is Building Blocks plus a rules file; gluestack stays only as the spike arm to compare against. |
+| 2 | Start every run from Building Blocks `create-app` | **Keep, and make it step 1.** | Everything else (kit, gates, receipts) hangs off the scaffold, and a pinned scaffold should cut version drift, which Hearth's LESSONS (Hearth's own doc, not read here) treats as a known failure; we have no overnight run logs yet to say it is the biggest cause. I couldn't read the `building-blocks` repo tonight (it isn't in this project's scope), so the exact contract is unverified. First task: read it and fit this plan to it. **Read Dec 1:** `create-app` does not exist yet. Building Blocks' HANDOFF lists it after `/app-kit` and `/chat` (its spec calls it the "MVP-o-matic hook"). So it is a build item here, and the contract below is what MVP-o-matic needs from it. |
 | 3 | Expo Go phone proof as a done-gate | **Split it into two gates.** | A phone proof can't be fully unattended: someone has to open the app. So Gate A is automated and decides "done" overnight (typecheck, tests green 3x, web export loads in headless Chromium with no red error screen, `check-expo-go.sh` passes so the SDK matches the App Store's Expo Go). Gate B is the phone: the run publishes to an EAS Update preview channel (Hearth's route is assumed, not read: only its `check-expo-go.sh` is known, from Hearth's CLAUDE.md) and puts the link on the card as "phone proof pending, tap to open". Gate B never blocks the run. The card says "runs on a phone" only after Chase opens it. |
 | 4 | The `/chat` block | **Unclear, held for Chase.** | I haven't seen a spec. If it is a reusable chat screen, it is one more kit component with a story, not a pipeline stage. Not sized below until Chase says what it is. |
 | 5 | Blind-graded scored runs, A/B (old way vs MVP-o-matic) as baseline | **Move first.** | Without a baseline we can't tell which input helped, and every later item becomes a guess. Build the harness and run the old-way arm before adding features. |
@@ -47,7 +47,7 @@ Sizes are sessions of agent work, one PR each unless noted. S is under one sessi
 
 | # | Step | Size | Why here | Needs |
 |---|---|---|---|---|
-| 0 | Read `building-blocks` `create-app`, confirm the contract, and write the stack answer (Expo vs static) into question 1; get the repo added to scope | S | Everything below assumes it; sizes of 5, 8, 9 are guesses until read | Chase adds the repo |
+| 0 | Read `building-blocks` `create-app`, confirm the contract, and write the stack answer (Expo vs static) into question 1; get the repo added to scope | S, done Dec 1 | Everything below assumes it; sizes of 5, 8, 9 are guesses until read | Chase adds the repo |
 | 1 | Run receipts: fields (stage times, tokens by stage, gates passed, rounds, dependencies added, resumed yes/no), written from the ledger (`pipeline-run done --tokens` already records tokens) | S | Cheapest data; unblocks the eval | none |
 | 2 | Idea intake contract plus the `mvp-idea` queue (what is too big, the "no" path) | S | The eval ideas must pass it, so it comes before the harness | none |
 | 3 | Eval harness, old-way arm first: 6 ideas (2 dev, 4 held-out is the minimum that lets us tune and still score once), plain Claude, 2 runs per idea, blind Opus grader, rubric fixed before scoring | M | Baseline before any feature | 6 ideas from Chase's list |
@@ -79,9 +79,17 @@ Question per pair: "would Chase open this in the morning and keep going, or star
 
 1. **Stack (decided Dec 1 by "Build all of this"):** v1 is native Expo apps. Say so if you meant static web first; the web export keeps that path alive.
 2. What is the `/chat` block?
-3. Add `holroydchase-afk/building-blocks` to this project's repos so step 0 can read `create-app`.
+3. Building Blocks is readable read-only now. To build `create-app` I need push access to it (or its thread builds it from the contract in section 7). Which?
 4. Create the one private sandbox repo and give the one-time standing OK for it (recommended), or prefer the pre-made pool.
 5. Is an Expo token available to the unattended run for the EAS preview, or should Gate B stay a manual "publish from Hearth's route" step for now?
 6. Which 6 ideas from your side-ideas list should the eval use (2 dev, 4 held-out)?
 
-Nothing here was checked against the `building-blocks` repo or the `/chat` block; claims about them are marked unverified. Nothing here changes tonight's code, and the first MVP run stays a supervised daytime dry run until Chase says resume.
+Read Dec 1: `building-blocks` README, HANDOFF and native-layer spec (not its code). Still unread: the `/chat` block and Hearth's EAS route; claims about them stay marked unverified. Nothing here changes tonight's code, and the first MVP run stays a supervised daytime dry run until Chase says resume.
+
+## 7. What `create-app` must do for MVP-o-matic (the contract to build or hand to Building Blocks)
+
+Building Blocks' spec leaves `create-app` unbuilt, so this is the contract this plan needs. One command, no prompts: `create-app <literal-name> --out DIR`.
+- Emits a strict-TypeScript Expo app (SDK matching the App Store's Expo Go, checked by the `check-expo-go` rule) with `@holroyd/building-blocks/native` already wired (ThemeProvider, Screen, Button), a lockfile, exact versions, `typecheck`, `lint`, `test` scripts, a first test, a README stub and a `HANDOFF.md`.
+- Ships the rules file the agent must follow (only Building Blocks components, tokens not raw colours, 48 pt targets, labels on every control) and `check-kit`, which fails on an off-list import or a raw hex colour.
+- Includes a web export script so Gate A can load the app headless, and an EAS preview script that only runs when an Expo token is present.
+- Idempotent and offline-safe after the first install; never fetches at runtime.
