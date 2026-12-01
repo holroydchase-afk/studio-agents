@@ -272,6 +272,7 @@ check "LANE-1..17 lane: and touches: spec keys, init --spec, staff-pm docs" node
 check "REVIEW-1..17 review lane: verify accepts any valid qa verdict, skips build, verdict in ledger" node --test "$root/tests/review-lane.test.mjs"
 check "RUNBOOK-1..5 pipeline runbook skill matches pipeline-run" node --test "$root/tests/runbook-skill.test.mjs"
 check "RECEIPT-1..32 run receipt tool: ledger to short card or JSON, blind mode, deps and gates" node --test "$root/tests/run-receipt.test.mjs"
+check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, secret guard, kill switch" node --test "$root/tests/mvp-sandbox.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
 check "GUARD-2 agent-guard tests" node --test "$root/tests/agent-guard.test.mjs"
