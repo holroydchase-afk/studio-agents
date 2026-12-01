@@ -33,6 +33,34 @@ const KEYS = { queued: BASE, started: [...BASE, "started"], finished: [...BASE, 
 class Usage extends Error {}
 class Refused extends Error {}
 
+// Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
+// Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
+// Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
+const JOIN_SPAN = 512;
+const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]$/i;
+const KEY_QUOTED = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]\s*["'`][^\s"'`]{8,}/i;
+function joinStep(cur, next) {
+  const a = cur.slice(-JOIN_SPAN).trimEnd(), b = next.slice(0, JOIN_SPAN);
+  const last = a.slice(-1);
+  if (last === "+" && /["'`]\s*\+$/.test(a) && /^\s*["'`]/.test(b)) return { text: a.replace(/["'`]\s*\+$/, "") + b.replace(/^\s*["'`]/, "") };
+  if (/["'`]/.test(last) && /^\s*\+\s*["'`]/.test(b)) return { text: a.slice(0, -1) + b.replace(/^\s*\+\s*["'`]/, "") };
+  if (last === "\\") return { text: a.slice(0, -1) + b.replace(/^\s+/, "") };
+  if ((last === ":" || last === "=") && /^\s*["'`]/.test(b) && KEY_END.test(a)) return { text: a + " " + b.trimStart(), key: true };
+  return null;
+}
+// [text, key] for each joined view that starts on lines[i]
+function joinedViews(lines, i) {
+  const out = [];
+  let cur = lines[i], key = false;
+  for (let k = 1; k <= 2 && i + k < lines.length; k++) {
+    const st = joinStep(cur, lines[i + k]);
+    if (!st) break;
+    cur = st.text; key = key || !!st.key;
+    out.push([cur, key]);
+  }
+  return out;
+}
+
 const SECRET_LINE = [
   /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
   /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
@@ -132,7 +160,8 @@ const safeName = (s) => String(s).replace(/[^\x20-\x7e]/g, "?");
 function scanText(text, label) {
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    if (SECRET_LINE.some((re) => re.test(lines[i]))) throw new Refused(`${safeName(label)} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
+    const hit = SECRET_LINE.some((re) => re.test(lines[i])) || joinedViews(lines, i).some(([t]) => SECRET_LINE.some((re) => re.test(t)));
+    if (hit) throw new Refused(`${safeName(label)} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
   }
 }
 

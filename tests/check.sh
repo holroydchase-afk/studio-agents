@@ -276,6 +276,7 @@ check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, 
 check "GATES-1..48 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"
 check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refusal, no-card count, attack round" node --test "$root/tests/mvp-eval.test.mjs"
 check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/abort, one at a time, concurrency, safe paths, attack round" node --test "$root/tests/mvp-intake.test.mjs"
+check "HARD-1..20 mvp gates hardening: real web-load path, orphan sweep by run token, secrets split across lines (gates and intake)" env NODE_PATH="${NODE_PATH:-}" node --test "$root/tests/mvp-gates-hardening.test.mjs"
 check "FIRSTRUN-1..34 MVP first-run fixes: blind dependency count, loader browser path, tokens not measured, gates JSON, deps parsing, sandbox init creates root" node --test "$root/tests/first-run-fixes.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
