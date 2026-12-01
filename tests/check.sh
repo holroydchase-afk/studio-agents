@@ -268,6 +268,7 @@ check "EVPM-C1..C9 evalpm capture: add, build, split, leak guard, stamp, README 
 check "EVPM-12 evalpm README numbers match the named runs" node --test "$root/tests/evalpm-readme.test.mjs"
 check "EVPM-UX polish: pluralized report, SAMPLE DATA tail, help, README links" node --test "$root/tests/evalpm-polish.test.mjs"
 check "PIPE-1..43 pipeline-run ledger, stop rules, merge class" node --test "$root/tests/pipeline-run.test.mjs"
+check "TFE-1..46 test-first evidence: pipeline-run prove red|green, run-receipt test_first (fails until built)" node --test "$root/tests/test-first-evidence.test.mjs"
 check "LANE-1..17 lane: and touches: spec keys, init --spec, staff-pm docs" node --test "$root/tests/lane-touches.test.mjs"
 check "REVIEW-1..17 review lane: verify accepts any valid qa verdict, skips build, verdict in ledger" node --test "$root/tests/review-lane.test.mjs"
 check "RUNBOOK-1..5 pipeline runbook skill matches pipeline-run" node --test "$root/tests/runbook-skill.test.mjs"
