@@ -7,6 +7,8 @@
 //   --blind       strips everything that could tell a grader which arm made it: models, stage names, tokens,
 //                 rounds, times, the stop reason and the verdict. Keeps idea, outcome, gate names and counts,
 //                 and the number of dependencies added.
+//   Outcome: from the ledger (stopped, unfinished stage or non-green verify is partial); a run that would be
+//   complete becomes partial when any gate has status fail ("<n> gate(s) failed"). Pending gates never do.
 // Exit 0 ok, 2 usage error or unusable input (one-line reason, never a stack). Never exits 1. Plain Node, no network.
 // Writes only the --out file (atomic). Never prints ledger paths or any text from the ledger except stop_reason.
 import { readFileSync, writeFileSync, renameSync, existsSync, statSync, unlinkSync, realpathSync } from "node:fs";
@@ -98,7 +100,7 @@ function elapsed(v) {
   return Number(v);
 }
 
-function outcome(l) {
+function outcome(l, gates = []) {
   const v = l.stages.verify.verdict;
   const notDone = STAGES.filter((s) => l.stages[s].state !== "done" && l.stages[s].state !== "skipped");
   if (l.stopped) return { outcome: "partial", reason: `the run was stopped: ${l.stop_reason || "no reason recorded"}` };
@@ -106,6 +108,8 @@ function outcome(l) {
   if (l.stages.pr.state !== "done") return { outcome: "partial", reason: "the run did not reach its pull request" };
   if (notDone.length) return { outcome: "partial", reason: `${notDone.length} stage${notDone.length === 1 ? "" : "s"} did not finish` };
   if (v !== "green") return { outcome: "partial", reason: v ? `every stage finished but the checks ended ${v}` : "every stage finished but no check verdict was recorded" };
+  const failed = gates.filter((g) => g.status === "fail").length;
+  if (failed) return { outcome: "partial", reason: `${failed} gate${failed === 1 ? "" : "s"} failed` };
   return { outcome: "complete", reason: "every stage finished and the checks passed" };
 }
 
@@ -121,7 +125,7 @@ function build(flags) {
   const deps = readDeps(flags.deps);
   const gates = readGates(flags.gates);
   const el = elapsed(flags["elapsed-min"]);
-  const o = outcome(l);
+  const o = outcome(l, gates);
   const totals = STAGES.reduce((t, s) => ({ tokens: t.tokens + l.stages[s].tokens, rounds: t.rounds + l.stages[s].rounds }), { tokens: 0, rounds: 0 });
   if (!Number.isSafeInteger(totals.tokens) || !Number.isSafeInteger(totals.rounds)) throw new Usage("ledger totals are too large to add exactly");
   return {

@@ -244,3 +244,4 @@ blockers: []
 
 ## Repo best-practices pass (2026-11-25), part 2
 - Done: added SUPPORT.md and a "How this is built" AI-use line to the README (GitHub, Linux Foundation and Syracuse checklists; see studio-agents docs/repo-standards.md).
+- Receipt: a failed gate makes a would-be-complete run partial ("<n> gate(s) failed"); pending gates never do; stop/verdict reasons win. Closes the QA-R1 note from PR 197. Skill wording reworded from qa-tdd's line so RUNBOOK-15's regex matches.
