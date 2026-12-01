@@ -6,16 +6,20 @@
 // Exit 0 it ran (a failing gate is in the lines, not the exit code), 1 refused (kill switch .claude/agents.off), 2 usage
 // or bad input. One-line reasons on stderr, never a stack. Plain Node, no network, never runs git or gh.
 // Children: only `npm run typecheck|test|export:web --ignore-scripts` and scripts/check-expo-go.sh, spawned with argv
-// arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only), detached so a timeout kills the whole
-// group (the loader child alone also gets PLAYWRIGHT_BROWSERS_PATH, when set, so playwright finds its browser), stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
+// arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only) plus a random MVP_GATES_RUN token, detached so a
+// timeout kills the whole group; on a timeout and on a normal exit we also sweep /proc/*/environ (dir: MVP_GATES_PROC, for tests)
+// and SIGKILL every process that carries that child's token, so a setsid grandchild cannot outlive it (the group kill stays the
+// fallback where /proc is absent; the token is never printed or written). The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
+// when set, so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
 // Web load: dist/ is deleted, `export:web` runs, then dist/index.html goes to the loader: MVP_GATES_LOADER (a module whose
 // default export is async ({file}) => ({ok, errors?})) or, if resolvable, playwright (chromium on file://, network
-// aborted; unverified in CI, QA-R2). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
+// aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
 import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { resolve, join, dirname, basename, relative, isAbsolute } from "node:path";
+import { resolve, join, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
@@ -31,25 +35,64 @@ const ROOT_SKIP = new Set(["node_modules", "dist", ".git", ".expo"]); // at the 
 const ANY_SKIP = new Set(["node_modules", ".git"]);
 const ENV_KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM"];
 
+const R = (rule, re) => { re.rule = rule; return re; };
 const SECRET_LINE = [
-  /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*\S{8,}/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
-  /gh[pousr]_[A-Za-z0-9]{30,}/,
-  /github_pat_[A-Za-z0-9_]{20,}/,
-  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}/,
-  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/,
-  /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
-  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
-  /AIza[0-9A-Za-z_-]{35}/,
-  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
-  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/, // user:password@host
-  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+  R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*\S{8,}/i),
+  R("private-key-block", /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/),
+  R("github-token", /gh[pousr]_[A-Za-z0-9]{30,}/),
+  R("github-token", /github_pat_[A-Za-z0-9_]{20,}/),
+  R("openai-style-key", /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/),
+  R("stripe-live-key", /(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}/),
+  R("slack-token", /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/),
+  R("aws-key", /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/),
+  R("npm-token", /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/),
+  R("google-api-key", /AIza[0-9A-Za-z_-]{35}/),
+  R("gitlab-token", /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/),
+  R("huggingface-token", /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/),
+  R("url-password", /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/), // user:password@host
+  R("jwt", /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/),
 ];
 // built output is minified, so the loose keyword rule would trip on code: bare token shapes plus an inlined EXPO_PUBLIC secret
 // Expo inlines EXPO_PUBLIC_ values and drops the name, so a key-named string literal of 16+ key characters counts too
-const DIST_LINE = [...SECRET_LINE.slice(1), /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i, /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i];
+const DIST_LINE = [...SECRET_LINE.slice(1), R("expo-public-secret", /EXPO_PUBLIC_\w*(KEY|TOKEN|SECRET|PASSWORD)\w*["']?\s*[:=]\s*["']?[^\s"']{8,}/i), R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i)];
+
+// Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
+// Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
+// Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
+const JOIN_SPAN = 512;
+const KEY_END = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]$/i;
+const KEY_QUOTED = /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["']?\s*[:=]\s*["'`][^\s"'`]{8,}/i;
+function joinStep(cur, next) {
+  const a = cur.slice(-JOIN_SPAN).trimEnd(), b = next.slice(0, JOIN_SPAN);
+  const last = a.slice(-1);
+  if (last === "+" && /["'`]\s*\+$/.test(a) && /^\s*["'`]/.test(b)) return { text: a.replace(/["'`]\s*\+$/, "") + b.replace(/^\s*["'`]/, "") };
+  if (/["'`]/.test(last) && /^\s*\+\s*["'`]/.test(b)) return { text: a.slice(0, -1) + b.replace(/^\s*\+\s*["'`]/, "") };
+  if (last === "\\") return { text: a.slice(0, -1) + b.replace(/^\s+/, "") };
+  if ((last === ":" || last === "=") && /^\s*["'`]/.test(b) && KEY_END.test(a)) return { text: a + " " + b.trimStart(), key: true };
+  return null;
+}
+// [text, key] for each joined view that starts on lines[i]
+function joinedViews(lines, i) {
+  const out = [];
+  let cur = lines[i], key = false;
+  for (let k = 1; k <= 2 && i + k < lines.length; k++) {
+    const st = joinStep(cur, lines[i + k]);
+    if (!st) break;
+    cur = st.text; key = key || !!st.key;
+    out.push([cur, key]);
+  }
+  return out;
+}
+function textHit(lines, use, loose, found) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    for (const re of use) if (re.test(l)) found.add(re.rule);
+    for (const [t, key] of joinedViews(lines, i)) {
+      for (const re of use) if (re.test(t)) found.add(re.rule);
+      if (loose && key && KEY_QUOTED.test(t)) found.add("keyword-assign");
+    }
+  }
+}
 
 class Usage extends Error {}
 class Refused extends Error {}
@@ -95,22 +138,46 @@ function scrubbedEnv(home, extra) {
   return env;
 }
 
+// kill every process whose environ carries this run's token (never ourselves); a process we cannot read is skipped
+function sweep(token) {
+  const dir = process.env.MVP_GATES_PROC || "/proc";
+  const want = `MVP_GATES_RUN=${token}`;
+  for (let pass = 0; pass < 3; pass++) {
+    let killed = 0, names;
+    try { names = readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      if (!/^[0-9]+$/.test(name) || Number(name) === process.pid) continue;
+      try {
+        if (!readFileSync(join(dir, name, "environ"), "latin1").split("\0").includes(want)) continue;
+        process.kill(Number(name), "SIGKILL");
+        killed++;
+      } catch { /* unreadable or already gone */ }
+    }
+    if (!killed) return;
+  }
+}
+
 // run one child; resolves {code, timedOut}. Never throws. Output is ignored.
 function runChild(cmd, args, cwd, timeoutMs, home, extra) {
   return new Promise((done) => {
     let child;
     let timedOut = false;
     let finished = false;
+    const token = randomBytes(18).toString("base64url");
+    const killAll = () => {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+      try { sweep(token); } catch { /* the group kill above is the fallback */ }
+    };
     const finish = (code) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+      killAll();
       done({ code, timedOut });
     };
     let timer;
-    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home, extra), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
-    timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
+    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home, { ...extra, MVP_GATES_RUN: token }), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
+    timer = setTimeout(() => { timedOut = true; killAll(); }, timeoutMs);
     child.on("error", () => finish(null));
     child.on("exit", (code) => finish(code === null ? -1 : code));
   });
@@ -211,8 +278,8 @@ async function gateWebLoad(pkg, app, loaderPath, t) {
       res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, idx, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
     } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
   }
+  if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
-  if (Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   return { status: "pass", detail: "page loaded with no errors" };
 }
 
@@ -231,19 +298,21 @@ async function gateExpoGo(app, t) {
 function isText(buf) { return !buf.subarray(0, 8192).includes(0); }
 
 // text of one window: UTF-16 (BOM) is decoded, other binary is read as latin1 with the loose keyword rule off
-function windowHits(buf, res, first, utf16) {
+function windowHits(buf, res, first, utf16, found) {
   let text, use = res;
   if (utf16 === "le") text = buf.subarray(first ? 2 : 0).toString("utf16le");
   else if (utf16 === "be") { const b = Buffer.from(buf.subarray(first ? 2 : 0)); text = b.subarray(0, b.length & ~1).swap16().toString("utf16le"); }
   else if (isText(buf)) text = buf.toString("utf8");
   else { text = buf.toString("latin1"); use = res.filter((re) => re !== SECRET_LINE[0]); }
-  return text.split(/\r?\n/).some((line) => use.some((re) => re.test(line)));
+  textHit(text.split(/\r?\n/), use, use === res, found);
 }
 
+// returns the sorted rule names that matched in the file (empty = clean)
 function scanFile(abs, res) {
+  const found = new Set();
   let st;
-  try { st = lstatSync(abs); } catch { return false; }
-  if (!st.isFile() || st.size > SCAN_MAX) return false;
+  try { st = lstatSync(abs); } catch { return []; }
+  if (!st.isFile() || st.size > SCAN_MAX) return [];
   let fd;
   try {
     fd = openSync(abs, "r");
@@ -254,17 +323,17 @@ function scanFile(abs, res) {
       let got = 0;
       while (got < len) { const r = readSync(fd, buf, got, len - got, pos + got); if (r <= 0) break; got += r; }
       if (pos === 0) utf16 = buf[0] === 0xff && buf[1] === 0xfe ? "le" : buf[0] === 0xfe && buf[1] === 0xff ? "be" : null;
-      if (windowHits(buf.subarray(0, got), res, pos === 0, utf16)) return true;
-      if (pos + CHUNK >= st.size) return false;
+      windowHits(buf.subarray(0, got), res, pos === 0, utf16, found);
+      if (pos + CHUNK >= st.size) break;
     }
-  } catch { return false; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+  } catch { /* report what was found so far */ } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+  return [...found].sort();
 }
 
 // app tree: node_modules and .git are skipped at any depth; dist and .expo only at the app root (the root dist is scanned
 // separately, after the export). A folder named dist or .expo lower down is ordinary source, so it is scanned: a dist folder
 // with the built-output rules. The built output itself is scanned with nothing skipped.
-function scanTree(root, res, isApp) {
-  let hits = 0;
+function scanTree(root, res, isApp, base = root, out = []) {
   const walk = (dir, top) => {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -275,25 +344,31 @@ function scanTree(root, res, isApp) {
         if (isApp) {
           if (ANY_SKIP.has(e.name)) continue;
           if (top && ROOT_SKIP.has(e.name)) continue;
-          if (e.name === "dist") { hits += scanTree(p, DIST_LINE, false); continue; }
+          if (e.name === "dist") { scanTree(p, DIST_LINE, false, base, out); continue; }
         }
         walk(p, false);
         continue;
       }
-      if (e.isFile() && scanFile(p, res)) hits++;
+      if (e.isFile()) {
+        const rules = scanFile(p, res);
+        if (rules.length) out.push({ path: relative(base, p).split(sep).join("/").replace(/[\x00-\x1f\x7f]/g, "?"), rules });
+      }
     }
   };
   walk(root, true);
-  return hits;
+  return out;
 }
 
+const LIST_MAX = 50;
 function gateSecrets(app) {
   const src = scanTree(app, SECRET_LINE, true);
   const dist = lstatOrNull(join(app, "dist"));
-  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false) : 0;
-  const n = src + built;
-  if (!n) return { status: "pass", detail: "no token-shaped text found" };
-  return { status: "fail", detail: `${n} file(s) look like they hold a secret (values not shown)${built ? `, ${built} in the built output` : ""}` };
+  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false, app) : [];
+  const all = [...src, ...built].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+  if (!all.length) return { status: "pass", detail: "no token-shaped text found" };
+  const list = all.slice(0, LIST_MAX).map((f) => `${f.path} (${f.rules.join(", ")})`);
+  if (all.length > LIST_MAX) list.push(`+${all.length - LIST_MAX} more`);
+  return { status: "fail", detail: `${all.length} file(s) look like they hold a secret (values not shown)${built.length ? `, ${built.length} in the built output` : ""}: ${list.join("; ")}` };
 }
 
 function depNames(pkg) {
