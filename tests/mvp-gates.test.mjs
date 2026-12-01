@@ -48,7 +48,7 @@ function mk(o = {}) {
   const exportWeb = node(`const f=require('fs');f.mkdirSync('dist',{recursive:true});f.writeFileSync('dist/index.html','<html><body>ok</body></html>')`);
   const scripts = { typecheck: OKS, test: OKS, "export:web": exportWeb, ...(o.scripts || {}) };
   for (const k of Object.keys(scripts)) if (scripts[k] === null) delete scripts[k];
-  const pkg = { name: "fake-app", version: "1.0.0", scripts, dependencies: o.deps || {}, devDependencies: o.devDeps || {} };
+  const pkg = { name: "fake-app", version: "1.0.0", scripts, dependencies: o.deps || {}, devDependencies: o.devDeps || {}, ...(o.pkgExtra || {}) };
   fs.writeFileSync(path.join(app, "package.json"), JSON.stringify(pkg, null, 2));
   fs.writeFileSync(path.join(app, "src", "App.ts"), `export const x = 1; // ${MARK}\n`);
   const all = { ...(o.deps || {}), ...(o.devDeps || {}) };
@@ -69,10 +69,10 @@ function mk(o = {}) {
 const counting = (side, file, exitExpr = "0") =>
   node(`const f=require('fs'),p=${q(path.join(side, file))};f.appendFileSync(p,'x');const i=f.readFileSync(p,'utf8').length;process.exit(${exitExpr})`);
 
-const run = (args, { env = {}, cwd, drop = [] } = {}) => {
+const run = (args, { env = {}, cwd, drop = [], timeout = 120000, tool = TOOL } = {}) => {
   const e = { ...process.env, ...env };
   for (const k of drop) delete e[k];
-  const r = spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8", timeout: 120000, env: e, cwd: cwd || tmp, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [tool, ...args], { encoding: "utf8", timeout, env: e, cwd: cwd || tmp, maxBuffer: 64 * 1024 * 1024 });
   return { code: r.status, out: r.stdout || "", err: r.stderr || "" };
 };
 const ok = (r) => { assert.equal(r.code, 0, `expected exit 0, got ${r.code}: ${r.out}${r.err}`); return r; };
@@ -579,4 +579,294 @@ test("GATES-48 privacy-secrets also scans the fresh dist/ the export just wrote:
     assert.equal(g.status, want, k);
     if (value) assert.ok(!(r.out + r.err).includes(value), `${k}: value leaked`);
   }
+});
+
+// ---- QA attack round (GATES-50..68): written after the build, red before the fixes ----
+const quick = { typecheck: null, test: null, "export:web": null }; // no child runs: for privacy-only cases
+const V = "Zq9xLm4Rt7WvB2nK";
+const sleepMs = (ms) => spawnSync("sleep", [String(ms / 1000)]);
+const rawLoader = (c, src) => { const p = path.join(c.side, `raw-${n++}.mjs`); fs.writeFileSync(p, src); return p; };
+const mkdirp = (...p) => fs.mkdirSync(path.join(...p), { recursive: true });
+// a fake app whose export:web copies `text` into dist/bundle.js
+const withBundle = (text, extra = {}) => {
+  const c = mk({ ...extra, scripts: { ...quick, ...(extra.scripts || {}) } });
+  const src = path.join(c.side, "bundle.txt"); fs.writeFileSync(src, text);
+  const cmd = node(`const f=require('fs');f.mkdirSync('dist',{recursive:true});f.writeFileSync('dist/index.html','<html></html>');f.copyFileSync(${q(src)},'dist/bundle.js')`);
+  fs.writeFileSync(path.join(c.app, "package.json"), JSON.stringify({ name: "x", scripts: { "export:web": cmd } }));
+  return c;
+};
+const secretsOf = (files) => {
+  const c = mk({ scripts: quick });
+  for (const [f, body] of Object.entries(files)) { mkdirp(path.dirname(path.join(c.app, f))); fs.writeFileSync(path.join(c.app, f), body); }
+  return jgates(c.app)["privacy-secrets"].status;
+};
+const distSecrets = (text) => { const c = withBundle(text); return jgates(c.app, ["--runs", "1"], withLoader(c, "return {ok:true};"))["privacy-secrets"].status; };
+
+test("GATES-50 HOME is scrubbed: a token in ~/.npmrc, ~/.netrc or NPM_CONFIG_USERCONFIG is unreachable from every child, and a missing HOME still works", () => {
+  const home = path.join(tmp, `home-${n++}`); fs.mkdirSync(home);
+  const NPMT = "npm_" + "Qw8zX3kL9mN2".repeat(3);
+  fs.writeFileSync(path.join(home, ".npmrc"), `//registry.npmjs.org/:_authToken=${NPMT}\n`);
+  fs.writeFileSync(path.join(home, ".netrc"), `machine x login u password ${GHP}\n`);
+  const c = mk(); const f = path.join(c.side, "seen.txt");
+  const probe = `const fs=require('fs'),cp=require('child_process'),p=require('path');let s='HOME='+process.env.HOME+'\\n';for(const n of ['.npmrc','.netrc']){try{s+=fs.readFileSync(p.join(process.env.HOME||'/nonexistent',n),'utf8')}catch{}}try{s+=cp.execSync('npm config get //registry.npmjs.org/:_authToken',{encoding:'utf8',env:process.env})}catch{}fs.appendFileSync(${q(f)},s+'\\n')`;
+  fs.writeFileSync(path.join(c.app, "package.json"), JSON.stringify({ name: "x", scripts: { typecheck: node(probe), test: node(probe), "export:web": OKS } }));
+  ok(run(["--app", c.app], { env: { HOME: home, NPM_CONFIG_USERCONFIG: path.join(home, ".npmrc"), NODE_AUTH_TOKEN: NPMT } }));
+  const seen = fs.readFileSync(f, "utf8");
+  assert.ok(seen.length > 0);
+  assert.ok(!seen.includes(NPMT), "npm token reached a child");
+  assert.ok(!seen.includes(GHP), ".netrc password reached a child");
+  assert.ok(!seen.includes(`HOME=${home}\n`), "the child saw the caller's real HOME");
+  assert.equal(gates(mk().app, [], { drop: ["HOME"] }).typecheck, "pass");
+});
+
+test("GATES-51 timeout and normal exit both kill the whole process group: a grandchild that outlives its parent never gets to write", () => {
+  for (const mode of ["hang", "exit"]) {
+    const c = mk(); const marker = path.join(c.side, "late");
+    const grand = path.join(c.side, "grand.js"); const parent = path.join(c.side, "parent.js");
+    fs.writeFileSync(grand, `setTimeout(()=>require('fs').writeFileSync(${q(marker)},'x'),2500)`);
+    fs.writeFileSync(parent, `require('child_process').spawn(process.execPath,[${q(grand)}],{stdio:'ignore'});${mode === "hang" ? "setTimeout(()=>{},120000)" : ""}`);
+    fs.writeFileSync(path.join(c.app, "package.json"), JSON.stringify({ name: "x", scripts: { typecheck: `node ${parent}`, test: OKS, "export:web": OKS } }));
+    ok(run(["--app", c.app, "--runs", "1"], { env: { MVP_GATES_TIMEOUT_MS: "800" } }));
+    sleepMs(3600);
+    assert.equal(fs.existsSync(marker), false, `${mode}: a grandchild survived the group kill`);
+  }
+});
+
+test("GATES-52 dist as a symlink (to an outside folder, to the app's parent) or holding a link is never deleted through, and outside text is never scanned", () => {
+  for (const kind of ["outside", "parent", "inner", "outside-no-export"]) {
+    const c = mk(kind === "outside-no-export" ? { scripts: { "export:web": OKS } } : {});
+    const outside = path.join(c.base, "precious"); mkdirp(outside, "deep");
+    fs.writeFileSync(path.join(outside, "deep", "keep.txt"), "keep"); fs.writeFileSync(path.join(outside, "token.txt"), GHP + "\n");
+    if (kind === "parent") fs.symlinkSync(c.base, path.join(c.app, "dist"));
+    else if (kind === "inner") { mkdirp(c.app, "dist"); fs.symlinkSync(outside, path.join(c.app, "dist", "link")); }
+    else fs.symlinkSync(outside, path.join(c.app, "dist"));
+    const j = jgates(c.app, ["--runs", "1"], withLoader(c, "return {ok:true};"));
+    assert.equal(fs.readFileSync(path.join(outside, "deep", "keep.txt"), "utf8"), "keep", `${kind}: deleted through the link`);
+    assert.ok(fs.existsSync(path.join(c.app, "package.json")) && fs.existsSync(c.side), `${kind}: app or sibling deleted`);
+    assert.equal(j["privacy-secrets"].status, "pass", `${kind}: scanned outside the app`);
+    assert.equal(j["web-load"].status, kind === "outside-no-export" ? "fail" : "pass", kind);
+  }
+});
+
+test("GATES-53 --app that is /, HOME, a parent of HOME or a parent of the tool's repo is refused (exit 2, too broad) before anything is deleted or run", () => {
+  fail(run(["--app", "/"]), 2, /too broad/i);
+  const mkHome = (name) => {
+    const c = mk();
+    const dir = path.join(tmp, `${name}-${n++}`); fs.cpSync(c.app, dir, { recursive: true });
+    mkdirp(dir, "dist"); fs.writeFileSync(path.join(dir, "dist", "precious.txt"), "keep");
+    return dir;
+  };
+  const h = mkHome("home");
+  fail(run(["--app", h], { env: { HOME: h } }), 2, /too broad/i);
+  assert.equal(fs.readFileSync(path.join(h, "dist", "precious.txt"), "utf8"), "keep");
+  const anc = mkHome("anc"); const under = path.join(anc, "u"); fs.mkdirSync(under);
+  fail(run(["--app", anc], { env: { HOME: under } }), 2, /too broad/i);
+  assert.ok(fs.existsSync(path.join(anc, "dist", "precious.txt")));
+  const x = mkHome("repo"); const tool = path.join(x, "studio", "tools", "mvp-gates.mjs");
+  mkdirp(path.dirname(tool)); fs.copyFileSync(TOOL, tool);
+  fail(run(["--app", x], { tool }), 2, /too broad/i);
+  assert.ok(fs.existsSync(path.join(x, "dist", "precious.txt")));
+  fs.cpSync(mk().app, path.join(x, "studio"), { recursive: true, force: true });   // the app may be the repo itself, or below the home folder
+  assert.equal(parse(ok(run(["--app", path.join(x, "studio")], { tool })).out).typecheck, "pass");
+  fs.cpSync(mk().app, path.join(h, "work"), { recursive: true });
+  assert.equal(parse(ok(run(["--app", path.join(h, "work")], { env: { HOME: h } })).out).typecheck, "pass");
+});
+
+test("GATES-54 argv: an app folder or --out named like a flag is a path, an empty --app is refused, --flag=value is not a flag", () => {
+  const c = mk(); const dash = path.join(c.base, "-rf"); fs.cpSync(c.app, dash, { recursive: true });
+  const r = ok(run(["--app", "-rf", "--out", "-x"], { cwd: c.base }));
+  assert.equal(parse(r.out).typecheck, "pass");
+  assert.equal(fs.readFileSync(path.join(c.base, "-x"), "utf8"), r.out);
+  fail(run(["--app", ""]), 2);
+  fail(run(["--app", c.app, "--json=1"]), 2);
+  fail(run(["--app=" + c.app]), 2);
+  fail(run(["--app", c.app, "--runs", "1", "--runs", "2"]), 2);
+  fail(run(["--app", c.app, "--out", path.join(c.base, "a"), "--out", path.join(c.base, "b")]), 2);
+});
+
+test("GATES-55 a child that writes 200 MB to stdout and stderr is neither buffered nor printed, and the tool stays fast", () => {
+  const spam = node("const b='x'.repeat(1<<20);for(let i=0;i<100;i++){process.stdout.write(b);process.stderr.write(b)}");
+  const c = mk({ scripts: { typecheck: spam, test: spam } });
+  const t0 = Date.now();
+  const r = ok(run(["--app", c.app, "--runs", "1"]));
+  assert.ok(Date.now() - t0 < 60000);
+  assert.ok(r.out.length < 2000 && r.err === "");
+  assert.equal(parse(r.out).typecheck, "pass");
+});
+
+test("GATES-56 a loader that logs, writes to stdout/stderr or rejects late cannot touch the tool's own output: stdout is exactly the eight lines, stderr empty", () => {
+  const c = mk();
+  const noisy = "for(let i=0;i<20;i++){console.log('x'.repeat(1e6));console.error('y'.repeat(1e6));process.stdout.write('z\\n')} Promise.reject(new Error('late')); return {ok:true};";
+  const r = ok(run(["--app", c.app, "--runs", "1"], withLoader(c, noisy)));
+  const g = parse(r.out);
+  assert.deepEqual(Object.keys(g), NAMES);
+  assert.equal(g["web-load"], "pass");
+  assert.equal(r.err, "");
+});
+
+test("GATES-57 a loader cannot end or hang the tool: process.exit, a leaked timer, a top-level await that never or slowly settles are web-load fails or passes, the eight lines still print, and it ends in time", () => {
+  const c1 = mk();
+  const ex = ok(run(["--app", c1.app, "--runs", "1"], withLoader(c1, "process.exit(0);")));
+  assert.deepEqual(Object.keys(parse(ex.out)), NAMES);
+  assert.equal(parse(ex.out)["web-load"], "fail");
+  const c2 = mk(); const t2 = Date.now();
+  const lt = run(["--app", c2.app, "--runs", "1"], { ...withLoader(c2, "setInterval(()=>{},1000); return {ok:true};"), timeout: 25000 });
+  assert.equal(lt.code, 0, `the tool hung on the loader's open handle: ${lt.err}`);
+  assert.ok(Date.now() - t2 < 20000);
+  assert.equal(parse(lt.out)["web-load"], "pass");
+  const c3 = mk();
+  const never = run(["--app", c3.app, "--runs", "1"], { env: { MVP_GATES_LOADER: rawLoader(c3, "export default async () => ({ ok: true });\nawait new Promise(() => {});\n"), MVP_GATES_TIMEOUT_MS: "1500" }, timeout: 40000 });
+  assert.equal(never.code, 0, `${never.out}${never.err}`);
+  assert.equal(parse(never.out)["web-load"], "fail");
+  noStack(never);
+  const c4 = mk(); const t4 = Date.now();
+  const slow = run(["--app", c4.app, "--runs", "1"], { env: { MVP_GATES_LOADER: rawLoader(c4, "await new Promise((r) => setTimeout(r, 12000));\nexport default async () => ({ ok: true });\n"), MVP_GATES_TIMEOUT_MS: "800" }, timeout: 60000 });
+  assert.equal(slow.code, 0);
+  assert.ok(Date.now() - t4 < 10000, "the import of the loader is not under the timeout");
+  assert.equal(parse(slow.out)["web-load"], "fail");
+});
+
+test("GATES-58 the loader gets the scrubbed env (no tokens) and its answer is read strictly: syntax error, non-function default, non-boolean ok, throw null are fails; a sync function works", () => {
+  const c = mk(); const f = path.join(c.side, "loader-env");
+  const secrets = { GITHUB_TOKEN: GHP, ANTHROPIC_API_KEY: SK, EXPO_TOKEN: "expo" + "tok".repeat(8) };
+  ok(run(["--app", c.app, "--runs", "1"], { env: { ...secrets, ...withLoader(c, `fs.writeFileSync(${q(f)}, JSON.stringify(process.env)); return {ok:true};`).env } }));
+  const seen = fs.readFileSync(f, "utf8");
+  for (const [k, v] of Object.entries(secrets)) assert.ok(!seen.includes(v) && !seen.includes(k), `${k} reached the loader`);
+  assert.match(seen, /PATH/);
+  const wl = (src) => parse(ok(run(["--app", c.app, "--runs", "1"], { env: { MVP_GATES_LOADER: rawLoader(c, src) } })).out)["web-load"];
+  assert.equal(wl("export default () => ({ ok: true });"), "pass");
+  assert.equal(wl("export default (( => {"), "fail");
+  assert.equal(wl("export default 'nope';"), "fail");
+  assert.equal(wl("export default async () => ({ ok: 'yes' });"), "fail");
+  assert.equal(wl("export default async () => { throw null; };"), "fail");
+  assert.equal(wl("export default async () => [{ ok: true }];"), "fail");
+  assert.equal(wl("export const x = 1;"), "fail");
+});
+
+test("GATES-59 privacy-secrets scans files over 5 MB (a real Expo bundle is that big), across read-window edges, in source and in dist", () => {
+  const filler = "ab ".repeat(2100000);
+  const at = { start: GHP + "\n" + filler, edge: filler.slice(0, 4194304 - 20) + GHP + filler, end: filler + GHP };
+  for (const [k, body] of Object.entries(at)) {
+    assert.equal(secretsOf({ "src/big.js": body }), "fail", `source ${k}`);
+    assert.equal(distSecrets(body), "fail", `dist ${k}`);
+  }
+  assert.equal(secretsOf({ "src/big.js": filler }), "pass");
+  assert.equal(distSecrets(filler), "pass");
+});
+
+test("GATES-60 privacy-secrets sees JSON and quoted keys, private keys and connection-string passwords, never printing the value", () => {
+  const files = {
+    "app.json": `{"expo":{"extra":{"api_key":"${V}"}}}`, "a2.json": `{"apiKey": "${V}"}`, "a3.json": `{"clientSecret":"${V}"}`,
+    "a4.json": `{"access_token" : "${V}"}`, "a5.json": `{"password":"${V}"}`, "a6.json": `{"EXPO_TOKEN":"${V}${V}"}`,
+    "a7.json": `{"private_key": "${V}"}`, "k.yml": `private_key: ${V}\n`, ".env": `EXPO_TOKEN=${V}${V}\n`, "e2.sh": `export EXPO_TOKEN="${V}${V}"\n`,
+    ".env.local": `DATABASE_URL=postgres://admin:${V}@db.example.com:5432/app\n`,
+  };
+  for (const [f, body] of Object.entries(files)) assert.equal(secretsOf({ [f]: body }), "fail", f);
+  const c = mk({ scripts: quick }); fs.writeFileSync(path.join(c.app, "a.json"), files["a2.json"]);
+  const r = ok(run(["--app", c.app, "--json"]));
+  assert.ok(!(r.out + r.err).includes(V));
+  assert.equal(secretsOf({ "a.json": `{"name":"x","tokenizer":"fine","description":"set your password in the app"}`, "b.md": "see https://example.com:8080/path and https://user@example.com\n" }), "pass");
+});
+
+test("GATES-61 privacy-secrets in dist: keyed string literals (Expo inlines EXPO_PUBLIC_ values and drops the name) and bare vendor tokens fail; ordinary UI strings pass", () => {
+  assert.equal(distSecrets(`var c={apiKey:"${V}aa",region:"us"};`), "fail");
+  assert.equal(distSecrets(`{"client_secret":"${V}aa"}`), "fail");
+  assert.equal(distSecrets(`var u={token:"abc",password:"Enter your password here",secret:"x",apiKey:process.env.K};`), "pass");
+  const bare = {
+    sk: SK, xox: "xoxb-" + "1234567890-" + "abcdefghij", live: "sk_live_" + "A1b2C3d4E5f6G7h8", aws: "AKIA" + "ABCDEFGH12345678",
+    npm: "npm_" + "a1B2c3D4e5".repeat(4).slice(0, 36), aiza: "AIza" + "A1b2C3d4E5".repeat(4).slice(0, 35),
+    jwt: "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkw" + "." + "SflKxwRJSMeKKF2QT4fwpM", pem: "-----BEGIN " + "RSA PRIVATE KEY" + "-----",
+    glpat: "glpat-" + "a1B2c3D4e5".repeat(2), hf: "hf_" + "a1B2c3D4e5".repeat(4), url: "postgres://admin:" + V + "@db.example.com/app",
+  };
+  for (const [k, v] of Object.entries(bare)) assert.equal(distSecrets(`var a=1;var t="${v}";`), "fail", `dist ${k}`);
+  for (const [k, v] of Object.entries(bare)) assert.equal(secretsOf({ "src/x.ts": `const t = "${v}";\n` }), "fail", `src ${k}`);
+});
+
+test("GATES-62 privacy-secrets decodes UTF-16 files (a .env saved by a Windows editor); a BOM does not hide a token", () => {
+  const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`GH=${GHP}\r\nEXPO_TOKEN=${V}${V}\r\n`, "utf16le")]);
+  const be = Buffer.from(le); be.subarray(2).swap16(); be[0] = 0xfe; be[1] = 0xff;
+  assert.equal(secretsOf({ ".env": le }), "fail");
+  assert.equal(secretsOf({ ".env": be }), "fail");
+  assert.equal(secretsOf({ ".env": Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("HELLO=world\r\n", "utf16le")]) }), "pass");
+});
+
+test("GATES-63 a folder named dist or .expo deeper in the tree does not hide a secret; nested node_modules and .git are still skipped", () => {
+  assert.equal(secretsOf({ "src/dist/leak.ts": `const t = "${GHP}";\n` }), "fail");
+  assert.equal(secretsOf({ "src/deep/dist/x/leak.ts": `const t = "${GHP}";\n` }), "fail");
+  assert.equal(secretsOf({ "src/.expo/leak.json": `{"t":"${GHP}"}` }), "fail");
+  assert.equal(secretsOf({ "src/dist/ok.js": `var token="abc";var password="Enter your password here";` }), "pass");
+  assert.equal(secretsOf({ "packages/a/node_modules/x/leak.js": `"${GHP}"`, "sub/.git/config": `"${GHP}"` }), "pass");
+});
+
+test("GATES-64 privacy-deps: optional and peer deps count; markdown rows, backticks, CRLF, a BOM and case are accepted; placeholder reasons are not; duplicates are harmless; a symlinked DEPS.md is not followed", () => {
+  const d = (o) => gates(mk({ scripts: quick, ...o }).app)["privacy-deps"];
+  const extra = { optionalDependencies: { opt: "1.0.0" }, peerDependencies: { peer: "1.0.0" } };
+  assert.equal(d({ pkgExtra: extra, depsMd: "opt | for fast paths\n" }), "fail", "peer has no line");
+  assert.equal(d({ pkgExtra: extra, depsMd: "opt | for fast paths\npeer | host app needs it\n" }), "pass");
+  assert.equal(d({ pkgExtra: { optionalDependencies: { opt: "1.0.0" } }, depsMd: "# none\n" }), "fail");
+  const two = { deps: { left: "1.0.0", right: "1.0.0" } };
+  assert.equal(d({ ...two, depsMd: "| Package | Reason |\n|---|---|\n| left | needed for lists |\n| `right` | because it parses |\n" }), "pass");
+  assert.equal(d({ ...two, depsMd: "﻿left | needed for lists\r\n`right` | because it parses\r\n" }), "pass");
+  assert.equal(d({ ...two, depsMd: "Left | needed for lists\nRIGHT | because it parses\n" }), "pass");
+  assert.equal(d({ ...two, depsMd: "left | needed\nleft |\nleft | other reason\nright | because\n" }), "pass");
+  assert.equal(d({ deps: { left: "1.0.0" }, depsMd: "left | UI\n" }), "pass");
+  for (const reason of ["-", "TODO", "tbd", "n/a", "?", "none", "x", ".", "FIXME"]) assert.equal(d({ deps: { left: "1.0.0" }, depsMd: `left | ${reason}\n` }), "fail", `reason ${JSON.stringify(reason)}`);
+  const c = mk({ scripts: quick, deps: { left: "1.0.0" } });
+  fs.rmSync(path.join(c.app, "DEPS.md")); const outside = path.join(c.side, "DEPS.md");
+  fs.writeFileSync(outside, "left | needed for lists\n"); fs.symlinkSync(outside, path.join(c.app, "DEPS.md"));
+  assert.equal(gates(c.app)["privacy-deps"], "fail");
+  const dir = mk({ scripts: quick, deps: { left: "1.0.0" } }); fs.rmSync(path.join(dir.app, "DEPS.md")); fs.mkdirSync(path.join(dir.app, "DEPS.md"));
+  assert.equal(gates(dir.app)["privacy-deps"], "fail");
+});
+
+test("GATES-65 privacy-licences: UNLICENSED, NONE and UNKNOWN are not a stated licence; SEE LICENSE IN needs the named file inside the package; optional and peer deps are checked", () => {
+  const lic = (installed, post) => { const c = mk({ scripts: quick, deps: { a: "1.0.0" }, installed }); if (post) post(path.join(c.app, "node_modules", "a"), c); return gates(c.app)["privacy-licences"]; };
+  for (const v of ["UNLICENSED", "unlicensed", "NONE", "Unknown", "N/A"]) assert.equal(lic({ a: v }), "fail", v);
+  assert.equal(lic({ a: { license: { type: "UNLICENSED" } } }), "fail");
+  assert.equal(lic({ a: { license: undefined, licenses: [{ type: "UNLICENSED" }] } }), "fail");
+  for (const v of [{}, null, 5, { type: "" }]) assert.equal(lic({ a: { license: v } }), "fail", JSON.stringify(v));
+  assert.equal(lic({ a: { license: { type: "MIT", url: "https://example.com/l" } } }), "pass");
+  assert.equal(lic({ a: "(MIT OR Apache-2.0)" }), "pass");
+  assert.equal(lic({ a: "SEE LICENSE IN LICENSE.md" }, (d) => fs.writeFileSync(path.join(d, "LICENSE.md"), "text")), "pass");
+  assert.equal(lic({ a: "SEE LICENSE IN LICENSE.md" }), "fail", "named file is missing");
+  assert.equal(lic({ a: "SEE LICENSE IN ../../../outside.txt" }, (d, c) => fs.writeFileSync(path.join(c.base, "outside.txt"), "x")), "fail", "traversal");
+  assert.equal(lic({ a: "SEE LICENSE IN LICENSE.md" }, (d, c) => { fs.writeFileSync(path.join(c.side, "l.md"), "x"); fs.symlinkSync(path.join(c.side, "l.md"), path.join(d, "LICENSE.md")); }), "fail", "symlinked licence file");
+  const c = mk({ scripts: quick, pkgExtra: { optionalDependencies: { opt: "1.0.0" }, peerDependencies: { peer: "1.0.0" } }, depsMd: "opt | fast\npeer | host\n", installed: { opt: "MIT", peer: "" } });
+  assert.equal(gates(c.app)["privacy-licences"], "fail");
+});
+
+test("GATES-66 privacy-licences never follows a symlink under node_modules (root, package or package.json) and a name that climbs out is a fail, not a read", () => {
+  const withNm = (link) => { const c = mk({ scripts: quick, deps: { a: "1.0.0" } }); link(c); return gates(c.app)["privacy-licences"]; };
+  const pkgAt = (dir, lic) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "a", license: lic })); };
+  assert.equal(withNm((c) => { pkgAt(path.join(c.side, "nm", "a"), "MIT"); fs.symlinkSync(path.join(c.side, "nm"), path.join(c.app, "node_modules")); }), "pending", "node_modules is a link");
+  assert.equal(withNm((c) => { pkgAt(path.join(c.side, "pk"), "MIT"); mkdirp(c.app, "node_modules"); fs.symlinkSync(path.join(c.side, "pk"), path.join(c.app, "node_modules", "a")); }), "pending", "package folder is a link");
+  assert.equal(withNm((c) => { pkgAt(path.join(c.app, "node_modules", "a"), "MIT"); fs.rmSync(path.join(c.app, "node_modules", "a", "package.json")); fs.writeFileSync(path.join(c.side, "p.json"), '{"license":"MIT"}'); fs.symlinkSync(path.join(c.side, "p.json"), path.join(c.app, "node_modules", "a", "package.json")); }), "pending", "package.json is a link");
+  const c = mk({ scripts: quick, deps: { "../evil": "1.0.0", "a/../../x": "1.0.0" }, depsMd: "../evil | r1\na/../../x | r2\n" });
+  pkgAt(path.join(c.base, "evil"), "MIT"); pkgAt(path.join(c.base, "x"), "MIT");
+  assert.equal(gates(c.app)["privacy-licences"], "fail");
+});
+
+test("GATES-67 --out never replaces a FIFO or other non-regular file, and a folder link into the app is refused; the tool leaves no temp file behind", () => {
+  const c = mk(); const fifo = path.join(c.base, "pipe");
+  const mk1 = spawnSync("mkfifo", [fifo]);
+  assert.equal(mk1.status, 0, "mkfifo is needed for this case");
+  fail(run(["--app", c.app, "--out", fifo]), 2);
+  assert.ok(fs.lstatSync(fifo).isFIFO(), "the FIFO was replaced by a regular file");
+  fs.symlinkSync(path.join(c.app, "src"), path.join(c.base, "linkdir"));
+  fail(run(["--app", c.app, "--out", path.join(c.base, "linkdir", "new.json")]), 2);
+  assert.equal(fs.existsSync(path.join(c.app, "src", "new.json")), false);
+  assert.deepEqual(fs.readdirSync(c.base).filter((x) => x.endsWith(".tmp")), []);
+});
+
+test("GATES-68 time and count boundaries: timeout 2147483647 ms works with no warning, 2147483648 and other forms are exit 2, 1 ms fails the child as a timeout, never a crash", () => {
+  const c = mk();
+  const top = run(["--app", c.app, "--runs", "1"], { env: { MVP_GATES_TIMEOUT_MS: "2147483647" } });
+  ok(top); assert.equal(top.err, ""); assert.equal(parse(top.out).typecheck, "pass");
+  for (const v of ["2147483648", "3000000000", "05", "+5", "1e3", "0x10", " 5", "5 ", "9007199254740993", "-1", ""]) {
+    const r = run(["--app", c.app], { env: { MVP_GATES_TIMEOUT_MS: v } });
+    fail(r, 2, /TIMEOUT/i);
+  }
+  const j = jgates(c.app, ["--runs", "1"], { env: { MVP_GATES_TIMEOUT_MS: "1" } });
+  assert.equal(j.typecheck.status, "fail");
+  assert.match(j.typecheck.detail, /timeout/i);
 });
