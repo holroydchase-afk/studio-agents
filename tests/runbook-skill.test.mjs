@@ -146,17 +146,28 @@ test("RUNBOOK-14 every tool command or flag the MVP section shows exists in that
   assert.deepEqual(bad, []);
 });
 
-test("RUNBOOK-15 the skill does not say a failed gate makes a run partial unless run-receipt does that", () => {
+// CHANGED (receipt-gates): RUNBOOK-15 used to assert the skill must NOT say a failed gate makes a run partial, because
+// run-receipt ignored gates. run-receipt now makes a run partial when any gate fails (pending never does), so the skill
+// must say exactly that, and the doc line and the tool are checked against each other in both directions.
+test("RUNBOOK-15 the skill says a failed gate makes the run partial, pending gates do not, and matches what run-receipt does", () => {
   const { dir, ledger } = tmpLedger("docs");
   const L = JSON.parse(fs.readFileSync(ledger, "utf8"));
   for (const s of STAGES) if (L.stages[s].state !== "skipped") L.stages[s].state = "done";
   L.stages.verify.verdict = "green";
   fs.writeFileSync(ledger, JSON.stringify(L));
-  const g = path.join(dir, "g.txt"); fs.writeFileSync(g, "typecheck | fail\n");
-  const r = spawnSync("node", [path.join(ROOT, "tools/run-receipt.mjs"), "--ledger", ledger, "--gates", g, "--json"], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  const outcome = JSON.parse(r.stdout).outcome;
-  if (outcome !== "partial") assert.doesNotMatch(MVP_SECTION(), /fails? a gate[^.\n]*partial/i, `receipt says ${outcome} for a failed gate, the skill says partial`);
+  const receipt = (body) => {
+    const g = path.join(dir, "g.txt"); fs.writeFileSync(g, body);
+    const r = spawnSync("node", [path.join(ROOT, "tools/run-receipt.mjs"), "--ledger", ledger, "--gates", g, "--json"], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).outcome;
+  };
+  assert.equal(receipt("typecheck | fail\n"), "partial", "run-receipt: a failed gate makes the run partial");
+  assert.equal(receipt("phone proof | pending\n"), "complete", "run-receipt: a pending gate never does");
+  const sec = MVP_SECTION();
+  assert.doesNotMatch(sec, /(do|does) not change (it|the outcome)/i, "skill still says failed gates do not change the outcome");
+  assert.match(sec, /failed gates?[^.\n]*partial|fails? a gate[^.\n]*partial|gate fails[^.\n]*partial/i, "skill must say a failed gate makes the run partial");
+  assert.match(sec, /pending[^.\n]*(not|never)[^.\n]*partial|(not|never)[^.\n]*partial[^.\n]*pending/i, "skill must say pending gates (the phone proof) do not make a run partial");
+  assert.match(sec, /(stop|stopped|verdict|existing)[^.\n]*(reason|first|wins|keeps)|reason[^.\n]*(stop|verdict)[^.\n]*(first|wins|keeps)/i, "skill must say a stop or verdict reason wins over the gate reason");
 });
 
 test("RUNBOOK-16 the skill does not say graduate prints the gh command unless it does (it writes GRADUATED.md)", () => {

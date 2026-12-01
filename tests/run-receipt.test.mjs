@@ -192,9 +192,12 @@ test("RECEIPT-15 --gates: an unknown status, a missing status, an empty name or 
   usageFail(run(["--ledger", ledger(), "--gates", path.join(tmp, "missing-gates.txt")]));
 });
 
-test("RECEIPT-16 a failed gate does not by itself change outcome (outcome follows the ledger rule only)", () => {
+// CHANGED (receipt-gates, was: "a failed gate does not by itself change outcome"). The old assertion pinned
+// outcome "complete" for a ledger that finished green with a failing gate. New rule: a failing gate makes the run
+// partial. The full set of gate rules lives in RECEIPT-44..58 below.
+test("RECEIPT-16 a failed gate on an otherwise finished green run now makes the outcome partial (superseded old rule, see RECEIPT-44)", () => {
   const g = write("gates.txt", "web load | fail\n");
-  assert.equal(json(["--ledger", ledger(), "--gates", g]).outcome, "complete");
+  assert.equal(json(["--ledger", ledger(), "--gates", g]).outcome, "partial");
 });
 
 test("RECEIPT-17 default output is a markdown card with Run receipt, Stages, Gates, Dependencies and Totals headings", () => {
@@ -290,14 +293,15 @@ test("RECEIPT-25 --blind --json hides the same strings and has no stages, totals
 test("RECEIPT-26 --blind keeps idea, outcome, gates_passed/failed, the dependency count and the gate names", () => {
   const j = JSON.parse(ok(blindRun(["--json"])).out);
   assert.equal(j.idea, "Pet Tracker");
-  assert.equal(j.outcome, "complete");
+  // CHANGED (receipt-gates): blindRun carries a failing gate ("web load | fail"), so the outcome is now partial, not complete.
+  assert.equal(j.outcome, "partial");
   assert.equal(j.gates_passed, 1);
   assert.equal(j.gates_failed, 1);
   assert.equal(j.dependencies_added, 2, "a count, not the list");
   const names = JSON.stringify(j.gates);
   for (const g of ["typecheck", "web load", "phone proof"]) assert.ok(names.includes(g), g);
   const card = ok(blindRun()).out;
-  for (const w of ["Pet Tracker", "complete", "typecheck", "web load"]) assert.ok(card.includes(w), `card keeps ${w}`);
+  for (const w of ["Pet Tracker", "partial", "typecheck", "web load"]) assert.ok(card.includes(w), `card keeps ${w}`);
 });
 
 test("RECEIPT-27 --blind on a stopped run drops the stop reason (it names stages and models) but still says partial", () => {
@@ -441,4 +445,151 @@ test("RECEIPT-43 very long names and a model-null done stage do not break the ca
   const g = write("gates.txt", `${longName} | pass\n`);
   const j = json(["--ledger", ledger(o), "--idea", longName, "--gates", g]);
   assert.equal(j.idea, longName); assert.equal(j.stages.build.model, null); assert.equal(j.gates[0].name.length, 5000);
+});
+
+// ---- RECEIPT-44..58 (receipt-gates): a failing gate makes the run partial. Written red before the change. ----
+const gatesFile = (body) => write("gates.txt", body);
+const GOOD = () => ledger();
+const reasonOf = (obj, gates) => json(["--ledger", ledger(obj), "--gates", gatesFile(gates)]);
+
+test("RECEIPT-44 one failed gate on a finished green run: outcome partial, reason names the count ('1 gate failed')", () => {
+  const j = reasonOf(ledgerObj(), "typecheck | pass\nweb load | fail\n");
+  assert.equal(j.outcome, "partial");
+  assert.match(j.outcome_reason, /\b1 gate failed\b/);
+  assert.equal(j.gates_failed, 1);
+  assert.equal(j.stopped, false);
+  assert.equal(j.verify_verdict, "green");
+});
+
+test("RECEIPT-45 two or three failed gates: the reason carries the plural count ('2 gates failed', '3 gates failed')", () => {
+  assert.match(reasonOf(ledgerObj(), "a check | fail\nb check | pass\nc check | fail\n").outcome_reason, /\b2 gates failed\b/);
+  assert.match(reasonOf(ledgerObj(), "a check | fail\nb check | fail\nc check | fail\n").outcome_reason, /\b3 gates failed\b/);
+});
+
+test("RECEIPT-46 pending gates, including the phone proof, never make a run partial; the reason stays the complete one", () => {
+  const j = reasonOf(ledgerObj(), "typecheck | pass\nphone proof | pending\nweb load | pending\n");
+  assert.equal(j.outcome, "complete");
+  assert.doesNotMatch(j.outcome_reason, /gates? failed/i);
+  assert.equal(j.gates_failed, 0);
+  assert.equal(reasonOf(ledgerObj(), "phone proof | pending\n").outcome, "complete", "only a pending phone proof");
+});
+
+test("RECEIPT-47 all-pass gates, no gates file and an empty gates file stay complete", () => {
+  assert.equal(reasonOf(ledgerObj(), "typecheck | pass\ntests 3x | pass\n").outcome, "complete");
+  assert.equal(reasonOf(ledgerObj(), "").outcome, "complete");
+  assert.equal(json(["--ledger", GOOD()]).outcome, "complete");
+});
+
+test("RECEIPT-48 pending gates do not count toward the failed count when mixed with failures", () => {
+  const j = reasonOf(ledgerObj(), "a check | fail\nphone proof | pending\nb check | pass\nc check | pending\n");
+  assert.equal(j.outcome, "partial");
+  assert.match(j.outcome_reason, /\b1 gate failed\b/);
+  assert.doesNotMatch(j.outcome_reason, /\b[2-9] gates/);
+});
+
+test("RECEIPT-49 a gate whose NAME says fail but whose status is pass does not make the run partial", () => {
+  assert.equal(reasonOf(ledgerObj(), "fail-fast check | pass\nfailure injection | pass\n").outcome, "complete");
+});
+
+test("RECEIPT-50 precedence: a stopped run keeps its stop reason; the gate reason does not replace it (state: existing reasons win)", () => {
+  const j = reasonOf(stopped("plan limit reached"), "web load | fail\nother check | fail\n");
+  assert.equal(j.outcome, "partial");
+  assert.match(j.outcome_reason, /the run was stopped: plan limit reached/);
+  assert.doesNotMatch(j.outcome_reason, /gates? failed/i, "gate reason must not displace or replace the stop reason");
+  assert.equal(j.gates_failed, 2, "the count is still reported as a field");
+});
+
+test("RECEIPT-51 precedence: a red, flaky or blocked verdict keeps 'checks ended <verdict>'; a null verdict keeps 'no check verdict'", () => {
+  for (const v of ["red", "flaky", "blocked"]) {
+    const o = ledgerObj(); o.stages.verify.verdict = v;
+    const j = reasonOf(o, "web load | fail\n");
+    assert.equal(j.outcome, "partial", v);
+    assert.match(j.outcome_reason, new RegExp(`checks ended ${v}`), v);
+    assert.doesNotMatch(j.outcome_reason, /gates? failed/i, `${v}: gate reason must not replace the verdict reason`);
+  }
+  const none = ledgerObj(); delete none.stages.verify.verdict;
+  const j = reasonOf(none, "web load | fail\n");
+  assert.match(j.outcome_reason, /no check verdict/);
+  assert.doesNotMatch(j.outcome_reason, /gates? failed/i);
+});
+
+test("RECEIPT-52 precedence: unfinished stages keep their reasons (verify not done, pr not done, other stage not done) over the gate reason", () => {
+  const pv = ledgerObj(); pv.stages.verify = { ...stage("pending", null, 0, 0), verdict: null };
+  assert.match(reasonOf(pv, "x check | fail\n").outcome_reason, /did not finish its checks/);
+  const pp = ledgerObj(); pp.stages.pr = stage("pending", null, 0, 0);
+  assert.match(reasonOf(pp, "x check | fail\n").outcome_reason, /did not reach its pull request/);
+  const sb = ledgerObj(); sb.stages.build = stage("started", "opus", 10, 1);
+  const j = reasonOf(sb, "x check | fail\n");
+  assert.match(j.outcome_reason, /1 stage did not finish/);
+  assert.doesNotMatch(j.outcome_reason, /gates? failed/i);
+});
+
+test("RECEIPT-53 a docs-lane run with skipped stages and a failed gate is partial for the gate; with all gates passing it is complete", () => {
+  const docs = ledgerObj({ lane: "docs" });
+  docs.stages["tests-pre"] = stage("skipped", null, 0, 0);
+  docs.stages.build = stage("skipped", null, 0, 0);
+  const j = reasonOf(docs, "link check | fail\n");
+  assert.equal(j.outcome, "partial");
+  assert.match(j.outcome_reason, /\b1 gate failed\b/);
+  assert.equal(reasonOf(docs, "link check | pass\n").outcome, "complete");
+});
+
+test("RECEIPT-54 the markdown card shows partial and the gate reason; the same run with no failure still says complete", () => {
+  const l = ledger();
+  const bad = ok(run(["--ledger", l, "--gates", gatesFile("typecheck | pass\nweb load | fail\nlink check | fail\n")])).out;
+  assert.match(bad, /Outcome: \*\*partial\*\*/);
+  assert.match(bad, /\b2 gates failed\b/);
+  assert.doesNotMatch(bad, /Outcome: \*\*complete\*\*/);
+  assert.match(ok(run(["--ledger", l, "--gates", gatesFile("typecheck | pass\n")])).out, /Outcome: \*\*complete\*\*/);
+});
+
+test("RECEIPT-55 the --json outcome and --out file carry the new outcome, and the card on stdout and in --out agree", () => {
+  const l = ledger(); const g = gatesFile("web load | fail\n");
+  const o = path.join(tmp, `gate-out-${n++}.json`);
+  ok(run(["--ledger", l, "--gates", g, "--json", "--out", o]));
+  const j = JSON.parse(fs.readFileSync(o, "utf8"));
+  assert.equal(j.outcome, "partial");
+  assert.match(j.outcome_reason, /1 gate failed/);
+  const oc = path.join(tmp, `gate-out-${n++}.md`);
+  ok(run(["--ledger", l, "--gates", g, "--out", oc]));
+  assert.match(fs.readFileSync(oc, "utf8"), /Outcome: \*\*partial\*\*.*1 gate failed/);
+});
+
+test("RECEIPT-56 --blind with a failed gate: outcome partial, only idea/outcome/gates/counts/dependency count, and the reason text is not revealed", () => {
+  const d = write("deps.txt", "zod | validate input\n");
+  const g = gatesFile("typecheck | pass\nweb load | fail\nlink check | fail\n");
+  const raw = ok(run(["--ledger", ledger(), "--idea", "Pet Tracker", "--deps", d, "--gates", g, "--blind", "--json"])).out;
+  const j = JSON.parse(raw);
+  assert.equal(j.outcome, "partial");
+  assert.deepEqual(Object.keys(j).sort(), ["dependencies_added", "gates", "gates_failed", "gates_passed", "idea", "outcome"]);
+  assert.equal(j.gates_failed, 2);
+  assert.equal(j.dependencies_added, 1);
+  assert.ok(!("outcome_reason" in j), "blind json has no outcome_reason");
+  assert.doesNotMatch(raw, /2 gates failed|gates? failed/i, "reason wording must not leak in blind json");
+  for (const re of FORBIDDEN) assert.doesNotMatch(raw, re, `blind json matched ${re}`);
+  const card = ok(run(["--ledger", ledger(), "--idea", "Pet Tracker", "--deps", d, "--gates", g, "--blind"])).out;
+  assert.match(card, /Outcome: \*\*partial\*\*/);
+  assert.doesNotMatch(card, /\(.*gates? failed.*\)|2 gates failed/i, "blind card shows no reason text");
+  assert.doesNotMatch(card, /Outcome: \*\*partial\*\* \(/, "no parenthesised reason in the blind card");
+  for (const re of FORBIDDEN) assert.doesNotMatch(card, re, `blind card matched ${re}`);
+});
+
+test("RECEIPT-57 --blind: a gate-failed run and a stopped run with a failed gate both print just 'partial' with no reason; the blind outputs of two different gate-fail ledgers are byte-identical", () => {
+  const g = gatesFile("web load | fail\n");
+  const args = ["--blind", "--idea", "X", "--gates", g];
+  const a = ok(run(["--ledger", ledger(), ...args])).out;
+  const b = ledgerObj(); b.stages.build = stage("done", "sonnet", 999, 3);
+  assert.equal(ok(run(["--ledger", ledger(b), ...args])).out, a);
+  const s = ok(run(["--ledger", ledger(stopped("verify failed twice on opus")), ...args])).out;
+  assert.match(s, /partial/);
+  for (const re of FORBIDDEN) assert.doesNotMatch(s, re);
+  assert.doesNotMatch(s, /gates? failed/i);
+});
+
+test("RECEIPT-58 a failed-gate reason is a single clean line (no control characters, no newline) even with hostile gate names", () => {
+  const g = gatesFile("evil\u001b[31m name | fail\n");
+  const out = ok(run(["--ledger", ledger(), "--gates", g])).out;
+  assert.equal((out.match(/^Outcome:/gm) || []).length, 1);
+  assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
+  assert.match(out, /Outcome: \*\*partial\*\* \(.*1 gate failed.*\)/);
 });
