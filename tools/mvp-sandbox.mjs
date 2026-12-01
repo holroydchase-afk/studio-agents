@@ -11,6 +11,7 @@
 // and NEWDIR. Never follows a symlink. Idea text is never printed.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync, copyFileSync, existsSync, rmSync, statSync, openSync, readSync, closeSync, realpathSync } from "node:fs";
 import { resolve, join, relative, basename, dirname, sep, isAbsolute } from "node:path";
+import { joinedViews } from "./secret-patterns.mjs";
 
 const MARKER = ".mvp-sandbox.json";
 const KILL = join(".claude", "agents.off");
@@ -107,7 +108,8 @@ function scanText(text, label, binary = false) {
   const res = binary ? SECRET_LINE.slice(1) : SECRET_LINE;
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    if (res.some((re) => re.test(lines[i]))) throw new Refused(`${safeName(label)} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
+    const hit = res.some((re) => re.test(lines[i])) || joinedViews(lines, i).some(([t]) => res.some((re) => re.test(t)));
+    if (hit) throw new Refused(`${safeName(label)} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
   }
 }
 
