@@ -280,6 +280,7 @@ check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/
 check "FD-1..40 mvp-front-door: restate, questions, answers, runner swap, result card, demo CLI" node --test "$root/tests/mvp-front-door.test.mjs"
 check "QAFD-1..6 mvp-front-door post-build probes: concurrent submit, whole-answer and split secrets, card secrets, intake entry guard, demo seed" node --test "$root/tests/mvp-front-door-qa.test.mjs"
 check "FDS-22 mvp-front-door is browser-safe (pure secret patterns, no Buffer, no process) and createFile treats only false as already-exists" node --test "$root/tests/mvp-front-door-web.test.mjs"
+check "FDS-21/24 front-door app wiring (M2.2): package, 40-hex pin, no token or backend URL, adapter never imports the fake, demo banner words, metro watchFolders, ignores, workflow" node --test "$root/tests/front-door-app.test.mjs"
 check "FIRSTRUN-1..34 MVP first-run fixes: blind dependency count, loader browser path, tokens not measured, gates JSON, deps parsing, sandbox init creates root" node --test "$root/tests/first-run-fixes.test.mjs"
 check "SAFETY-1..15 sandbox safety: Windows reserved device names never slugs (new, intake add/finish/abort, graduate), init never creates missing parents" node --test "$root/tests/sandbox-safety.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
@@ -644,7 +645,7 @@ PY'
 check "GLI-1 .gitleaksignore has at most two well-formed commit:file:rule:line fingerprints, no wildcards" bash -c "test -f '$root/.gitleaksignore' || { echo 'missing .gitleaksignore'; exit 1; }; $gli_check" _ "$root/.gitleaksignore"
 
 # Public repo: no claude.ai artifact or session links, no trigger or environment ids.
-check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'claude\.ai/(artifact|code)/|trig_[0-9A-Za-z]{10,}|env_[0-9A-Za-z]{10,}' --exclude-dir=.git --exclude=check.sh '$root'"
+check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'claude\.ai/(artifact|code)/|trig_[0-9A-Za-z]{10,}|env_[0-9A-Za-z]{10,}' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude=check.sh '$root'"
 
 # Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
 check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"

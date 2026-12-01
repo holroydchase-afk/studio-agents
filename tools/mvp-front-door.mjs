@@ -540,7 +540,7 @@ export async function main(argv) {
   return { code: 0, out: await demoText(seed), err: "" };
 }
 
-if (typeof process !== "undefined" && process.argv[1] && /(^|[\\/])mvp-front-door\.mjs$/.test(process.argv[1])) {
+if (typeof process !== "undefined" && process.argv?.[1] && /(^|[\\/])mvp-front-door\.mjs$/.test(process.argv[1])) {
   main(process.argv.slice(2)).then((r) => {
     if (r.out) process.stdout.write(r.out);
     if (r.err) process.stderr.write(r.err);

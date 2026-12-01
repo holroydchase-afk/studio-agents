@@ -1,0 +1,32 @@
+name: front-door
+on:
+  pull_request:
+    paths:
+      - "apps/front-door/**"
+      - "tools/mvp-front-door.mjs"
+      - "tools/secret-patterns.mjs"
+      - ".github/workflows/front-door.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/front-door/**"
+      - "tools/mvp-front-door.mjs"
+      - "tools/secret-patterns.mjs"
+      - ".github/workflows/front-door.yml"
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/front-door
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run export:web
