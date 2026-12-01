@@ -36,6 +36,14 @@ Feedback gate for class B: `node tools/feedback-merge-check.mjs --repo NAME --li
 
 Merging is not deploying: say when a republish is still owed.
 
+## MVP-o-matic runs (an idea dropped overnight)
+Plan: `docs/mvp-o-matic-plan.md`. One idea at a time, in a private sandbox, with nothing waiting on a tap.
+1. **Intake.** `node tools/mvp-intake.mjs check --idea-file F` checks the idea against the contract (user, problem, 3 to 5 features, not in v1, success check). `queue add --root SANDBOX --idea-file F` queues it; `queue next --root SANDBOX` starts the oldest idea and refuses when one is already started or the kill switch is on; `queue finish SLUG --outcome complete|partial|no` closes it (a `no` card needs a reason); `queue abort SLUG --reason TEXT` frees a queue stuck by a crashed run.
+2. **Zero-tap start.** The run builds in the sandbox repo's `ideas/<slug>/` folder (`node tools/mvp-sandbox.mjs init|new|status`). A repo request never blocks a run: ask for a name only in a first reply, and carry on in the sandbox regardless. When an idea graduates, `mvp-sandbox graduate SLUG --to DIR` copies it out and prints the `gh repo create --private` command as text only; the run never creates a repo or runs git itself.
+3. **Gates.** `node tools/mvp-gates.mjs --app DIR` runs Gate A (typecheck, tests 3x, web export loads, Expo SDK check) and the privacy gate, and prints `name | pass|fail|pending` lines. Gate B, the phone proof, is always pending and never blocks a run: the card says "runs on a phone" only after Chase opens it.
+4. **Receipt.** `node tools/run-receipt.mjs --ledger L.json --gates GATES.txt --deps DEPS.txt` writes the morning card. A run that fails a gate is a partial result, not a broken link.
+5. **Eval.** `node tools/mvp-eval.mjs plan|pack|tally` prepares and tallies the blind A/B (receipts go in with `--blind`). Never claim a lift from fewer than 6 pairs.
+
 ## Status
 `pipeline-run status --ledger L.json [--json]` shows lane, touches, each stage's state, tokens and rounds, and the verify verdict.
 

@@ -73,3 +73,29 @@ test("RUNBOOK-10 every --flag on a pipeline-run line in the skill is one the too
   for (const line of text().split("\n").filter((l) => /pipeline-run/.test(l)))
     for (const f of line.match(/--[a-z]+/g) || []) assert.ok(flags.has(f), `${f} in: ${line.slice(0, 60)}`);
 });
+
+// ---- RUNBOOK-11..13: the MVP-o-matic section (docs/mvp-o-matic-plan.md) ----
+const MVP_TOOLS = ["mvp-intake", "mvp-sandbox", "mvp-gates", "run-receipt", "mvp-eval"];
+test("RUNBOOK-11 the skill names every MVP-o-matic tool, and each one exists in tools/", () => {
+  const s = text();
+  for (const t of MVP_TOOLS) {
+    assert.ok(s.includes(t), `skill does not mention ${t}`);
+    assert.ok(fs.existsSync(path.join(ROOT, "tools", `${t}.mjs`)), `tools/${t}.mjs missing`);
+  }
+});
+
+test("RUNBOOK-12 the skill says one idea at a time, zero-tap sandbox start, and that a repo ask never blocks a run", () => {
+  const s = text().toLowerCase();
+  assert.match(s, /one idea at a time/);
+  assert.match(s, /sandbox/);
+  assert.match(s, /never block/);
+  assert.match(s, /graduat/);
+});
+
+test("RUNBOOK-13 the skill says Gate B (the phone proof) never blocks a run and the run never publishes or creates a repo itself", () => {
+  const s = text().toLowerCase();
+  assert.match(s, /gate b/);
+  assert.match(s, /never blocks/);
+  assert.match(s, /gh repo create/);
+  assert.match(s, /text only|only as text|prints/);
+});
