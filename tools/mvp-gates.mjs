@@ -7,7 +7,7 @@
 // or bad input. One-line reasons on stderr, never a stack. Plain Node, no network, never runs git or gh.
 // Children: only `npm run typecheck|test|export:web --ignore-scripts` and scripts/check-expo-go.sh, spawned with argv
 // arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only), detached so a timeout kills the whole
-// group, stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
+// group (the loader child alone also gets PLAYWRIGHT_BROWSERS_PATH, when set, so playwright finds its browser), stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
 // Web load: dist/ is deleted, `export:web` runs, then dist/index.html goes to the loader: MVP_GATES_LOADER (a module whose
 // default export is async ({file}) => ({ok, errors?})) or, if resolvable, playwright (chromium on file://, network
 // aborted; unverified in CI, QA-R2). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
@@ -86,16 +86,17 @@ function realPlace(p) {
 }
 
 let childHome = null; // an empty scratch HOME for app children: ~/.npmrc, ~/.netrc and friends are not theirs to read
-function scrubbedEnv(home) {
+function scrubbedEnv(home, extra) {
   const env = { CI: "1", npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", EXPO_NO_TELEMETRY: "1" };
   for (const k of ENV_KEEP) if (process.env[k] !== undefined) env[k] = process.env[k];
   const h = home === undefined ? childHome : home;
   if (h) env.HOME = h;
+  if (extra) Object.assign(env, extra);
   return env;
 }
 
 // run one child; resolves {code, timedOut}. Never throws. Output is ignored.
-function runChild(cmd, args, cwd, timeoutMs, home) {
+function runChild(cmd, args, cwd, timeoutMs, home, extra) {
   return new Promise((done) => {
     let child;
     let timedOut = false;
@@ -108,7 +109,7 @@ function runChild(cmd, args, cwd, timeoutMs, home) {
       done({ code, timedOut });
     };
     let timer;
-    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
+    try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home, extra), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
     timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
     child.on("error", () => finish(null));
     child.on("exit", (code) => finish(code === null ? -1 : code));
@@ -176,7 +177,8 @@ async function runLoader(loaderPath, file, app, t) {
   try {
     dir = mkdtempSync(join(tmpdir(), "mvp-gates-l-"));
     const rp = join(dir, "r.json");
-    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, rp], app, t, process.env.HOME);
+    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, rp], app, t, process.env.HOME,
+      process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : undefined);
     if (r.timedOut) return { k: "threw" };
     const st = lstatOrNull(rp);
     if (!st || !st.isFile() || st.size > 1024 * 1024) return { k: "threw" };
