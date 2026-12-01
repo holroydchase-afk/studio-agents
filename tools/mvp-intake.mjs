@@ -26,12 +26,21 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const STATES = new Set(["queued", "started", "finished", "aborted"]);
 const DAY = 86400000;
+const STALE_LOCK_MS = 10 * 60 * 1000;
+const BASE = ["version", "slug", "title", "status", "queued"];
+const KEYS = { queued: BASE, started: [...BASE, "started"], finished: [...BASE, "started", "finished", "outcome", "reason"], aborted: [...BASE, "started", "aborted", "reason"] };
 
 class Usage extends Error {}
 class Refused extends Error {}
 
 const SECRET_LINE = [
-  /(api[_-]?key|secret|token|password)\s*[:=]\s*\S{8,}/i,
+  /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]*["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
+  /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
+  /glpat-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
+  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
+  /hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
   /gh[pousr]_[A-Za-z0-9]{30,}/,
   /github_pat_[A-Za-z0-9_]{20,}/,
@@ -62,10 +71,11 @@ function parse(args, kind) {
     if (a.startsWith("--") && a.length > 2) {
       const name = a.slice(2);
       if (allowed.value.includes(name)) {
-        if (i + 1 >= args.length || args[i + 1].startsWith("--")) throw new Usage(`--${name} needs a value`);
+        const nx = args[i + 1];
+        if (nx === undefined || (nx.startsWith("--") && nx.length > 2 && (allowed.value.includes(nx.slice(2)) || allowed.bool.includes(nx.slice(2))))) throw new Usage(`--${name} needs a value`);
         flags[name] = args[++i];
       } else if (allowed.bool.includes(name)) flags[name] = true;
-      else throw new Usage("unknown flag");
+      else throw new Usage(`unknown flag ${safeName(a).slice(0, 40)}`);
     } else pos.push(a);
   }
   return { pos, flags };
@@ -82,7 +92,10 @@ function rootDir(flags) {
 
 function needMarker(root) {
   let m;
-  try { m = JSON.parse(readFileSync(join(root, MARKER), "utf8")); } catch { m = null; }
+  try {
+    const ms = lstatSync(join(root, MARKER)); // a linked marker is not a marker
+    m = ms.isFile() && ms.size < 4096 ? JSON.parse(readFileSync(join(root, MARKER), "utf8")) : null;
+  } catch { m = null; }
   if (!m || m.version !== 1 || m.private !== true) throw new Refused("no sandbox here: run mvp-sandbox init with --private-confirmed first");
 }
 
@@ -113,7 +126,7 @@ function ideasDir(root, create) {
   return dir;
 }
 
-const isText = (buf) => !buf.subarray(0, 8192).includes(0);
+const isText = (buf) => !buf.includes(0); // the file is at most 20 KB, so the whole of it is checked
 const safeName = (s) => String(s).replace(/[^\x20-\x7e]/g, "?");
 
 function scanText(text, label) {
@@ -133,7 +146,7 @@ function readIdea(file) {
   if (st.size > IDEA_MAX) throw new Usage("idea file is larger than 20 KB");
   const buf = readFileSync(p);
   if (!isText(buf)) throw new Usage("idea file is not text");
-  return buf.toString("utf8");
+  return buf.toString("utf8").replace(/^\uFEFF/, "");
 }
 
 // ---- the contract ----
@@ -141,27 +154,45 @@ const LABEL = /^(user|problem|features|not in v1|success)[ \t]*:[ \t]*(.*)$/i;
 const BULLET = /^\s*(?:[-*]|\d+[.)])\s+(\S.*?)\s*$/;
 const clip = (s, n = 200) => { const f = String(s).replace(/\s+/g, " ").trim(); return f.length > n ? `${f.slice(0, n - 3)}...` : f; };
 
+const NAMES = new Set(["user", "problem", "features", "not in v1", "success"]);
+const HEAD2 = /^#{2,6}[ \t]+(.*?)[ \t]*:?[ \t]*$/;
+const FENCE = /^\s*(```|~~~)/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+
 function parseIdea(text) {
   if (!text.trim()) throw new Refused("the idea file is empty");
   scanText(text, "the idea");
   let title = null;
   const sec = {};
+  const fenced = {};
   let cur = null;
+  let fence = false;
+  const open = (k, first) => {
+    if (sec[k]) throw new Refused(`${k === "not in v1" ? "Not in v1" : k[0].toUpperCase() + k.slice(1)} appears more than once: keep one`);
+    sec[k] = [first]; fenced[k] = [false]; cur = k;
+  };
   for (const line of text.split(/\r?\n/)) {
+    if (cur && FENCE.test(line)) { fence = !fence; sec[cur].push(line); fenced[cur].push(true); continue; }
+    if (fence && cur) { sec[cur].push(line); fenced[cur].push(true); continue; }
     const h = /^#(?:[ \t]+(.*))?$/.exec(line);
     if (h) { if (title === null) title = (h[1] || "").trim(); cur = null; continue; }
+    const h2 = HEAD2.exec(line);
+    if (h2) { const k = h2[1].toLowerCase(); if (NAMES.has(k)) open(k, ""); else cur = null; continue; }
     const m = LABEL.exec(line);
-    if (m) { cur = m[1].toLowerCase(); (sec[cur] ??= []).push(m[2]); continue; }
-    if (cur) sec[cur].push(line);
+    if (m) { open(m[1].toLowerCase(), m[2]); continue; }
+    if (cur) { sec[cur].push(line); fenced[cur].push(false); }
   }
   const body = (k) => (sec[k] || []).join("\n").trim();
   if (!title) throw new Refused("the idea has no title: start with a line '# Title'");
   if (!body("user")) throw new Refused("the idea has no User: say who it is for");
-  const sentences = body("user").replace(/\s+/g, " ").split(/[.!?]+(?:\s+|$)/).filter((s) => s.trim());
+  const abbr = body("user").replace(/\s+/g, " ").replace(/\b(?:[A-Za-z]\.){2,}/g, (x) => x.replace(/\./g, "")).replace(/\b(Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|etc)\./gi, "$1");
+  const sentences = abbr.split(/[.!?]+(?:\s+|$)/).filter((s) => s.trim());
   if (sentences.length > 1) throw new Refused("User must be one sentence");
   if (!body("problem")) throw new Refused("the idea has no Problem: say what hurts today");
-  const feats = (sec.features || []).map((l) => BULLET.exec(l)).filter(Boolean).map((m) => m[1]);
   if (!sec.features) throw new Refused("the idea has no Features list: give 3 to 5 bullets");
+  const bullets = sec.features.map((l, n) => (fenced.features[n] || RULE.test(l) ? null : BULLET.exec(l) && { indent: /^\s*/.exec(l)[0].replace(/\t/g, "    ").length, text: BULLET.exec(l)[1] })).filter(Boolean);
+  const top = bullets.length ? Math.min(...bullets.map((b) => b.indent)) : 0;
+  const feats = bullets.filter((b) => b.indent === top).map((b) => b.text); // nested bullets are details of a feature
   if (feats.length < 3 || feats.length > 5) throw new Refused(`Features must list 3 to 5 items (found ${feats.length})`);
   if (!body("not in v1")) throw new Refused("the idea has no Not in v1: say what is left out");
   if (!body("success")) throw new Refused("the idea has no Success: say how the user will know it works");
@@ -192,7 +223,7 @@ function skeleton(i) {
 }
 
 function slugFromTitle(title) {
-  let s = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+  let s = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
   if (s.length < 3 || RESERVED.has(s)) throw new Usage("the title does not give a usable idea name (3 to 40 letters or digits, not reserved)");
   return s;
 }
@@ -221,7 +252,8 @@ function readRecord(ideas, slug) {
   let rec;
   try { rec = JSON.parse(readFileSync(f, "utf8")); } catch { return null; }
   if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec.version !== 1 || rec.slug !== slug || !STATES.has(rec.status)
-    || typeof rec.title !== "string" || typeof rec.queued !== "string" || !ISO.test(rec.queued) || Number.isNaN(Date.parse(rec.queued))) return null;
+    || typeof rec.title !== "string" || typeof rec.queued !== "string" || !ISO.test(rec.queued) || Number.isNaN(Date.parse(rec.queued))
+    || new Date(Date.parse(rec.queued)).toISOString().slice(0, 19) !== rec.queued.slice(0, 19)) return null;
   return rec;
 }
 
@@ -236,13 +268,29 @@ function allRecords(ideas) {
   return out.sort((a, b) => (Date.parse(a.queued) - Date.parse(b.queued)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
 }
 
-function save(ideas, rec) {
+// a folder whose record no longer reads but whose STATUS.md still says started: it blocks the queue (a hand edit must not start a second run)
+function ghostStarted(ideas) {
+  if (!ideas) return null;
+  for (const e of readdirSync(ideas, { withFileTypes: true })) {
+    if (!e.isDirectory() || !SLUG.test(e.name) || readRecord(ideas, e.name)) continue;
+    try {
+      const f = join(ideas, e.name, "STATUS.md");
+      const st = lstatSync(f);
+      if (st.isFile() && st.size < 4096 && /^status:\s*started\s*$/m.test(readFileSync(f, "utf8"))) return e.name;
+    } catch { /* no STATUS.md: a seeded or corrupt folder, left alone */ }
+  }
+  return null;
+}
+
+function save(ideas, full) {
+  const rec = {};
+  for (const k of KEYS[full.status]) if (Object.hasOwn(full, k)) rec[k] = full[k]; // forged or unknown keys are not carried on
   const dir = join(ideas, rec.slug);
   writeAtomic(join(dir, "STATUS.md"), statusText(rec));
   writeAtomic(join(dir, "INTAKE.json"), JSON.stringify(rec, null, 2) + "\n");
 }
 
-// one folder as the lock: mkdir is atomic, so only one process holds it. A kill leaves it behind (known gap).
+// one folder as the lock: mkdir is atomic, so only one process holds it. A kill leaves it behind: one older than 10 minutes is cleared (residual race: two waiters clearing the same stale lock at once could drop a fresh one).
 function withLock(root, fn) {
   const lock = join(root, LOCK);
   const sleep = new Int32Array(new SharedArrayBuffer(4));
@@ -250,6 +298,10 @@ function withLock(root, fn) {
   for (let i = 0; i < 600 && !held; i++) {
     try { mkdirSync(lock); held = true; } catch (e) {
       if (e.code !== "EEXIST") throw e;
+      try { // a real folder older than STALE_LOCK_MS was left by a killed run: clear it. A link is never followed or removed.
+        const st = lstatSync(lock);
+        if (st.isDirectory() && Date.now() - st.mtimeMs > STALE_LOCK_MS && Date.now() - lstatSync(lock).mtimeMs > STALE_LOCK_MS) { rmdirSync(lock); continue; }
+      } catch { /* gone already, or not removable: keep waiting */ }
       Atomics.wait(sleep, 0, 0, 20);
     }
   }
@@ -299,6 +351,7 @@ function cmdList(args, out) {
   needMarker(root);
   const now = Date.now();
   const items = allRecords(ideasDir(root, false)).filter((r) => r.status === "queued").map((r) => {
+    r = { ...r, title: clip(r.title.replace(/[\x00-\x1f\x7f]/g, " "), 120) };
     const age = Math.floor((now - Date.parse(r.queued)) / DAY);
     return { slug: r.slug, title: r.title, status: r.status, queued: r.queued, age_days: age < 0 ? null : age };
   });
@@ -318,6 +371,8 @@ function cmdNext(args) {
     const recs = allRecords(ideas);
     const running = recs.find((r) => r.status === "started");
     if (running) throw new Refused(`ideas/${running.slug} is already started: finish or abort it first`);
+    const ghost = ghostStarted(ideas);
+    if (ghost) throw new Refused(`ideas/${ghost} looks started but its record cannot be read: repair its INTAKE.json first`);
     const first = recs.find((r) => r.status === "queued");
     if (!first) throw new Refused("nothing queued: add an idea first");
     save(ideas, { ...first, status: "started", started: nowIso() });
