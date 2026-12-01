@@ -2,6 +2,8 @@
 
 Code: `TBR`. Status: draft for the baseline run. Part of `docs/mvp-top-bar-plan.md`. Chase, Dec 1: staff PMs and engineers at Google, Apple, Anthropic and Figma should be impressed.
 
+Rubric version: 1.0
+
 ## Why this exists
 Past graders and agents ran mostly on Hearth, which had Easy view baked in (bigger controls, 17 pt text, grandparent wording), so they rewarded size over polish. Nine in ten MVP-o-matic products are for mainstream consumers. This rubric is the one bar every grader, review round and A/B shares. It is frozen before any scoring and changes only with a version bump and a note in `docs/eval-findings.md`.
 
@@ -53,3 +55,29 @@ Freeze this file as rubric v1.0 first. Score the existing first-run output (Pant
 - TBR-10: given an app whose web export has one serious axe violation and a grader score of 8 for accessibility, then the reported lane score is 5 with the raw 8 shown.
 - TBR-11: given a held-out idea whose hash differs from the one committed before the dry run, then the record is rejected; given held-out scores read before a fix round, then the tool marks that set as spent and refuses to count it toward the claim.
 - TBR-12: given Claude output and a Claude grader in the same record, then the tool refuses to score (extends TBR-6 to the family list in config).
+
+## CLI contract (`tools/top-bar-grade.mjs`, built to this; tests in `tests/top-bar-grade.test.mjs`)
+Plain Node, zero dependencies (only `node:` imports), no network. Exit codes: 0 ok; 1 a verdict that says no (noise fails, family clash, moved SHA, spent set, hash mismatch); 2 bad or missing input, with one line on stderr and never a stack. Verdict words go on stdout. A refused write creates or changes no file. Author text, receipts and file contents never appear on stderr.
+
+| Command | Does |
+|---|---|
+| `parse --rubric FILE [--json]` | Parses this file: `version` from the `Rubric version: X.Y` line, seven lanes in table order (name, reader A / B / A and B, anchors 2, 5, 8; the 10 column optional), rules `TBR-R1..R13`. Refuses fewer or more than seven lanes, a lane without anchor 2, 5 or 8 (names the lane), no rules, or no version line. |
+| `prompt --rubric FILE --set-a DIR --set-b DIR [--lane NAME] [--seed S]` | Deterministic prompt: all lanes with anchors (or one lane), the two sets shown only as "Set A" and "Set B" with their shot modes. No arm label, author text, directory name, path, timestamp or banned criterion (grandparent, elder*, easy view, larger-than-standard, bigger controls; also stripped from rubric text). Receipts only for lanes whose reader includes B. Same input and seed give identical bytes; the default seed is fixed. |
+| `record --rubric FILE --in FILE --out FILE [--families FILE]` | Validates and writes a score record; see schema. |
+| `check-family --grader M --generator M [--families FILE]` | Exit 0 if the families differ, 1 if equal, 2 if either is unknown. |
+| `noise --in FILE` | Input `{runs:[{lane: score} x5]}`. Per-lane spread (max minus min) of at most 1 passes; any lane above 1 is a stdout line with the lane name and `fail`; exit 1. Not exactly 5 runs, a missing lane or a score that is not an integer 1 to 10: exit 2. |
+| `median --in FILE` | Input `{lane: [a,b,c]}`; prints JSON `{lane:{median,min,max}}`. Exactly 3 integers 1 to 10 per lane. |
+| `agreement --agree N --total N [--json]` | Prints "N of M", the 95 percent interval (binomial, Wilson or Clopper-Pearson) and a claim. Total under 20: "model-graded" only. Under 80 percent: no claim, "rubric is revised before any claim". 80 percent or more at 20 or more: "consistent with". Never "proven", and never "top bar" or "calibrated". JSON: `{agree,total,low,high,claim}`, low and high as fractions. |
+| `check-baseline --pins FILE --target NAME --sha SHA` | `pins` is `{target: sha}`. Same SHA (40 hex, case-insensitive): exit 0. Moved: exit 1, "new baseline" and the target named. Unpinned target or bad SHA: exit 2. |
+| `cap --in FILE` | TBR-R10. Input `{raw:{lane:score}, checks:{accessibility:{axe:[{impact}], contrast_failures, target_failures}, tests:{runs:["pass"|"fail" x3]}, architecture:{boundaries_without_schema}, lint:{off_token_count}}}`. Prints JSON `{lanes:{lane:{raw, reported, capped, reasons:[]}}}`. Caps at 5 (never raises a score): Accessibility on a serious or critical axe impact, a contrast failure or a target failure; Test and CI rigor on any failing run or runs that differ; Architecture and contracts on a boundary without schema validation; Visual design on an off-token count above 0. |
+| `seal --ideas FILE --out FILE` | `ideas` is `{id: text}`; writes `{id: sha256 hex of the UTF-8 text}`. |
+| `check-sealed --sealed FILE --ideas FILE` | Each idea must hash to its sealed value and every sealed id must be present; a mismatch or unknown id exits 1 naming the id ("rejected"). |
+| `read-held-out --state FILE --set NAME` | Held-out scores are read once: the first read exits 0 and notes the read in the state file; a second read, or a read of a spent set, exits 1. |
+| `fix-round --state FILE --set NAME` | A fix round after a read marks the set spent. |
+| `count-claim --state FILE --set NAME` | Exit 1 with "spent" if the set is spent (it is reported as development); exit 0 otherwise. |
+
+**Set dir.** `manifest.json` `{arm, author_text, receipt, shots:[{file, mode}]}` plus the image files. A dir without `manifest.json` is exit 2.
+
+**Record schema (JSON).** `{n, arm, generator_model, rubric_version, votes, scores}` plus exactly one of `grader_model` (string) or `grader_models` (non-empty array, a mixed panel). `n` an integer of at least 1; `arm`, models and `rubric_version` non-blank strings; `votes` is three votes as `"3-0"`, `"2-1"`, `"1-2"` or `"0-3"`; `scores` has all seven lanes as integers 1 to 10 and no other key. `rubric_version` must equal the version in `--rubric` (a mismatch is exit 2 naming `rubric_version`). Every grader (each panel member) must be outside the generator's family (TBR-R7, R12), else exit 1 naming the family. The written record adds `generator_family` and `grader_families`.
+
+**Family table.** The vendor prefix of the model name, case and a `vendor/` prefix ignored: claude (also anthropic/claude), gpt, qwen, llama (also meta-llama/), gemini, mistral. `--families FILE` replaces it with `{family: [prefix, ...]}`. An unknown model is exit 2, never guessed.
