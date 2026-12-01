@@ -11,18 +11,25 @@
 // and SIGKILL every process that carries that child's token, so a setsid grandchild cannot outlive it (the group kill stays the
 // fallback where /proc is absent; the token is never printed or written). The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
 // when set, so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
+// GP2 (docs/product/SPEC-GATES-P2.md): (a) the sweep re-reads a pid's environ right before each SIGKILL, so a pid reused after the
+// first read is not signalled; the group kill process.kill(-pid) is only sent while the child is still unreaped (timeout path), and
+// after the child exits only where /proc is absent, in the same tick as the exit event, so a reused process group is not hit
+// where the sweep can do the job. (b) after the export dist/ is hashed (sha256 over `<rel>\0<file sha256>\n`, sorted posix paths), copied
+// to a fresh dir under the temp dir, the copy is verified and only the copy is served; after the load dist/ and the copy are re-hashed
+// and any change fails web-load, and privacy-secrets fails instead of scanning a tree Gate A did not serve; the copy is removed on every
+// exit. (c) every spawn, and the in-process chromium launch, gets an explicit scrubbed env, never process.env.
 // Web load: dist/ is deleted, `export:web` runs, then dist/index.html is served over a loopback-only HTTP server (127.0.0.1, port 0, GET/HEAD, regular files under dist/ only,
 // no symlinks, no traversal, no listings; closed on every exit path) and the loader gets it: MVP_GATES_LOADER (a module whose
 // default export is async ({file, url}) => ({ok, errors?})) or, if resolvable, playwright (chromium on that url, every
 // request to another origin aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
-import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { constants as fsc, createReadStream } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
@@ -133,7 +140,7 @@ function realPlace(p) {
 
 let childHome = null; // an empty scratch HOME for app children: ~/.npmrc, ~/.netrc and friends are not theirs to read
 function scrubbedEnv(home, extra) {
-  const env = { CI: "1", npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", EXPO_NO_TELEMETRY: "1" };
+  const env = { CI: "1", npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", EXPO_NO_TELEMETRY: "1", NODE_DISABLE_COMPILE_CACHE: "1" };
   for (const k of ENV_KEEP) if (process.env[k] !== undefined) env[k] = process.env[k];
   const h = home === undefined ? childHome : home;
   if (h) env.HOME = h;
@@ -151,7 +158,9 @@ function sweep(token) {
     for (const name of names) {
       if (!/^[0-9]+$/.test(name) || Number(name) === process.pid) continue;
       try {
-        if (!readFileSync(join(dir, name, "environ"), "latin1").split("\0").includes(want)) continue;
+        const carries = () => readFileSync(join(dir, name, "environ"), "latin1").split("\0").includes(want);
+        if (!carries()) continue;
+        if (!carries()) continue; // re-check right before the signal: the pid may have exited and been reused by an unrelated process
         process.kill(Number(name), "SIGKILL");
         killed++;
       } catch { /* unreadable or already gone */ }
@@ -167,8 +176,11 @@ function runChild(cmd, args, cwd, timeoutMs, home, extra) {
     let timedOut = false;
     let finished = false;
     const token = randomBytes(18).toString("base64url");
+    let exited = false;
+    const haveProc = () => { try { readdirSync(process.env.MVP_GATES_PROC || "/proc"); return true; } catch { return false; } };
     const killAll = () => {
-      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+      // the group kill only while the leader is unreaped (its pgid cannot be reused yet), or, with no /proc to sweep, in the exit tick
+      if (!exited || !haveProc()) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ } }
       try { sweep(token); } catch { /* the group kill above is the fallback */ }
     };
     const finish = (code) => {
@@ -182,7 +194,7 @@ function runChild(cmd, args, cwd, timeoutMs, home, extra) {
     try { child = spawn(cmd, args, { cwd, env: scrubbedEnv(home, { ...extra, MVP_GATES_RUN: token }), stdio: "ignore", detached: true, shell: false }); } catch { done({ code: null, timedOut: false }); return; }
     timer = setTimeout(() => { timedOut = true; killAll(); }, timeoutMs);
     child.on("error", () => finish(null));
-    child.on("exit", (code) => finish(code === null ? -1 : code));
+    child.on("exit", (code) => { exited = true; finish(code === null ? -1 : code); });
   });
 }
 
@@ -272,7 +284,9 @@ const closeServer = (server) => new Promise((done) => {
 
 async function playwrightLoader(pwPath, url, timeoutMs) {
   const { chromium } = createRequire(import.meta.url)(pwPath);
-  const browser = await chromium.launch();
+  const env = scrubbedEnv(process.env.HOME);
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined) env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const browser = await chromium.launch({ env });
   try {
     const page = await browser.newPage();
     const errors = [];
@@ -310,7 +324,27 @@ async function runLoader(loaderPath, file, url, app, t) {
   } catch { return { k: "threw" }; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }
 
-async function gateWebLoad(pkg, app, loaderPath, t) {
+// regular files under dir (symlinks and specials ignored), relative posix paths, sorted
+function distFiles(dir, rel = "", out = []) {
+  for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) distFiles(dir, r, out);
+    else if (e.isFile()) out.push(r);
+  }
+  return out;
+}
+function treeHash(dir) {
+  const h = createHash("sha256");
+  for (const r of distFiles(dir).sort()) h.update(`${r}\0${createHash("sha256").update(readFileSync(join(dir, ...r.split("/")))).digest("hex")}\n`);
+  return h.digest("hex");
+}
+const safeHash = (dir) => { try { return treeHash(dir); } catch { return null; } };
+function copyTree(from, to) {
+  for (const r of distFiles(from)) { mkdirSync(dirname(join(to, ...r.split("/"))), { recursive: true }); copyFileSync(join(from, ...r.split("/")), join(to, ...r.split("/"))); }
+}
+const CHANGED = "dist/ changed after the export (hash mismatch)";
+
+async function gateWebLoad(pkg, app, loaderPath, t, state) {
   rmSync(join(app, "dist"), { recursive: true, force: true }); // a stale export must not stand in for this one
   if (!hasScript(pkg, "export:web")) return { status: "fail", detail: "no export:web script in package.json" };
   const r = await npmRun("export:web", app, t);
@@ -322,8 +356,19 @@ async function gateWebLoad(pkg, app, loaderPath, t) {
   if (!dist || !dist.isDirectory() || !st || !st.isFile()) return { status: "fail", detail: "export:web left no dist/index.html" };
   let res;
   let server;
+  let copyDir = null;
+  const distDir = join(app, "dist");
   try {
-    try { server = await startDistServer(join(app, "dist")); } catch { return { status: "fail", detail: "could not start the local server for dist/" }; }
+    const exported = safeHash(distDir);
+    if (!exported) return { status: "fail", detail: "could not hash dist/" };
+    state.exportHash = exported;
+    try {
+      copyDir = mkdtempSync(join(tmpdir(), "mvp-gates-d-"));
+      copyTree(distDir, join(copyDir, "dist"));
+    } catch { return { status: "fail", detail: "could not copy dist/ to serve it" }; }
+    const copy = join(copyDir, "dist");
+    if (safeHash(copy) !== exported) return { status: "fail", detail: `${CHANGED} while it was copied` };
+    try { server = await startDistServer(copy); } catch { return { status: "fail", detail: "could not start the local server for dist/" }; }
     const url = `http://127.0.0.1:${server.address().port}/`;
     if (loaderPath) {
       const o = await runLoader(loaderPath, idx, url, app, t);
@@ -339,10 +384,14 @@ async function gateWebLoad(pkg, app, loaderPath, t) {
         res = await Promise.race([Promise.resolve().then(() => playwrightLoader(pw, url, t)), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("t")), t); })]);
       } catch { return { status: "fail", detail: "the loader threw or timed out" }; } finally { clearTimeout(timer); }
     }
-  } finally { if (server) await closeServer(server); }
+    if (safeHash(distDir) !== exported || safeHash(copy) !== exported) return { status: "fail", detail: `${CHANGED} while it was served` };
+  } finally {
+    if (server) await closeServer(server);
+    if (copyDir) rmSync(copyDir, { recursive: true, force: true });
+  }
   if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
-  return { status: "pass", detail: "page loaded with no errors" };
+  return { status: "pass", detail: `page loaded with no errors (dist sha256 ${state.exportHash})` };
 }
 
 async function gateExpoGo(app, t) {
@@ -422,7 +471,8 @@ function scanTree(root, res, isApp, base = root, out = []) {
 }
 
 const LIST_MAX = 50;
-function gateSecrets(app) {
+function gateSecrets(app, exportHash) {
+  if (exportHash && safeHash(join(app, "dist")) !== exportHash) return { status: "fail", detail: `${CHANGED}: it is not the tree the web-load gate checked, so it was not vouched for` };
   const src = scanTree(app, SECRET_LINE, true);
   const dist = lstatOrNull(join(app, "dist"));
   const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false, app) : [];
@@ -604,9 +654,10 @@ export async function main(argv) {
     const g = {};
     g.typecheck = await gateSingle(pkg, "typecheck", app, timeout);
     g.tests = await gateTests(pkg, app, runs, timeout);
-    g["web-load"] = await gateWebLoad(pkg, app, loader, timeout);
+    const wl = {};
+    g["web-load"] = await gateWebLoad(pkg, app, loader, timeout, wl);
     g["expo-go"] = await gateExpoGo(app, timeout);
-    g["privacy-secrets"] = gateSecrets(app);
+    g["privacy-secrets"] = gateSecrets(app, wl.exportHash);
     g["privacy-deps"] = gateDeps(app, names);
     g["privacy-licences"] = gateLicences(app, names);
     g["phone-proof"] = { status: "pending", detail: flags["expo-token-present"] ? "device proof is not automated yet" : "needs Expo token" };
