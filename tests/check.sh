@@ -273,6 +273,7 @@ check "REVIEW-1..17 review lane: verify accepts any valid qa verdict, skips buil
 check "RUNBOOK-1..5 pipeline runbook skill matches pipeline-run" node --test "$root/tests/runbook-skill.test.mjs"
 check "RECEIPT-1..32 run receipt tool: ledger to short card or JSON, blind mode, deps and gates" node --test "$root/tests/run-receipt.test.mjs"
 check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, secret guard, kill switch" node --test "$root/tests/mvp-sandbox.test.mjs"
+check "GATES-1..47 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"
 check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refusal, no-card count, attack round" node --test "$root/tests/mvp-eval.test.mjs"
 check "SLINT-3 spec-lint SL-10 and SL-11 gap tests (QA-R1..R5)" node --test "$root/tests/spec-lint-sl10-11-gaps.test.mjs"
 check "GUARD-1 tool agent-guard exists and is listed in the README" bash -c "test -f '$root/tools/agent-guard.mjs' || { echo missing tools/agent-guard.mjs; exit 1; }; grep -q '\`agent-guard\`' '$root/README.md'"
