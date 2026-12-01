@@ -277,6 +277,7 @@ check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, 
 check "GATES-1..48 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"
 check "EVAL-1..50 mvp-eval tool: plan, blind pack with key, tally with N>=6 refusal, no-card count, attack round" node --test "$root/tests/mvp-eval.test.mjs"
 check "INTAKE-1..90 mvp-intake tool: contract check, queue add/list/next/finish/abort, one at a time, concurrency, safe paths, attack round" node --test "$root/tests/mvp-intake.test.mjs"
+check "HARD-1..20 mvp gates hardening: real web-load path, orphan sweep by run token, secrets split across lines (gates and intake)" env NODE_PATH="${NODE_PATH:-}" node --test "$root/tests/mvp-gates-hardening.test.mjs"
 check "FD-1..40 mvp-front-door: restate, questions, answers, runner swap, result card, demo CLI" node --test "$root/tests/mvp-front-door.test.mjs"
 check "QAFD-1..6 mvp-front-door post-build probes: concurrent submit, whole-answer and split secrets, card secrets, intake entry guard, demo seed" node --test "$root/tests/mvp-front-door-qa.test.mjs"
 check "FDS-22 mvp-front-door is browser-safe (pure secret patterns, no Buffer, no process) and createFile treats only false as already-exists" node --test "$root/tests/mvp-front-door-web.test.mjs"
