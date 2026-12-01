@@ -12,6 +12,7 @@
 // for results input, secrets are refused and never echoed.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, lstatSync, statSync, realpathSync, unlinkSync } from "node:fs";
 import { resolve, join, dirname, basename, relative, isAbsolute } from "node:path";
+import { joinedViews } from "./secret-patterns.mjs";
 
 class Usage extends Error {}
 
@@ -140,7 +141,8 @@ function readText(p, what) {
 function checkNoSecret(text, what) {
   const lines = strip(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    if (SECRET_LINE.some((re) => re.test(lines[i]))) throw new Usage(`${what} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
+    const hit = SECRET_LINE.some((re) => re.test(lines[i])) || joinedViews(lines, i).some(([t]) => SECRET_LINE.some((re) => re.test(t)));
+    if (hit) throw new Usage(`${what} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
   }
 }
 
@@ -178,6 +180,7 @@ function cmdPlan(f) {
 
   const ideasPath = resolve(f.ideas);
   const text = readText(ideasPath, "ideas file");
+  checkNoSecret(text, "an idea"); // before the shape check: a split secret's continuation line has no `slug |`
   const slugs = [];
   for (const raw of text.split(/\r?\n/)) {
     if (!raw.trim()) continue;
