@@ -447,3 +447,200 @@ test("EVAL-35 the tool source never imports child_process, net, http, https, dns
   assert.ok(!/child_process|node:net|node:http|node:https|node:dns|node:tls|node:dgram|worker_threads|\bfetch\s*\(|XMLHttpRequest|WebSocket/.test(src), "no process or network use");
   assert.ok(!/api\.anthropic|ANTHROPIC_API_KEY/.test(src), "never calls a model");
 });
+
+// ---------- post-build attack (qa-tdd round 2): EVAL-36..50 ----------
+// Each sweep collects every case it misses, so the red output names all gaps, not just the first.
+const lbl = (c) => JSON.stringify(c).replace(/[^\x20-\x7e]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")).slice(0, 70);
+const refused = (r) => (r.code === 2 && r.err.trim() && !/^\s+at /m.test(r.err) && !/TypeError|node:internal/.test(r.err) ? null : `exit ${r.code} ${r.err.trim().slice(0, 60)}`);
+function sweep(name, cases, fn) {
+  const missed = cases.map((c) => { const why = fn(c); return why ? `${lbl(c)} -> ${why}` : null; }).filter(Boolean);
+  assert.deepEqual(missed, [], `${name}: ${missed.length} of ${cases.length} not handled`);
+}
+const packNotes = (notesText, o = {}) => {
+  const { dir } = makeResults({ ideas: ["tip-split"], runs: 1, arms: o.arms ?? ARMS, notes: notesText, receipt: o.receipt });
+  return run(packArgs(dir));
+};
+const withPlan = (mut, o = {}) => {
+  const r = makeResults({ ideas: ["tip-split"], runs: 1, ...o });
+  const p = path.join(r.dir, "plan.json");
+  const plan = readJson(p); mut(plan, r); fs.writeFileSync(p, JSON.stringify(plan));
+  return r;
+};
+
+test("EVAL-36 short arm names (A, B, as the plan doc names them) do not refuse an ordinary note, but notes that name the arm still do", () => {
+  const plain = packNotes((e) => `A small app for tip-split. B is just a letter here. marker-${e.id}\n`, { arms: ["A", "B"] });
+  assert.equal(plain.code, 0, `an ordinary note with the word "a" was refused: ${plain.err}`);
+  sweep("short-arm leaks", ["This is arm A.", "variant B wins", "arm_b output", "B arm was faster", "Condition A", "treatment-B", "ARM  a"],
+    (t) => refused(packNotes((e) => `${t} marker-${e.id}\n`, { arms: ["A", "B"] })));
+});
+
+test("EVAL-37 spelling variants of an arm name (separators, case) are refused in notes and in the receipt", () => {
+  sweep("notes variants for mvpkit", ["MVP-Kit", "mvp_kit", "mvp kit", "mvp.kit", "MVP  Kit", "pl-ain", "P L A I N"],
+    (v) => refused(packNotes((e) => `Built with ${v} today. marker-${e.id}\n`, { arms: ["plain", "mvpkit"] })));
+  sweep("notes variants for mvp-kit", ["mvpkit", "mvp kit", "MVP_KIT"],
+    (v) => refused(packNotes((e) => `Built with ${v} today. marker-${e.id}\n`, { arms: ["plain", "mvp-kit"] })));
+  const rc = (v) => (e) => ({ idea: e.idea, outcome: "complete", gates: [{ name: `${v} check`, status: "pass" }], gates_passed: 1, gates_failed: 0, dependencies_added: 0 });
+  sweep("receipt gate name variants", ["mvp kit", "MVP_Kit", "mvp-kit"],
+    (v) => refused(packNotes((e) => `ok marker-${e.id}\n`, { arms: ["plain", "mvpkit"], receipt: rc(v) })));
+});
+
+test("EVAL-38 invisible characters and lookalike letters cannot hide an arm or model name", () => {
+  const tricks = ["pl​ain", "p­lain", "ｐｌａｉｎ", "рlain", "mvр", "оpus", "sоnnеt", "οpus", "Hаiku",
+    "pl‍ain", "pl⁠ain", "pl﻿ain", "pláin", "ɑrm plain", "to​kens"];
+  sweep("notes tricks", tricks, (v) => refused(packNotes((e) => `Made with ${v} here. marker-${e.id}\n`)));
+  sweep("receipt outcome tricks", ["pl​ain", "оpus", "ｍｖｐ"],
+    (v) => refused(packNotes((e) => `ok marker-${e.id}\n`, { receipt: (e) => ({ idea: e.idea, outcome: v, gates: [], gates_passed: 0, gates_failed: 0, dependencies_added: 0 }) })));
+  sweep("NUL byte after the first 8 KB", ["x".repeat(9000) + " pl\u0000ain"], (v) => refused(packNotes((e) => `${v} marker-${e.id}\n`)));
+  const legit = packNotes((e) => `Café résumé 日本語 ☕ for tip-split. marker-${e.id}\n`);
+  assert.equal(legit.code, 0, `ordinary unicode notes were refused: ${legit.err}`);
+});
+
+test("EVAL-39 model, arm and unit words stuck to digits are still leaks (opus4, Sonnet5, mvp2, 1200tokens)", () => {
+  sweep("digit-adjacent leaks", ["opus4", "Sonnet5", "haiku45", "claude-opus-4-5", "mvp2", "1200tokens", "3rounds", "12minutes", "plain2"],
+    (v) => refused(packNotes((e) => `Notes about ${v} here. marker-${e.id}\n`)));
+});
+
+test("EVAL-40 a receipt that names another idea than plan.json says for that run id is refused (mixed-up results)", () => {
+  const { dir } = makeResults({ ideas: ["tip-split", "plant-water"], runs: 1, receipt: (e) => ({ idea: e.idea === "tip-split" ? "plant-water" : e.idea, outcome: "complete", gates: [], gates_passed: 0, gates_failed: 0, dependencies_added: 0 }) });
+  assert.equal(refused(run(packArgs(dir))), null, "receipt idea differs from the plan's idea for that id");
+});
+
+test("EVAL-41 plan never overwrites an existing plan.json (re-planning would relabel finished runs) nor the ideas file", () => {
+  const a = planArgs({ seed: 1 }); ok(run(a.args));
+  const before = fs.readFileSync(path.join(a.out, "plan.json"), "utf8");
+  const b = planArgs({ out: a.out, seed: 2 });
+  assert.equal(refused(run(b.args)), null, "second plan into the same folder");
+  assert.equal(fs.readFileSync(path.join(a.out, "plan.json"), "utf8"), before, "first plan untouched");
+  const dir = mkdir("ideas-as-plan");
+  const f = path.join(dir, "plan.json"); fs.writeFileSync(f, IDEAS.join("\n") + "\n");
+  assert.equal(refused(run(["plan", "--ideas", f, "--arms", "plain,mvp", "--runs", "1", "--seed", "1", "--out", dir])), null, "ideas file is named plan.json in the out folder");
+  assert.ok(fs.readFileSync(f, "utf8").includes("tip-split"), "ideas file still holds the ideas");
+});
+
+test("EVAL-42 pack refuses a plan that is not a full idea x arm x run grid (a dropped run would silently bias the pairs)", () => {
+  const drop = (pred) => { const r = makeResults({ ideas: ["tip-split", "plant-water"], runs: 3 }); const plan = readJson(path.join(r.dir, "plan.json")); const gone = plan.runs.filter(pred); plan.runs = plan.runs.filter((e) => !pred(e)); fs.writeFileSync(path.join(r.dir, "plan.json"), JSON.stringify(plan)); for (const e of gone) fs.rmSync(path.join(r.dir, e.id), { recursive: true }); return r.dir; };
+  sweep("unbalanced grids", [(e) => e.idea === "tip-split" && e.arm === "mvp" && e.run === 3, (e) => e.idea === "plant-water" && e.arm === "plain", (e) => e.idea === "plant-water" && e.arm === "mvp"],
+    (pred) => refused(run(packArgs(drop(pred)))));
+});
+
+test("EVAL-43 tally refuses when pairs in the key have no grade (skipped pairs cannot be dropped silently)", () => {
+  const key = mkKey(8);
+  const grades = write("g-partial.txt", Array.from({ length: 6 }, (_, i) => `p0${i + 1} | ${i % 2 === 0 ? "X" : "Y"}`).join("\n") + "\n");
+  const r = run(["tally", "--grades", grades, "--key", key]);
+  assert.equal(refused(r), null, "6 of 8 pairs graded");
+  assert.match(r.err, /grade/i, "the reason names the missing grades");
+});
+
+test("EVAL-44 tally: wins in pairs without the baseline neither count for the pipeline arm's head to head nor hide a loss", () => {
+  const key = keyFile({
+    p01: { X: "plain", Y: "mvp" }, p02: { X: "mvp", Y: "plain" }, p03: { X: "plain", Y: "mvp" },
+    p04: { X: "mvp", Y: "mvpkit" }, p05: { X: "mvpkit", Y: "mvp" }, p06: { X: "mvp", Y: "mvpkit" },
+  }, ["plain", "mvp", "mvpkit"]);
+  // plain beats mvp twice, mvp beats plain once, mvp beats mvpkit three times
+  const grades = write("g-3arm.txt", ["p01 | X", "p02 | Y", "p03 | Y", "p04 | X", "p05 | Y", "p06 | X"].join("\n") + "\n");
+  const r = ok(run(["tally", "--grades", grades, "--key", key]));
+  assert.match(r.out, /mvp loses to plain, 2 to 1/i, r.out);
+  assert.ok(!/mvpkit loses/i.test(r.out), "mvpkit never met the baseline");
+});
+
+test("EVAL-45 tally validates key arm names (control characters, duplicates, __proto__) before printing them", () => {
+  const g = write("g-one.txt", "p01 | X\n");
+  sweep("key arm names", [["plain", "\u001b[31mmvp"], ["plain", "plain"], ["plain", "PLAIN"], ["plain", "__proto__"], ["plain", ""], ["plain", "mvp mvp"]],
+    (arms) => refused(run(["tally", "--grades", g, "--key", keyFile({ p01: { X: arms[0], Y: arms[1] } }, arms)])));
+});
+
+test("EVAL-46 pack refuses run ids that could escape the results folder, and links in the results tree", () => {
+  const ids = ["../x", "r01\n", "r1", "R01", "r01 ", "r01\u0000", "r0000001", "r01.", "r١٢"];
+  sweep("odd ids", ids, (id) => {
+    const r = withPlan((plan) => { plan.runs[0].id = id; });
+    const old = path.join(r.dir, r.list[0].id);
+    try { fs.renameSync(old, path.join(r.dir, id)); } catch { return null; }
+    return refused(run(packArgs(r.dir)));
+  });
+  const linked = makeResults({ ideas: ["tip-split"], runs: 1 });
+  const real = mkdir("elsewhere"); const l0 = path.join(linked.dir, linked.list[0].id);
+  fs.cpSync(l0, real, { recursive: true }); fs.rmSync(l0, { recursive: true }); fs.symlinkSync(real, l0);
+  assert.equal(refused(run(packArgs(linked.dir))), null, "run folder is a link");
+  const pl = makeResults({ ideas: ["tip-split"], runs: 1 }); const pj = path.join(pl.dir, "plan.json"); const moved = write("plan-copy.json", fs.readFileSync(pj, "utf8")); fs.rmSync(pj); fs.symlinkSync(moved, pj);
+  assert.equal(refused(run(packArgs(pl.dir))), null, "plan.json is a link");
+  const rd = makeResults({ ideas: ["tip-split"], runs: 1 }); const rl = fresh("results-link"); fs.symlinkSync(rd.dir, rl);
+  assert.equal(refused(run(["pack", "--results", rl, "--out", fresh("o"), "--seed", "1"])), null, "results folder is a link");
+  const st = makeResults({ ideas: ["tip-split"], runs: 1 }); fs.symlinkSync(real, path.join(st.dir, "r77"));
+  assert.equal(refused(run(packArgs(st.dir))), null, "stray link named like a run");
+});
+
+test("EVAL-47 huge seeds and sizes: 15-digit seeds work, 16 digits and odd forms exit 2, the biggest grid plans, oversize files exit 2", () => {
+  const ideas = ideasFile();
+  const a = planArgs({ ideas, seed: "999999999999999" }); ok(run(a.args));
+  const b = planArgs({ ideas, seed: "999999999999999" }); ok(run(b.args));
+  assert.equal(fs.readFileSync(path.join(a.out, "plan.json"), "utf8"), fs.readFileSync(path.join(b.out, "plan.json"), "utf8"));
+  ok(run(planArgs({ ideas, seed: "-999999999999999" }).args)); ok(run(planArgs({ ideas, seed: "00007" }).args));
+  sweep("bad seeds", ["9999999999999999", "+5", " 5", "5 ", "0x10", "1e3", "-"], (s) => refused(run(planArgs({ ideas, seed: s }).args)));
+  const many = (n) => ideasFile(Array.from({ length: n }, (_, i) => `idea-${i} | text ${i}`), `many-${n}.txt`);
+  const big = planArgs({ ideas: many(50), arms: "plain,mvp,mvpkit", runs: 50 }); ok(run(big.args));
+  const list = planEntries(big.out);
+  assert.equal(list.length, 7500); assert.equal(new Set(list.map((e) => e.id)).size, 7500);
+  assert.equal(refused(run(planArgs({ ideas: many(51) }).args)), null, "51 ideas");
+  assert.equal(refused(run(planArgs({ ideas, runs: 51 }).args)), null, "51 runs");
+  assert.equal(refused(packNotes((e) => "x".repeat(1024 * 1024 + 1) + e.id)), null, "notes over 1 MB");
+  const huge = makeResults({ ideas: ["tip-split"], runs: 1 }); fs.appendFileSync(path.join(huge.dir, "plan.json"), " ".repeat(1024 * 1024 + 1));
+  assert.equal(refused(run(packArgs(huge.dir))), null, "plan.json over 1 MB");
+  ok(run(packArgs(makeResults({ ideas: ["tip-split"], runs: 1 }).dir, { seed: "999999999999999" })));
+  assert.equal(refused(run(packArgs(makeResults({ ideas: ["tip-split"], runs: 1 }).dir, { seed: "9999999999999999" }))), null, "pack 16-digit seed");
+});
+
+test("EVAL-48 secret scan catches bare tokens, JSON-style keys, URL credentials and invisible-character splits; nothing is echoed", () => {
+  const S = {
+    stripe: "sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc",
+    resend: "re_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    supabase: "sbp_" + "0123456789abcdef0123456789abcdef01234567",
+    gitlab: "glpat-" + "AbCdEfGhIjKlMnOpQrSt",
+    sendgrid: "SG." + "AbCdEfGhIjKlMnOpQrStUv" + "." + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abc",
+    huggingface: "hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz01234567",
+    google: "ya29." + "a0AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+    bearer: "Authorization: Bearer " + "AbCdEfGhIjKlMnOpQrStUvWx0123",
+    dburl: "postgres://" + "admin:" + "hunter2hunter2" + "@db.example.com/app",
+    slackhook: "https://hooks." + "slack.com/services/" + "T01234567/B01234567/AbCdEfGhIjKlMnOpQrStUvWx",
+    awssecret: "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    jsonkey: '"api_key": "' + "abcd1234efgh5678" + '"',
+    quoted: "'token': '" + "abcdef123456" + "'",
+    zwsp: "gh​" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+    cronly: "x\r" + FAKE_PEM + "\ry",
+  };
+  const part = (s) => (s.match(/[A-Za-z0-9]{12,}/) || [s])[0];
+  const echoed = [];
+  sweep("secrets in notes.md", Object.keys(S), (k) => {
+    const r = packNotes((e) => `${S[k]}\nmarker-${e.id}\n`);
+    if ((r.out + r.err).includes(part(S[k]))) echoed.push(k);
+    return refused(r);
+  });
+  assert.deepEqual(echoed, [], "echoed a secret");
+  sweep("secrets in a receipt gate name", ["stripe", "resend", "zwsp", "jsonkey"], (k) =>
+    refused(packNotes((e) => `ok marker-${e.id}\n`, { receipt: (e) => ({ idea: e.idea, outcome: "complete", gates: [{ name: `deploy ${S[k]}`, status: "pass" }], gates_passed: 1, gates_failed: 0, dependencies_added: 0 }) })));
+  sweep("secrets in an idea line", ["stripe", "resend", "supabase", "zwsp", "dburl", "jsonkey"], (k) =>
+    refused(run(planArgs({ ideas: ideasFile([`tip-split | note ${S[k]}`]), runs: 1 }).args)));
+});
+
+test("EVAL-49 tally grade parsing: extra fields, lowercase, and names like __proto__ or constructor fail cleanly", () => {
+  const key = mkKey(2);
+  sweep("bad grade lines", ["p01 | X | Y", "p01 | x,y", "__proto__ | X", "constructor | X", "toString | X", "p01 | X​", "ｐ０１ | X"],
+    (l) => refused(run(["tally", "--grades", write("g-odd.txt", l + "\np02 | tie\n"), "--key", key])));
+  const low = ok(run(["tally", "--grades", write("g-low.txt", "p01|x\np02|TIE\n"), "--key", key]));
+  assert.match(low.out, /ties?[^\n]*\b1\b/i);
+  const proto = run(["tally", "--grades", write("g-proto.txt", "__proto__ | X\n"), "--key", write("key-proto.json", '{"version":1,"arms":["plain","mvp"],"pairs":{"__proto__":{"X":"plain","Y":"mvp"}}}')]);
+  assert.ok(proto.code === 0 || proto.code === 2, `exit ${proto.code}`); assert.ok(!/TypeError|node:internal/.test(proto.err), proto.err);
+});
+
+test("EVAL-50 pack --out may not be, sit inside, or contain the results folder (dot segments, trailing slash, linked parent); extra files in run folders are never copied", () => {
+  const { dir, list } = makeResults({ ideas: ["tip-split"], runs: 1 });
+  const before = walk(dir).map((p) => path.relative(dir, p)).sort(); const snap = snapshot(dir);
+  const linkParent = fresh("link-to-results"); fs.symlinkSync(dir, linkParent);
+  sweep("out equal to or around results", [path.join(dir, "sub"), path.join(dir, "sub", "..", "x"), path.join(dir, "."), dir + "/", path.dirname(dir), path.join(linkParent, "sub"), path.join(dir, list[0].id)],
+    (o) => refused(run(["pack", "--results", dir, "--out", o, "--seed", "1"])));
+  assert.deepEqual(walk(dir).map((p) => path.relative(dir, p)).sort(), before, "no folder created inside results");
+  assert.deepEqual(snapshot(dir), snap);
+  for (const e of list) { fs.writeFileSync(path.join(dir, e.id, "plain.log"), "arm plain\n"); fs.writeFileSync(path.join(dir, e.id, "opus-screenshot.png"), "png"); }
+  const a = packArgs(dir); ok(run(a));
+  const names = files(path.join(packOut(a), "packets")).map((p) => path.basename(p)).sort();
+  assert.deepEqual([...new Set(names)], ["notes.md", "receipt.json"], "only the two blind files per side");
+});

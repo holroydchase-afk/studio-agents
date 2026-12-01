@@ -22,7 +22,18 @@ const FILE_MAX = 1024 * 1024;
 const MIN_N = 6;
 
 const SECRET_LINE = [
-  /(api[_-]?key|secret|token|password)\s*[:=]\s*\S{8,}/i,
+  /(api[_-]?key|secret|token|passw(?:or)?d|pwd)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?\S{8,}/i,
+  /(?<![A-Za-z0-9])[sr]k_test_[A-Za-z0-9]{16,}/,
+  /(?<![A-Za-z0-9_])re_(?=[A-Za-z_]*[0-9])(?=[A-Za-z0-9_]*[A-Z])[A-Za-z0-9_]{24,}/,
+  /(?<![A-Za-z0-9])sbp_[0-9a-f]{40}/,
+  /(?<![A-Za-z0-9])sb_secret_[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
+  /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9_-]{20,}/,
+  /Bearer\s+[A-Za-z0-9._~+\/=-]{20,}/i,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s@\/]{4,}@/,
+  /hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
   /gh[pousr]_[A-Za-z0-9]{30,}/,
   /github_pat_[A-Za-z0-9_]{20,}/,
@@ -39,9 +50,33 @@ const SECRET_LINE = [
 const LEAK_WORDS = ["sonnet", "opus", "haiku", "tokens?", "rounds?", "elapsed\\w*", "minutes?", "models?", "lane", "verify", "staff-pm", "tests-pre"];
 const STRICT_WORDS = ["build", "pr"]; // stage names: refused in the receipt, where they can only come from a gate name
 
+// Fold text before any scan: no invisible or combining characters, compatibility forms (fullwidth) to plain,
+// then for name matching lowercase and map common Cyrillic and Greek lookalikes to Latin.
+const strip = (s) => String(s).normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+const LOOK = { "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ї": "i", "ѕ": "s", "ј": "j", "һ": "h", "ԁ": "d", "ӏ": "l", "к": "k", "м": "m", "н": "h", "т": "t", "в": "b", "ѵ": "v", "ο": "o", "ρ": "p", "ν": "v", "ι": "i", "α": "a", "κ": "k", "τ": "t", "υ": "u", "ɑ": "a", "ı": "i", "ɡ": "g", "ｌ": "l" };
+const fold = (s) => strip(s).toLowerCase().replace(/[^\x00-\x7f]/g, (c) => LOOK[c] ?? c);
 const safe = (s) => String(s).replace(/[^\x20-\x7e]/g, "?");
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const wordRe = (alts) => new RegExp(`(?<![A-Za-z0-9])(?:${alts.join("|")})(?![A-Za-z0-9])`, "i");
+// Names stick to digits (opus4, 1200tokens, mvp2) and arms get spelled with other separators (mvp-kit, mvp kit), so
+// long names match with letters-only borders and optional separators between letters. One- and two-letter arm names
+// (A, B) would match every "a", so they only count when written as an arm: "arm A", "variant b", "B arm".
+const SEP = "[\\s_.-]*";
+function leakRegex(arms) {
+  const long = [], short = [];
+  for (const a of arms) {
+    const t = a.toLowerCase().replace(/[-_]+/g, "");
+    if (t.length <= 2) short.push(esc(t));
+    else long.push([...t].map(esc).join(SEP));
+  }
+  const alts = [...long, ...LEAK_WORDS];
+  const parts = [`(?<![a-z])(?:${alts.join("|")})(?![a-z])`];
+  if (short.length) {
+    const s = short.join("|");
+    parts.push(`(?<![a-z])(?:arm|variant|group|condition|treatment)[\\s_.:-]*(?:${s})(?![a-z])`, `(?<![a-z0-9])(?:${s})[\\s_.-]*(?:arm|variant|group|condition)(?![a-z])`);
+  }
+  return new RegExp(parts.join("|"), "i");
+}
 
 function parse(argv) {
   const [cmd, ...rest] = argv;
@@ -98,12 +133,12 @@ function readText(p, what) {
   if (!st.isFile()) throw new Usage(`${what} is not a regular file`);
   if (st.size > FILE_MAX) throw new Usage(`${what} is larger than 1 MB`);
   const buf = readFileSync(p);
-  if (buf.subarray(0, 8192).includes(0)) throw new Usage(`${what} is not text`);
+  if (buf.includes(0)) throw new Usage(`${what} is not text`);
   return buf.toString("utf8").replace(/^﻿/, "");
 }
 
 function checkNoSecret(text, what) {
-  const lines = text.split(/\r?\n/);
+  const lines = strip(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     if (SECRET_LINE.some((re) => re.test(lines[i]))) throw new Usage(`${what} line ${i + 1} looks like a secret (value not shown): remove it and try again`);
   }
@@ -152,7 +187,7 @@ function cmdPlan(f) {
     const body = raw.slice(bar + 1).trim();
     if (!slug || !SLUG.test(slug) || slug.length > 40) throw new Usage("each idea needs a slug of lowercase letters, digits and single hyphens (40 at most)");
     if (!body) throw new Usage("each idea needs some text after the |");
-    if (SECRET_LINE.some((re) => re.test(raw))) throw new Usage("an idea line looks like a secret (value not shown): remove it and try again");
+    if (SECRET_LINE.some((re) => re.test(strip(raw)))) throw new Usage("an idea line looks like a secret (value not shown): remove it and try again");
     if (slugs.includes(slug)) throw new Usage("each idea slug must be used once");
     slugs.push(slug);
   }
@@ -160,6 +195,9 @@ function cmdPlan(f) {
   if (slugs.length > 50) throw new Usage("the ideas file has more than 50 ideas");
 
   const { abs } = prepareOut(f.out, [ideasPath]);
+  let has = false;
+  try { lstatSync(join(abs, "plan.json")); has = true; } catch { has = false; }
+  if (has) throw new Usage("--out already has a plan.json: use a new folder (a second plan would relabel runs that may already be done)");
   const all = [];
   for (const idea of slugs) for (const arm of arms) for (let run = 1; run <= runs; run++) all.push({ idea, arm, run });
   const order = shuffle(all, rng(seed));
@@ -187,19 +225,31 @@ function loadPlan(dir) {
     ids.add(e.id); combos.add(c);
   }
   if (!plan.runs.length) throw new Usage("plan.json has no runs");
+  if (new Set(plan.arms.map((a) => a.toLowerCase())).size !== plan.arms.length) throw new Usage("plan.json repeats an arm");
+  const grid = new Map();
+  for (const e of plan.runs) { const g = grid.get(e.idea) ?? new Map(); const rs = g.get(e.arm) ?? new Set(); rs.add(e.run); g.set(e.arm, rs); grid.set(e.idea, g); }
+  for (const g of grid.values()) {
+    const first = [...(g.get(plan.arms[0]) ?? [])].sort((a, b) => a - b).join(",");
+    for (const a of plan.arms) if ([...(g.get(a) ?? [])].sort((x, y) => x - y).join(",") !== first || !first) throw new Usage("plan.json is not a full idea x arm x run grid: a run is missing for some arm");
+  }
   return plan;
 }
 
-function blindReceipt(raw, id, leakRe, strictRe) {
+function blindReceipt(raw, entry, leakRe, strictRe) {
+  const id = entry.id;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Usage(`${id}/receipt.json is not an object`);
   const r = {};
-  if (typeof raw.idea === "string") r.idea = raw.idea;
+  if (typeof raw.idea === "string") {
+    if (raw.idea !== entry.idea) throw new Usage(`${id}/receipt.json is for a different idea than plan.json says: the results folders may be mixed up`);
+    r.idea = raw.idea;
+  }
   if (typeof raw.outcome === "string") r.outcome = raw.outcome;
   if (Array.isArray(raw.gates)) r.gates = raw.gates.filter((g) => g && typeof g === "object").map((g) => ({ name: String(g.name ?? ""), status: String(g.status ?? "") }));
   for (const k of ["gates_passed", "gates_failed", "dependencies_added"]) if (Number.isFinite(raw[k])) r[k] = raw[k];
   const text = JSON.stringify(r, null, 2) + "\n";
-  checkNoSecret(text, `${id}/receipt.json`);
-  const hit = text.match(leakRe) || text.match(strictRe);
+  checkNoSecret(text.replace(/\\(["\\])/g, "$1"), `${id}/receipt.json`); // JSON escapes would hide a quoted key: scan the plain values
+  const ft = fold(text);
+  const hit = ft.match(leakRe) || ft.match(strictRe);
   if (hit) throw new Usage(`${id}/receipt.json mentions "${safe(hit[0]).toLowerCase()}", which would unblind the packet: rename it and try again`);
   return text;
 }
@@ -218,7 +268,7 @@ function cmdPack(f) {
     if ((ent.isDirectory() || ent.isSymbolicLink()) && !byId.has(ent.name)) throw new Usage("the results folder holds a run that is not in plan.json");
   }
 
-  const leakRe = wordRe([...plan.arms.map(esc), ...LEAK_WORDS]);
+  const leakRe = leakRegex(plan.arms);
   const strictRe = wordRe(STRICT_WORDS);
   const data = new Map();
   for (const e of plan.runs) {
@@ -227,10 +277,10 @@ function cmdPack(f) {
     try { ds = lstatSync(rd); } catch { ds = null; }
     if (!ds) throw new Usage(`planned run ${e.id} has no folder`);
     if (ds.isSymbolicLink() || !ds.isDirectory()) throw new Usage(`${e.id} is a link or not a folder`);
-    const receipt = blindReceipt(readJson(join(rd, "receipt.json"), `${e.id}/receipt.json`), e.id, leakRe, strictRe);
+    const receipt = blindReceipt(readJson(join(rd, "receipt.json"), `${e.id}/receipt.json`), e, leakRe, strictRe);
     const notes = readText(join(rd, "notes.md"), `${e.id}/notes.md`);
     checkNoSecret(notes, `${e.id}/notes.md`);
-    const hit = notes.match(leakRe);
+    const hit = fold(notes).match(leakRe);
     if (hit) throw new Usage(`${e.id}/notes.md mentions "${safe(hit[0]).toLowerCase()}", which would unblind the packet: edit it and try again`);
     data.set(e.id, { receipt, notes });
   }
@@ -279,6 +329,8 @@ function cmdTally(f) {
   for (const [p, k] of Object.entries(key.pairs)) {
     if (!k || !key.arms.includes(k.X) || !key.arms.includes(k.Y) || k.X === k.Y) throw new Usage(`key file pair ${safe(p)} is not valid`);
   }
+  if (key.arms.some((a) => !ARM.test(a))) throw new Usage("key file arm names are not valid");
+  if (new Set(key.arms.map((a) => a.toLowerCase())).size !== key.arms.length) throw new Usage("key file repeats an arm");
   const baseline = key.arms[0];
   const text = readText(resolve(f.grades), "grades file");
   const seen = new Set();
@@ -295,8 +347,9 @@ function cmdTally(f) {
     if (seen.has(pair)) throw new Usage("a pair is graded twice");
     seen.add(pair);
     const k = key.pairs[pair];
+    const inBase = k.X === baseline || k.Y === baseline;
     const other = k.X === baseline ? k.Y : k.X;
-    const row = (h2h[other] ??= { base: 0, other: 0 });
+    const row = inBase ? (h2h[other] ??= { base: 0, other: 0 }) : { base: 0, other: 0 };
     if (g === "no") noCards++;
     else if (g === "tie") ties++;
     else if (g === "x" || g === "y") {
@@ -305,6 +358,8 @@ function cmdTally(f) {
       if (w === baseline) row.base++; else row.other++;
     } else throw new Usage("a grade must be X, Y, tie or no");
   }
+  const ungraded = Object.keys(key.pairs).filter((p) => !seen.has(p));
+  if (ungraded.length) throw new Usage(`${ungraded.length} pair${ungraded.length === 1 ? "" : "s"} in the key ${ungraded.length === 1 ? "has" : "have"} no grade (${ungraded.slice(0, 5).map(safe).join(", ")}${ungraded.length > 5 ? ", ..." : ""}): grade every pair, because a tally that leaves some out can be made to say anything`);
   const n = Object.values(wins).reduce((s, v) => s + v, 0) + ties;
   const lines = [`Graded pairs (N): ${n}`];
   for (const a of key.arms) lines.push(`${a}: ${wins[a]} of ${n} wins${a === baseline ? " (baseline)" : ""}`);
