@@ -62,7 +62,7 @@ test("FDX-12 the idea file the flow really writes passes intake with its Setting
   let s = await f.step(f.start(), { type: "send", text: "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap." });
   s = await f.step(s, { type: "tap", label: "Looks right" });
   s = await f.step(s, { type: "tap", label: "Run it now" });
-  s = await f.step(s, { type: "tap", label: "Use defaults" });
+  s = await f.step(s, { type: "tap", label: "Use defaults and run" });
   assert.equal(submits.length, 1);
   assert.match(submits[0], /\n## Settings\n/, "the flow wrote a Settings section");
   const r = check(submits[0]);

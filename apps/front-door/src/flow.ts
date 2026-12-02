@@ -84,8 +84,11 @@ const RUN_NOW = "Run it now";
 const START_OVER = "Start over";
 const CHANGE_IDEA = "Change the idea";
 const SKIP = "Skip";
-const USE_DEFAULTS = "Use defaults";
-const WEB_NOTE = "a web app, not a phone app";
+const USE_DEFAULTS = "Use defaults and run";
+const WEB_NOTE = "Note: this is a web app, not a phone app.";
+const later = (label: string): string => `Coming later: ${label}.`;
+const WHY_STACK = "Expo is the default for a full app; plain HTML for a prototype.";
+const DEFAULTS_LINE = "Defaults: Full app, Expo / React Native, hosted by us.";
 const NOTHING_LEFT_OUT = "Nothing left out.";
 const FIELD_ORDER = ["success", "user", "features", "problem", "notIn"] as const;
 const FIELD_LABEL: Record<string, string> = {
@@ -274,18 +277,18 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
   const NO_STACK = "This runner cannot build any app yet.";
   function settingsCard(state: FlowState, key: SettingKey, st: Settings, note = false): Card {
     if (key === "output") {
-      return make(state, "settings", "ChoiceButtons", "What should I build?", {
-        settingKey: key, lines: [`${LABEL.output["prototype-first"]}: coming later`], buttons: [LABEL.output["full-app"], LABEL.output["web-prototype"], USE_DEFAULTS], primary: LABEL.output["full-app"],
+      return make(state, "settings", "ChoiceButtons", "Before it runs: full app or a quick web prototype?", {
+        settingKey: key, lines: [DEFAULTS_LINE, later(LABEL.output["prototype-first"])], buttons: [LABEL.output["full-app"], LABEL.output["web-prototype"], USE_DEFAULTS], primary: LABEL.output["full-app"],
       });
     }
     if (key === "stack") {
       const can = stacksFor(st.output, capabilities);
-      const later = STACKS.filter((x) => !can.includes(x)).map((x) => `${LABEL.stack[x]}: coming later`);
+      const laters = STACKS.filter((x) => !can.includes(x)).map((x) => later(LABEL.stack[x]));
       const buttons = [...can.map((x) => LABEL.stack[x]), USE_DEFAULTS];
-      return make(state, "settings", "ChoiceButtons", "Which stack?", { settingKey: key, lines: later, buttons, primary: buttons[0] });
+      return make(state, "settings", "ChoiceButtons", "Which stack?", { settingKey: key, lines: [WHY_STACK, ...laters], buttons, primary: buttons[0] });
     }
     return make(state, "settings", "ChoiceButtons", "Where should it be hosted?", {
-      settingKey: key, lines: [...(note ? [WEB_NOTE] : []), `${LABEL.hosting["rented-box"]}: coming later`], buttons: [LABEL.hosting.ours, USE_DEFAULTS], primary: LABEL.hosting.ours,
+      settingKey: key, lines: [...(note ? [WEB_NOTE] : []), later(LABEL.hosting["rented-box"])], buttons: [LABEL.hosting.ours], primary: LABEL.hosting.ours,
     });
   }
   /** Unpicked settings the runner cannot build fall back to the first stack it can. */

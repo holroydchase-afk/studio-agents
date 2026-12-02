@@ -49,7 +49,7 @@ const DEFAULT_MAX = 200;
 /** On a settings card, Use defaults is the one quiet choice and the card's default is the one primary (Building Blocks 7309636). */
 const choiceExtras = (card: Card, label: string): { variant?: 'quiet'; primary?: true } => {
   if (card.step !== 'settings') return {};
-  if (label === 'Use defaults') return { variant: 'quiet' };
+  if (label === 'Use defaults and run') return { variant: 'quiet' };
   return label === card.primary ? { primary: true } : {};
 };
 
@@ -59,7 +59,7 @@ export function partsOf(card: Card): Part[] {
   const choices = (labels: string[], prompt: string): Part[] =>
     labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label, ...choiceExtras(card, label) })) } }] : [];
   if (card.kind === 'ChoiceButtons') {
-    return choices(card.buttons, [card.text, ...card.lines].join(' '));
+    return choices(card.buttons, [card.text, ...card.lines].join('\n'));
   }
   if (card.kind === 'SimpleForm') {
     const form: Part = {
@@ -128,7 +128,8 @@ export function timelinePart(model: TimelineCard, settingsNote?: string): Part {
   const finished = !stopped && model.rows.every((r) => r.status === 'Done');
   // The runner does not report durations yet, so a row shows one only when it has a real one.
   const rows = model.rows.map((r) => (r.duration === 'time not recorded' ? `${r.label}: ${r.status}` : `${r.label}: ${r.status} (${r.duration})`));
-  const body = [...(finished ? [COLLAPSED] : [...rows, ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : [])]), ...(settingsNote && !finished ? [settingsNote] : [])].join('\n');
+  const stageRows = finished ? [COLLAPSED] : [...rows, ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : [])];
+  const body = [...(settingsNote && !finished ? [settingsNote, ''] : []), ...stageRows].join('\n');
   return { kind: 'InfoCard', payload: tonePayload('Run timeline', cut(body, MAX_BODY), stopped ? 'warning' : 'info') };
 }
 

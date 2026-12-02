@@ -151,7 +151,7 @@ async function shootSettings(browser, base, theme) {
     await tap('Looks right');
     await last().getByRole('button', { name: 'Run it now', exact: true }).waitFor({ timeout: 15000 });
     await tap('Run it now');
-    await last().getByRole('button', { name: 'Use defaults', exact: true }).waitFor({ timeout: 15000 });
+    await last().getByRole('button', { name: 'Use defaults and run', exact: true }).waitFor({ timeout: 15000 });
     await settle();
   };
 
