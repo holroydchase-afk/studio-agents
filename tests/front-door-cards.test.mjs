@@ -218,7 +218,7 @@ test("FDT-6 the stop reason appears once per card and the word 'almost' appears 
   assert.equal(count(JSON.stringify(done).toLowerCase(), "almost"), 0);
   const m = morningCard(receipt({ stopped: true, stop_reason: "plan-limit", outcome: "partial", outcome_reason: "the run was stopped: plan-limit" }), "Claude");
   assert.equal(count(JSON.stringify(m).toLowerCase(), "almost"), 0);
-  assert.equal(count(JSON.stringify(m), "plan-limit"), 1, "the morning card names the stop once");
+  assert.equal(count(JSON.stringify(m), "Paused, will resume."), 1, "the morning card names the stop once, in the headline (QA test bug: the pinned shape has no raw plan-limit field)");
 });
 
 test("FDT-6 a partial run says what was built and what was not, from the row states", async () => {
