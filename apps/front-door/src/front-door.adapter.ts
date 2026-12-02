@@ -31,8 +31,11 @@ function clipSummary(lines: string[]): string[] {
 
 /** One flow card as the registry's parts: an info card, choice buttons, a simple form, or a pair of them. */
 export function partsOf(card: Card): Part[] {
+  // TODO(building-blocks): ask the block to allow a single choice (coordinator request); then drop the typed-label prompt below.
+  // The pinned Building Blocks ChoiceButtons needs 2 to 6 choices, so a card with one label falls back to its prompt text there.
+  // The prompt then names the label to type, which the flow reads as a tap, so the user is never left without a way on.
   const choices = (labels: string[], prompt: string): Part[] =>
-    labels.length >= 2 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label })) } }] : [];
+    labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(labels.length === 1 ? `${prompt} Type "${labels[0]}".` : prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label })) } }] : [];
   if (card.kind === 'ChoiceButtons') {
     return choices(card.buttons, [card.text, ...card.lines].join(' '));
   }
@@ -46,9 +49,13 @@ export function partsOf(card: Card): Part[] {
   const summary = card.step === 'restate' && card.fields ? card.fields.map((f) => `${SUMMARY_LABEL[f.id] ?? f.label}: ${f.value}`) : null;
   const shown = summary ? clipSummary(summary) : card.lines;
   const body = shown.length ? shown.join('\n') : 'Nothing else to add.';
-  const info: Part = { kind: 'InfoCard', payload: { title: cut(card.text, MAX_TITLE), body: cut(body, MAX_BODY), tone: card.tone ?? 'info' } };
+  const info: Part = { kind: 'InfoCard', payload: card.step === 'result' ? tonePayload(cut(card.text, MAX_TITLE), cut(body, MAX_BODY), card.tone ?? 'info') : { title: cut(card.text, MAX_TITLE), body: cut(body, MAX_BODY), tone: card.tone ?? 'info' } };
   return [info, ...choices(card.buttons, CHOICE_PROMPT[card.step] ?? 'What next?')];
 }
+
+/** An InfoCard payload. Only a warning keeps the block's leading tone word ("Warning"), since it must not rely on colour alone;
+ *  info and success drop it, because the word costs a line of a 480 px screen and the title already says what the card is. */
+const tonePayload = (title: string, body: string, tone: 'info' | 'warning' | 'success') => (tone === 'warning' ? { title, body, tone } : { title, body, tone, label: '' });
 
 const textOf = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join(' ').trim();
 
@@ -98,13 +105,13 @@ export function timelinePart(model: TimelineCard): Part {
   const build = (clipTo: number): string => [
     ...rows,
     ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : []),
-    'Left out:',
-    ...model.leftOut.map((l) => `- ${cut(l, clipTo)}`),
+    // One line: a separate "Left out:" heading and a bullet per item cost two or more lines of a 480 px screen.
+    `Left out: ${model.leftOut.map((l) => cut(l, clipTo).replace(/\.$/, '')).join(', ')}`,
   ].join('\n');
   let body = build(MAX_BODY);
   if (body.length > MAX_BODY) body = build(60);
   const stopped = model.whyStopped !== null;
-  return { kind: 'InfoCard', payload: { title: 'Run timeline', body: cut(body, MAX_BODY), tone: stopped ? 'warning' : 'info' } };
+  return { kind: 'InfoCard', payload: tonePayload('Run timeline', cut(body, MAX_BODY), stopped ? 'warning' : 'info') };
 }
 
 // The card updates live on each poll, so the pause is what the user watches between rows. Kept at or under 350 ms; a real

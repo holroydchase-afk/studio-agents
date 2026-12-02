@@ -1,1 +1,1 @@
-{ "expo": { "name": "Front door", "slug": "front-door", "version": "0.0.0", "platforms": ["web", "ios", "android"], "web": { "bundler": "metro", "output": "single" } } }
+{ "expo": { "name": "Front door", "slug": "front-door", "version": "0.0.0", "platforms": ["web", "ios", "android"], "web": { "bundler": "metro", "output": "single", "name": "MVP-o-matic front door" } } }
