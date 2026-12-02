@@ -1,0 +1,124 @@
+// FDT-10 (docs/product/SPEC-FRONT-DOOR-TOPBAR.md 3.3): at 360 by 640 with default text, every new card's top edge is at or
+// below the header bottom and its height is at most 480 px. FDT-11 on screen: one timeline card with Left out.
+// Written by qa-tdd before the build (M4.3). Exports the web build to a temp folder, serves it, drives it in headless chromium.
+// Skips with a printed reason when no browser can start (never a silent pass); with CI=true a missing browser fails (HARD-4 rule).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const app = join(root, "apps/front-door");
+const IS_CI = process.env.CI === "true";
+const IDEA = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap.";
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png", ".ttf": "font/ttf", ".svg": "image/svg+xml" };
+
+function loadPlaywright() {
+  const req = createRequire(import.meta.url);
+  const paths = [...(process.env.NODE_PATH ?? "").split(":").filter(Boolean), "/opt/node-tools/node_modules"];
+  for (const p of [undefined, ...paths]) {
+    try { return req(p ? join(p, "playwright") : "playwright"); } catch { /* try the next place */ }
+  }
+  return null;
+}
+const skip = (t, why) => { console.log(`skip: ${why}`); t.skip(`skip: ${why}`); };
+
+test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at most 480 px tall, and the run shows one timeline card with Left out", { timeout: 300000 }, async (t) => {
+  const pw = loadPlaywright();
+  if (!pw) { if (IS_CI) assert.fail("CI=true but playwright is not resolvable"); return skip(t, "playwright is not resolvable"); }
+  let browser;
+  try { browser = await pw.chromium.launch(); } catch (e) {
+    if (IS_CI) assert.fail(`CI=true but chromium cannot start: ${String(e.message).split("\n")[0]}`);
+    return skip(t, `no browser available (${String(e.message).split("\n")[0]})`);
+  }
+  const out = mkdtempSync(join(tmpdir(), "fd-layout-"));
+  let server;
+  try {
+    const ex = spawnSync("npx", ["expo", "export", "--platform", "web", "--output-dir", out], { cwd: app, encoding: "utf8", timeout: 240000, env: { ...process.env, CI: "1" } });
+    assert.equal(ex.status, 0, `expo export failed:\n${(ex.stdout ?? "").slice(-800)}\n${(ex.stderr ?? "").slice(-800)}`);
+    assert.ok(existsSync(join(out, "index.html")), "the export has an index.html");
+    server = createServer((req, res) => {
+      const clean = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      let f = join(out, clean);
+      if (!f.startsWith(out) || !existsSync(f) || statSync(f).isDirectory()) f = join(out, "index.html");
+      res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream" });
+      res.end(readFileSync(f));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${server.address().port}/`;
+
+    const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
+    await page.goto(url);
+    const bubbles = page.locator('[data-testid="chat-bubble-assistant"]');
+    await bubbles.first().waitFor({ timeout: 30000 });
+
+    const headerBottom = await page.evaluate(() => {
+      const title = [...document.querySelectorAll("*")].find((el) => el.children.length === 0 && /^Front door · demo$/.test((el.textContent ?? "").trim()));
+      let el = title, best = title;
+      while (el && el.parentElement && el.parentElement !== document.body) {
+        const r = el.parentElement.getBoundingClientRect();
+        if (r.top <= 1 && r.height < 160) best = el.parentElement; else if (r.height >= 160) break;
+        el = el.parentElement;
+      }
+      return best.getBoundingClientRect().bottom;
+    });
+    assert.ok(headerBottom > 0 && headerBottom < 160, `found the header (bottom ${headerBottom})`);
+
+    const seen = [];
+    const measure = async (i) => {
+      await page.waitForTimeout(400); // let the scroll settle
+      const m = await bubbles.nth(i).evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, height: r.height, text: el.innerText }; });
+      seen.push({ i, ...m });
+      return m;
+    };
+    await measure(0);
+
+    const box = page.getByRole("textbox", { name: "Message" });
+    await box.fill(IDEA);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    let measured = 1;
+    for (let step = 0; step < 14; step++) {
+      await page.waitForTimeout(500);
+      const count = await bubbles.count();
+      if (count > measured) { for (let i = measured; i < count; i++) await measure(i); measured = count; }
+      const last = bubbles.nth(count - 1);
+      const text = await last.innerText();
+      if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /Built|No|Paused|Partly/i.test(text)) break;
+      const names = ["Run it now", "That's right", "Looks right", "Yes", "Skip"];
+      let tapped = false;
+      for (const n of names) {
+        const b = last.getByRole("button", { name: n, exact: true });
+        if (await b.count()) { await b.first().click(); tapped = true; break; }
+      }
+      if (!tapped) { const any = last.getByRole("button"); if (await any.count()) await any.first().click(); }
+    }
+    await page.waitForTimeout(3500); // the pretend run polls 5 states with real pauses
+    const count = await bubbles.count();
+    for (let i = measured; i < count; i++) await measure(i);
+
+    const bad = [];
+    for (const s of seen) {
+      if (s.top < headerBottom - 0.5) bad.push(`card ${s.i} starts at ${Math.round(s.top)} px, above the header bottom ${Math.round(headerBottom)} px: "${s.text.slice(0, 40).replace(/\n/g, " ")}"`);
+      if (s.height > 480) bad.push(`card ${s.i} is ${Math.round(s.height)} px tall (max 480): "${s.text.slice(0, 40).replace(/\n/g, " ")}"`);
+    }
+    // Collect every failure so one run shows all of them. A card taller than the viewport is judged by its height only.
+    const fails = [...bad];
+    const timeline = seen.filter((s) => /Run timeline/.test(s.text));
+    if (timeline.length !== 1) fails.push(`FDT-11: one timeline card on screen, found ${timeline.length} in ${seen.length} cards`);
+    else {
+      if (!/Left out/.test(timeline[0].text)) fails.push("FDT-11: the timeline card has no Left out section");
+      for (const l of ["Queued", "Specifying", "Building", "Checking", "Done"]) if (!timeline[0].text.includes(l)) fails.push(`FDT-11: timeline row ${l} missing`);
+    }
+    assert.deepEqual(fails, [], "FDT-10 / FDT-11 on screen at 360x640");
+  } finally {
+    await browser.close();
+    server?.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
