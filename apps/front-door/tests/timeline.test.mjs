@@ -1,7 +1,8 @@
 // M4.3 red tests (docs/product/SPEC-FRONT-DOOR-TOPBAR.md 3.1, 3.3, 3.5; FDT-11 and the adapter side of FDT-6/FDT-7).
 // Written by qa-tdd before the build. New file; ux.test.mjs and the card model tests are untouched.
 //
-// What the Building Blocks chat port can do (v0.2.1, src/chat/types.ts and controller.ts): a ChatEvent is text-delta,
+// SUPERSEDED for the live card by the tests at the end of this file (Building Blocks 4a6dfc2 has component-update). The helper below folds updates.
+// What the Building Blocks chat port could do (v0.2.1, src/chat/types.ts and controller.ts): a ChatEvent is text-delta,
 // component, done or error. A component event APPENDS a part to the one assistant message; no event updates or replaces a
 // part, and a component has no id. So "updated in place" (spec 3.1, FDT-11) cannot be met live on this pin (QA-R1).
 // The nearest honest behaviour, pinned here: ONE timeline card per run, shown once, carrying the run's last known state, built
@@ -49,8 +50,21 @@ async function runWith(runner) {
   await collect(adapter.stream({ messages: [msg(1, FULL)], signal }));
   return collect(adapter.stream({ messages: [msg(1, FULL), msg(2, "Run it now")], signal }));
 }
-const info = (events) => events.filter((e) => e.type === "component" && e.kind === "InfoCard").map((e) => e.payload);
+// Live card (Building Blocks 4a6dfc2): the card is emitted once with an id, then component-update events with the same id replace it.
+// info() folds updates into the card they replace, so it returns what the screen ends up showing: one card per id.
+const isInfo = (e) => (e.type === "component" || e.type === "component-update") && e.kind === "InfoCard";
+function info(events) {
+  const shown = [];
+  for (const e of events.filter(isInfo)) {
+    const at = e.id === undefined ? -1 : shown.findLastIndex((s) => s.id === e.id);
+    if (e.type === "component-update" && at >= 0) shown[at] = { id: e.id, payload: e.payload };
+    else shown.push({ id: e.id, payload: e.payload });
+  }
+  return shown.map((s) => s.payload);
+}
 const timelines = (events) => info(events).filter((c) => c.title === TITLE);
+const timelineEvents = (events) => events.filter((e) => isInfo(e) && e.payload.title === TITLE);
+const statusWords = (body) => LABELS.map((l) => { const t = (body.split("\n").find((x) => x.startsWith(l)) ?? "").slice(l.length); return /Done/.test(t) ? "Done" : /Stopped here/.test(t) ? "Stopped" : /Working/.test(t) ? "Working" : /Waiting/.test(t) ? "Waiting" : "?"; });
 const rowLine = (body, label) => body.split("\n").find((l) => l.startsWith(label));
 const doneRun = (script = ["queued", "specifying", "building", "checking", "done"]) => {
   const rec = recording(fakeRunner({ script, card: CARD }));
@@ -143,4 +157,58 @@ test("FDT-11 no status is carried by tone alone: the stopped card is a warning a
   assert.ok(card, "a timeline card");
   assert.equal(card.tone, "warning");
   assert.match(card.body, /Stopped here/);
+});
+
+// ---- Live timeline card (FDT-11 live; Building Blocks 4a6dfc2 component-update) ----
+
+test("FDT-11 live: the first timeline event is a component with an id, every later one is a component-update with the same id", async () => {
+  const evs = timelineEvents(await runWith(doneRun().rec));
+  assert.ok(evs.length >= 2, `events: ${evs.length}`);
+  assert.equal(evs[0].type, "component");
+  assert.ok(typeof evs[0].id === "string" && evs[0].id.length > 0, "the first card has an id");
+  for (const e of evs.slice(1)) { assert.equal(e.type, "component-update"); assert.equal(e.id, evs[0].id); }
+});
+
+test("FDT-11 live: exactly one component event carries that id, and no second timeline component is appended", async () => {
+  const events = await runWith(doneRun().rec);
+  const [first] = timelineEvents(events);
+  assert.equal(events.filter((e) => e.type === "component" && e.id === first.id).length, 1);
+  assert.equal(events.filter((e) => e.type === "component" && e.kind === "InfoCard" && e.payload.title === TITLE).length, 1);
+});
+
+test("FDT-11 live: the card starts all Waiting, then rows move Waiting, Working, Done in order over the polled states", async () => {
+  const evs = timelineEvents(await runWith(doneRun().rec));
+  const seq = evs.map((e) => statusWords(e.payload.body));
+  assert.deepEqual(seq[0], ["Waiting", "Waiting", "Waiting", "Waiting", "Waiting"], `first: ${seq[0]}`);
+  assert.deepEqual(seq.at(-1), ["Done", "Done", "Done", "Done", "Done"]);
+  assert.ok(seq.some((w) => w.includes("Working")), "some update shows a Working row");
+});
+
+test("FDT-11 live: no update steps backwards (row rank never drops) and Done is shown only after Checking was Working", async () => {
+  const evs = timelineEvents(await runWith(doneRun().rec));
+  const rank = { "?": -1, Waiting: 0, Working: 1, Done: 2, Stopped: 2 };
+  const seq = evs.map((e) => statusWords(e.payload.body));
+  for (let i = 1; i < seq.length; i++) seq[i].forEach((w, r) => assert.ok(rank[w] >= rank[seq[i - 1][r]], `row ${r} went ${seq[i - 1][r]} -> ${w}`));
+  const firstDone = seq.findIndex((w) => w[4] === "Done");
+  assert.ok(firstDone > 0 && seq.slice(0, firstDone).some((w) => w[3] === "Working"), "the Done row appears only after Checking was Working");
+  for (const w of seq) { const d = w.findIndex((x) => x !== "Done"); assert.ok(d < 0 || w.slice(d).every((x) => x !== "Done"), `Done after a non-Done row: ${w}`); }
+});
+
+test("FDT-11 live: a stopped run ends on one update with Stopped here and Why it stopped, same id, still one card", async () => {
+  const events = await runWith(stoppingRunner());
+  const evs = timelineEvents(events);
+  assert.equal(new Set(evs.map((e) => e.id)).size, 1);
+  assert.equal(events.filter((e) => e.type === "component" && e.payload?.title === TITLE).length, 1);
+  const last = evs.at(-1).payload;
+  assert.match(last.body, /Stopped here/);
+  assert.ok(last.body.includes(PLAN));
+  assert.equal(last.tone, "warning");
+  assert.doesNotMatch(evs[0].payload.body, /Stopped here|Why it stopped/);
+});
+
+test("FDT-11 live: the stream ends with done and the result card follows the timeline", async () => {
+  const events = await runWith(doneRun().rec);
+  assert.equal(events.at(-1).type, "done");
+  const lastTimeline = events.findLastIndex((e) => isInfo(e) && e.payload.title === TITLE);
+  assert.ok(events.findIndex((e, i) => i > lastTimeline && isInfo(e) && /^Built\./.test(e.payload.title)) > lastTimeline);
 });

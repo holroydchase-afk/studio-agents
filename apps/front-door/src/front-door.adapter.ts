@@ -84,7 +84,7 @@ function ledgerOf(seen: string[]): { stages: Record<string, { state: string; dur
   const top = reached.length ? Math.max(...reached) : 0;
   const stages: Record<string, { state: string; duration_min: null }> = {};
   STAGE_NAMES.forEach((name, i) => {
-    const state = last === 'done' || i < top ? 'done' : i === top ? 'started' : 'pending';
+    const state = last === 'done' || i < top ? 'done' : i === top && reached.length ? 'started' : 'pending';
     stages[name] = { state, duration_min: null };
   });
   return { stages, stopped: last === 'partial' };
@@ -107,8 +107,8 @@ export function timelinePart(model: TimelineCard): Part {
   return { kind: 'InfoCard', payload: { title: 'Run timeline', body: cut(body, MAX_BODY), tone: stopped ? 'warning' : 'info' } };
 }
 
-// Nothing is shown while polling (see the timeline note below), so a long pause only makes the reply late. A real runner's
-// polling interval belongs to the runner config, not to this pretend-run default.
+// The card updates live on each poll, so the pause is what the user watches between rows. Kept at or under 350 ms; a real
+// runner's polling interval belongs to the runner config, not to this pretend-run default.
 const POLL_PAUSE_MS = 50;
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -131,6 +131,7 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
   };
   let flow: Flow = createFlow(watched);
   let done: Done[] = [];
+  let timelineCount = 0;
   let first: FlowState = flow.start();
 
   const componentsOf = (c: Card): ChatEvent[] => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload }));
@@ -160,28 +161,40 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
           const sink = async function* (list: ChatEvent[]): AsyncGenerator<ChatEvent> { for (const e of list) { events.push(e); if (live) yield e; } };
           let state = stepped;
           if (stepped.cards[stepped.cards.length - 1]?.step === 'running') {
-            // The chat port can only append a part (no event updates one), so the run is NOT shown live: the states are
-            // collected while polling and ONE timeline card with the last known state is added once polling stops. The
-            // cards of this reply are held until then, so the reply never shows a half-built run.
+            // The card is live (Building Blocks 4a6dfc2: component parts take an id, and a component-update with that id replaces
+            // the latest card with it). ONE timeline card per run: it is added with an id as soon as the run is submitted (all rows
+            // Waiting), then each polled state replaces it in place. The runner states only ever move forward (the flow stops a run
+            // that goes backwards), so rows move Waiting, Working, Done in order; Done is only reached after Checking.
             // An empty 'Nothing assumed' card says nothing new and costs about 140 px of a 480 px screen, so it is not repeated here.
             const head = (stepped.cards.length > before.cards.length ? stepped.cards.slice(before.cards.length, -1) : []).filter((c) => !(c.step === 'assumed' && c.lines.length === 0));
             const seen: string[] = [];
+            const cardId = `timeline-${++timelineCount}`;
+            const shown = (): { kind: string; payload: unknown } => {
+              const ledger = ledgerOf(seen);
+              return { kind: 'InfoCard', payload: timelinePart(timelineCard(ledger, ideaSent, { stopped: ledger.stopped, stopReason })).payload };
+            };
+            const queue: ChatEvent[] = [];
+            let wake: (() => void) | null = null;
+            let finished = false;
             let failure: unknown;
-            await flow.settle(stepped, {
+            const push = (e: ChatEvent) => { queue.push(e); wake?.(); };
+            yield* sink(head.flatMap(componentsOf));
+            yield* sink([{ type: 'component', id: cardId, ...shown() }]);
+            const polling = flow.settle(stepped, {
               maxPolls: 30,
-              onState: (st) => { seen.push(st); },
+              onState: (st) => { seen.push(st); push({ type: 'component-update', id: cardId, ...shown() }); },
               pause: () => sleep(POLL_PAUSE_MS),
-            }).then((s) => { state = s; }, (e: unknown) => { failure = e; });
+            }).then((s) => { state = s; }, (e: unknown) => { failure = e; }).then(() => { finished = true; wake?.(); });
+            while (true) {
+              while (queue.length) yield* sink([queue.shift() as ChatEvent]);
+              if (finished) break;
+              await new Promise<void>((r) => { wake = r; });
+              wake = null;
+            }
+            await polling;
             if (failure !== undefined) throw failure;
-            const ledger = ledgerOf(seen);
-            const model = timelineCard(ledger, ideaSent, { stopped: ledger.stopped, stopReason });
             const tail = state.cards.length > stepped.cards.length ? state.cards.slice(stepped.cards.length) : state.cards.slice(-1);
-            yield* sink([
-              ...head.flatMap(componentsOf),
-              { type: 'component', kind: 'InfoCard', payload: timelinePart(model).payload },
-              ...tail.flatMap(componentsOf),
-              { type: 'done' },
-            ]);
+            yield* sink([...tail.flatMap(componentsOf), { type: 'done' }]);
           } else {
             yield* sink(eventsFor(before, state));
           }
