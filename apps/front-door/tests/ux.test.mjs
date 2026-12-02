@@ -31,24 +31,71 @@ async function runThrough(extra = {}) {
 }
 const infoCards = (events) => events.filter((e) => e.type === "component" && e.kind === "InfoCard").map((e) => e.payload);
 
-// ---- UX-R1 ----
-test("UX-R1 App.tsx has no Banner and the title is 'Front door · demo'", () => {
+// ---- UX-R1 / UX-R6 ----
+// UX-R6 REPLACES the old title 'Front door · demo' and the old first-card lines ('Demo: this runs a pretend pipeline.' and the keys line).
+test("UX-R1 App.tsx has no Banner; UX-R6 the title says what it does: 'Turn an idea into an app'", () => {
   const app = read("../src/App.tsx");
   assert.doesNotMatch(app, /\bBanner\b/);
-  assert.match(app, /title=["'{]+\s*["'`]?Front door · demo/);
+  assert.match(app, /Turn an idea into an app/);
+  assert.doesNotMatch(app, /Front door · demo/, "the old title is gone");
 });
 
-test("UX-R1 the first card lines include the demo words and the keys warning", async () => {
+test("UX-R6 App.tsx has a back link 'Back to chaseholroyd.com' that goes to https://chaseholroyd.com, and a one-line description in the top bar", () => {
+  const app = read("../src/App.tsx");
+  assert.match(app, /Back to chaseholroyd\.com/);
+  assert.match(app, /https:\/\/chaseholroyd\.com\/?["'`]/);
+  assert.match(app, /accessibilityRole=["'{]+\s*["'`]?link/, "the back link is a link for a screen reader");
+  // The one-line description: a string literal on its own that says what the page does and is short enough for one line at 360 px.
+  const lines = [...app.matchAll(/["'`>]\s*([A-Z][^"'`<>{}\n]{15,80}\.)\s*["'`<]/g)].map((m) => m[1]);
+  assert.ok(lines.length >= 1, "a one-line description (a sentence of 15 to 80 characters) is in the top bar markup");
+});
+
+test("UX-R6 the first card text is 'Tell me your idea in a few sentences.' and its lines hold one short demo line, the word demo once", async () => {
   const { createFlow } = await import("../src/flow.ts");
   const first = createFlow(options()).start().cards[0];
-  assert.ok(first.lines.includes("Demo: this runs a pretend pipeline."), first.lines.join(" | "));
-  assert.ok(first.lines.includes("Please do not paste keys or passwords."), first.lines.join(" | "));
+  assert.equal(first.text, "Tell me your idea in a few sentences.");
+  const all = [first.text, ...first.lines].join(" ");
+  assert.equal((all.match(/demo/gi) ?? []).length, 1, all);
+  assert.ok(!first.lines.includes("Demo: this runs a pretend pipeline."), "the old demo sentence is gone");
 });
 
-test("UX-R1 the opening chat message shows the demo line to the person", async () => {
+test("UX-R6 the opening chat message shows the new prompt and the demo line once to the person", async () => {
   const { openingMessage } = await import("../src/front-door.adapter.ts");
   const part = openingMessage(options(), "opening").parts[0];
-  assert.match(JSON.stringify(part.payload), /Demo: this runs a pretend pipeline\./);
+  const shownText = JSON.stringify(part.payload);
+  assert.match(shownText, /Tell me your idea in a few sentences\./);
+  assert.equal((shownText.match(/demo/gi) ?? []).length, 1, shownText);
+});
+
+// ---- UX-R5 / UX-R8 in the chat ----
+const RESTATE_TEXT = "A pantry list app for my wife. She can add items, check them off and share the list. She keeps forgetting what we already have at home.";
+async function restateBody(text) {
+  const { createFrontDoorAdapter } = await import("../src/front-door.adapter.ts");
+  const adapter = createFrontDoorAdapter(options({ sleep: async () => undefined }));
+  const events = await collect(adapter.stream({ messages: [msg(1, text)], signal: new AbortController().signal }));
+  return { info: infoCards(events)[0], choices: events.filter((e) => e.type === "component" && e.kind === "ChoiceButtons").flatMap((e) => e.payload.choices.map((c) => c.label)) };
+}
+
+test("UX-R5 the restate InfoCard in the chat has no '(you did not say)', no line ending in '...', and one 'Not said:' line", async () => {
+  for (const text of [RESTATE_TEXT, "A pantry list.", "A tide chart. Not in v1: sign-in. It is hard to find tide times."]) {
+    const { info } = await restateBody(text);
+    assert.equal(info.title, "Here is what I heard");
+    assert.doesNotMatch(info.body, /you did not say/i);
+    const lines = info.body.split("\n");
+    for (const l of lines) assert.ok(!/\.\.\.$|\u2026$/.test(l), `a restate line is clipped with an ellipsis: ${l}`);
+    assert.equal(lines.filter((l) => /^Not said:/.test(l)).length, 1, info.body);
+  }
+});
+
+test("UX-R8 the restate card offers 'Looks right' and 'Fix it' only; 'Run it now' is on the assumed card only", async () => {
+  const { choices } = await restateBody(RESTATE_TEXT);
+  assert.deepEqual(choices, ["Looks right", "Fix it"]);
+  const { createFlow } = await import("../src/flow.ts");
+  const f = createFlow(options());
+  let s = await f.step(f.start(), { type: "send", text: FULL });
+  s = await f.step(s, { type: "tap", label: "Looks right" });
+  assert.equal(s.cards.at(-1).step, "assumed");
+  assert.ok(s.cards.at(-1).buttons.includes("Run it now"));
 });
 
 // ---- UX-R3 ----

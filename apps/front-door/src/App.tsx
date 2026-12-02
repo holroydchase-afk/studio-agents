@@ -1,11 +1,14 @@
 import React, { useMemo } from 'react';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ThemeProvider } from '@holroyd/building-blocks/native';
+import { Linking, Pressable, StyleSheet, useColorScheme, View } from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SPACE, ThemeProvider, Txt, useTheme } from '@holroyd/building-blocks/native';
 import { ChatScreen, createChat, createComponentRegistry, registerBuiltIns, type ChatStore } from '@holroyd/building-blocks/chat';
 import { fakeRunner } from '../../../tools/mvp-front-door.mjs';
 import { createFrontDoorAdapter, openingMessage } from './front-door.adapter';
+import { demoSlowdown } from './demo-pace';
 
 const SENDER = 'demo';
+const HOME = 'https://chaseholroyd.com';
 // A pretend run: no key, no network, no queue. Labeled as a demo on the first screen.
 const RECEIPT = {
   idea: 'demo', outcome: 'complete', stopped: false, stop_reason: null, totals: { tokens: 0, rounds: 5 },
@@ -14,13 +17,32 @@ const RECEIPT = {
   gates: ['typecheck', 'tests', 'web-load'].map((name) => ({ name, status: 'pass', detail: 'demo' })).concat([{ name: 'phone-proof', status: 'pending', detail: '' }]),
 };
 
+/** A slim top bar (UX-R6): the way back, what this page does, and one line about it. The page's own title is in app.json. */
+function TopBar() {
+  const { c } = useTheme();
+  const top = useSafeAreaInsets().top;
+  // react-native-web draws a link with an href as a real anchor; native ignores the extra prop and uses onPress.
+  const anchor = { href: HOME } as object;
+  return (
+    <View style={[styles.bar, { paddingTop: top + SPACE.xs, backgroundColor: c.bg, borderBottomColor: c.line }]}>
+      <Pressable accessibilityRole="link" accessibilityLabel="Back to chaseholroyd.com" onPress={() => { void Linking.openURL(HOME); }} hitSlop={SPACE.sm} {...anchor}>
+        <Txt variant="subheadline" tone="accent" style={styles.underline}>Back to chaseholroyd.com</Txt>
+      </Pressable>
+      <Txt variant="title3" role="header" level={1}>Turn an idea into an app</Txt>
+      <Txt variant="subheadline" tone="muted">Describe an app. Watch a pretend build.</Txt>
+    </View>
+  );
+}
+
 export default function App() {
+  // The phone's light or dark setting. Building Blocks' ThemeProvider does not read it: its `dark` prop defaults to false.
+  const dark = useColorScheme() === 'dark';
   const chat = useMemo(() => {
     const registry = createComponentRegistry();
     registerBuiltIns(registry);
     const options = {
       runner: fakeRunner({ script: ['queued', 'specifying', 'building', 'checking', 'done'], card: RECEIPT }),
-      sender: SENDER, allowedSenders: [SENDER], now: () => Date.now(),
+      sender: SENDER, allowedSenders: [SENDER], now: () => Date.now(), sleep: demoSlowdown(),
     };
     // The chat opens on the first card. This store keeps nothing: it only supplies that opening message (FDS-23).
     const store: ChatStore = { load: async () => [openingMessage(options, 'opening')], save: async () => undefined, clear: async () => undefined };
@@ -28,9 +50,25 @@ export default function App() {
   }, []);
   return (
     <SafeAreaProvider>
-      <ThemeProvider>
-        <ChatScreen chat={chat.chat} registry={chat.registry} title="Front door · demo" />
+      <ThemeProvider dark={dark}>
+        <Page>
+          <TopBar />
+          <ChatScreen chat={chat.chat} registry={chat.registry} composerPlaceholder="Describe your idea" />
+        </Page>
       </ThemeProvider>
     </SafeAreaProvider>
   );
 }
+
+/** The page: the bar over the chat, on the theme's page colour so dark mode has no light strip. */
+function Page({ children }: { children: React.ReactNode }) {
+  const { c } = useTheme();
+  return <View style={[styles.page, { backgroundColor: c.bg }]}>{children}</View>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  // Slim on purpose: the chat pins a new reply to the bottom of the list, so a taller bar pushes the restate card under it at 360 by 640.
+  bar: { paddingHorizontal: SPACE.md, paddingBottom: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
+  underline: { textDecorationLine: 'underline' },
+});

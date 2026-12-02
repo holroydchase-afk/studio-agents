@@ -8,53 +8,67 @@ import { timelineCard, type TimelineCard } from './cards';
 type Part = { kind: 'InfoCard' | 'ChoiceButtons' | 'SimpleForm'; payload: unknown };
 const MAX_BODY = 600;
 const MAX_TITLE = 80;
-// Spec 3.3: until Building Blocks issue 76 item 1 lands, a card must stay under about 480 px at 360 by 640. The chat port
-// cannot clamp lines, so each restate field line is clipped by characters (about 2 lines at default text) and the labels are short.
-// The full wording is one tap away: Fix it shows every field whole. A separate detail card would sit in the same chat bubble and add height.
-const LINE_CHARS = 25; // about one line of text at 360 px and default size
-const MAX_LINES_EACH = 2;
-const SUMMARY_LINES = 5; // measured at 360x640: 7 lines (some fields on 2) left the card top 39 px under the header, so 1 line each for now
+// Spec 3.3: a card must stay under about 480 px at 360 by 640, and the restate card plus its two buttons must fit above the
+// composer. The restate card lists only the fields that were filled, plus one "Not said:" line, and wraps its words (UX-R5). When
+// the words would be too many lines for the screen, the longest are cut at a word and end with a pointer to Fix it, never with
+// "..."; the Fix it form shows every field whole.
+const SUMMARY_CHARS = 250; // about 8 lines at 360 px and default text
 const SUMMARY_LABEL: Record<string, string> = { success: 'Works when', user: 'For', features: 'Does', problem: 'Problem', notIn: 'Left out' };
+const MORE = ' (more in Fix it)';
+const COLLAPSED = 'All 5 steps done';
 const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 3).trimEnd()}...`);
+/** Cuts at the last space or comma that leaves room for the pointer to Fix it. */
+const shorten = (s: string, n: number): string => {
+  if (s.length <= n) return s;
+  const room = s.slice(0, Math.max(0, n - MORE.length));
+  const at = Math.max(room.lastIndexOf(' '), room.lastIndexOf(','));
+  return `${(at > 0 ? room.slice(0, at) : room).replace(/[\s,]+$/, '')}${MORE}`;
+};
 
 const CHOICE_PROMPT: Partial<Record<Card['step'], string>> = {
   restate: 'Is that right?', assumed: 'Ready to run it?', result: 'What next?', refused: 'What now?', running: 'What now?', fix: 'Or choose one of these.',
 };
 
-/** Gives each field 1 line, then spends the spare lines (up to SUMMARY_LINES) on the fields that need a second, in order. */
-function clipSummary(lines: string[]): string[] {
-  const allow = lines.map(() => 1);
-  let spare = SUMMARY_LINES - lines.length;
-  lines.forEach((l, i) => { if (spare > 0 && l.length > LINE_CHARS && MAX_LINES_EACH > 1) { allow[i] = 2; spare--; } });
-  return lines.map((l, i) => cut(l, (allow[i] as number) * LINE_CHARS));
+/** The restate card's lines: one per filled field, then one "Not said:" line naming the others. Never a placeholder, never "...". */
+function restateLines(card: Card): string[] {
+  const fields = card.fields ?? [];
+  const said = new Set(fields.map((f) => f.id));
+  const missing = Object.keys(SUMMARY_LABEL).filter((id) => !said.has(id)).map((id) => SUMMARY_LABEL[id]);
+  const tail = missing.length ? [`Not said: ${missing.join(', ')}`] : [];
+  const lines = fields.map((f) => `${SUMMARY_LABEL[f.id] ?? f.label}: ${f.value}`);
+  const spare = SUMMARY_CHARS - tail.join('\n').length - lines.length; // newlines between lines
+  const each = lines.length ? Math.floor(spare / lines.length) : 0;
+  const total = [...lines, ...tail].join('\n').length;
+  return [...(total > SUMMARY_CHARS ? lines.map((l) => shorten(l, Math.max(each, MORE.length * 2))) : lines), ...tail];
 }
+
+/** The most a SimpleForm field may be pre-filled with (Building Blocks: 1 to 200 characters). */
+const DEFAULT_MAX = 200;
 
 /** One flow card as the registry's parts: an info card, choice buttons, a simple form, or a pair of them. */
 export function partsOf(card: Card): Part[] {
-  // TODO(building-blocks): ask the block to allow a single choice (coordinator request); then drop the typed-label prompt below.
-  // The pinned Building Blocks ChoiceButtons needs 2 to 6 choices, so a card with one label falls back to its prompt text there.
-  // The prompt then names the label to type, which the flow reads as a tap, so the user is never left without a way on.
+  // Building Blocks 8bfd45d allows 1 to 6 choices, so a single label is a real button.
   const choices = (labels: string[], prompt: string): Part[] =>
-    labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(labels.length === 1 ? `${prompt} Type "${labels[0]}".` : prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label })) } }] : [];
+    labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label })) } }] : [];
   if (card.kind === 'ChoiceButtons') {
     return choices(card.buttons, [card.text, ...card.lines].join(' '));
   }
   if (card.kind === 'SimpleForm') {
     const form: Part = {
       kind: 'SimpleForm',
-      payload: { title: card.text, submitLabel: 'Save', fields: (card.fields ?? []).map((f) => ({ id: f.id, label: cut(f.label, 60), type: 'text' })) },
+      payload: { title: card.text, submitLabel: 'Save', fields: (card.fields ?? []).map((f) => ({ id: f.id, label: cut(f.label, 60), type: 'text', ...(f.value.trim() ? { defaultValue: shorten(f.value.trim(), DEFAULT_MAX) } : {}) })) },
     };
     return [form, ...choices(card.buttons.filter((b) => b !== 'Save'), CHOICE_PROMPT.fix ?? 'Or choose one of these.')];
   }
-  const summary = card.step === 'restate' && card.fields ? card.fields.map((f) => `${SUMMARY_LABEL[f.id] ?? f.label}: ${f.value}`) : null;
-  const shown = summary ? clipSummary(summary) : card.lines;
+  const shown = card.step === 'restate' && card.fields ? restateLines(card) : card.lines;
   const body = shown.length ? shown.join('\n') : 'Nothing else to add.';
-  const info: Part = { kind: 'InfoCard', payload: card.step === 'result' ? tonePayload(cut(card.text, MAX_TITLE), cut(body, MAX_BODY), card.tone ?? 'info') : { title: cut(card.text, MAX_TITLE), body: cut(body, MAX_BODY), tone: card.tone ?? 'info' } };
+  const info: Part = { kind: 'InfoCard', payload: tonePayload(cut(card.text, MAX_TITLE), cut(body, MAX_BODY), card.tone ?? 'info') };
   return [info, ...choices(card.buttons, CHOICE_PROMPT[card.step] ?? 'What next?')];
 }
 
 /** An InfoCard payload. Only a warning keeps the block's leading tone word ("Warning"), since it must not rely on colour alone;
- *  info and success drop it, because the word costs a line of a 480 px screen and the title already says what the card is. */
+ *  info and success drop it, because the word costs a line of a 480 px screen and the title already says what the card is.
+ *  Every card of the front door goes through this, so the restate card and the choices under it fit above the composer at 360 by 640. */
 const tonePayload = (title: string, body: string, tone: 'info' | 'warning' | 'success') => (tone === 'warning' ? { title, body, tone } : { title, body, tone, label: '' });
 
 const textOf = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join(' ').trim();
@@ -63,7 +77,7 @@ const textOf = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.tex
 export function eventFor(state: FlowState, text: string): FlowEvent {
   const cur = state.cards[state.cards.length - 1];
   if (!cur) return {};
-  if (cur.buttons.includes(text)) return { type: 'tap', label: text };
+  if (cur.buttons.includes(text) || (cur.step === 'restate' && text === 'Run it now')) return { type: 'tap', label: text };
   if (cur.step === 'first' || cur.step === 'refused') return { type: 'send', text };
   if (cur.step === 'question') return { type: 'answer', text };
   if (cur.step === 'fix') {
@@ -97,26 +111,25 @@ function ledgerOf(seen: string[]): { stages: Record<string, { state: string; dur
   return { stages, stopped: last === 'partial' };
 }
 
-/** The timeline card as the registry's built-in InfoCard. Short enough for the InfoCard limits: left out lines shrink first. */
+/** The timeline card as the registry's built-in InfoCard. While it runs: one line per row, label then status word. Once every row is
+ *  done it collapses to one line, so the result card below it is the first thing on screen (UX-R1). A stopped run keeps its rows,
+ *  because "Stopped here" needs one. Left out and I assumed are on the result card, not here (UX-R1, UX-R3). */
 export function timelinePart(model: TimelineCard): Part {
-  // The runner does not report durations yet, so a row shows one only when it has a real one. Five "time not recorded"
-  // notes would wrap each row to two lines and cost about 110 px of a 480 px screen.
-  const rows = model.rows.map((r) => (r.duration === 'time not recorded' ? `${r.label}: ${r.status}` : `${r.label}: ${r.status} (${r.duration})`));
-  const build = (clipTo: number): string => [
-    ...rows,
-    ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : []),
-    // One line: a separate "Left out:" heading and a bullet per item cost two or more lines of a 480 px screen.
-    `Left out: ${model.leftOut.map((l) => cut(l, clipTo).replace(/\.$/, '')).join(', ')}`,
-  ].join('\n');
-  let body = build(MAX_BODY);
-  if (body.length > MAX_BODY) body = build(60);
   const stopped = model.whyStopped !== null;
+  const finished = !stopped && model.rows.every((r) => r.status === 'Done');
+  // The runner does not report durations yet, so a row shows one only when it has a real one.
+  const rows = model.rows.map((r) => (r.duration === 'time not recorded' ? `${r.label}: ${r.status}` : `${r.label}: ${r.status} (${r.duration})`));
+  const body = finished ? COLLAPSED : [...rows, ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : [])].join('\n');
   return { kind: 'InfoCard', payload: tonePayload('Run timeline', cut(body, MAX_BODY), stopped ? 'warning' : 'info') };
 }
 
 // The card updates live on each poll, so the pause is what the user watches between rows. Kept at or under 350 ms; a real
 // runner's polling interval belongs to the runner config, not to this pretend-run default.
 const POLL_PAUSE_MS = 50;
+// Building Blocks 8bfd45d scrolls a new card into view on the list's next size change, but skips that scroll when the reply has
+// already finished by then (it reads a finished, same-length message as an in-place update). A short beat between the last card
+// and done lets the scroll happen first. Reported to the Building Blocks thread.
+const SETTLE_MS = 100;
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: number) => Promise<void> }): ChatAdapter {
@@ -187,6 +200,7 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             const push = (e: ChatEvent) => { queue.push(e); wake?.(); };
             yield* sink(head.flatMap(componentsOf));
             yield* sink([{ type: 'component', id: cardId, ...shown() }]);
+            await sleep(SETTLE_MS); // see SETTLE_MS: the card must be scrolled into view before it starts changing
             const polling = flow.settle(stepped, {
               maxPolls: 30,
               onState: (st) => { seen.push(st); push({ type: 'component-update', id: cardId, ...shown() }); },
@@ -201,9 +215,15 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             await polling;
             if (failure !== undefined) throw failure;
             const tail = state.cards.length > stepped.cards.length ? state.cards.slice(stepped.cards.length) : state.cards.slice(-1);
-            yield* sink([...tail.flatMap(componentsOf), { type: 'done' }]);
+            // One part at a time: the list scrolls each new card to its top, and when the buttons come after the result card with the
+            // list already scrolled up a little, it leaves the result card at the top, so its headline and first button both show.
+            for (const part of tail.flatMap(componentsOf)) { yield* sink([part]); await sleep(SETTLE_MS); }
+            yield* sink([{ type: 'done' }]);
           } else {
-            yield* sink(eventsFor(before, state));
+            const shownNow = eventsFor(before, state);
+            yield* sink(shownNow.slice(0, -1));
+            await sleep(SETTLE_MS);
+            yield* sink(shownNow.slice(-1));
           }
           done.push({ text: texts[i] as string, state, events });
         }

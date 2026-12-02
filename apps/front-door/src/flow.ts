@@ -5,7 +5,7 @@
 import {
   STATES, applyAnswers, guardedSubmit, noCard, progress, questions, restate, resultCard, toIdeaFile,
 } from "../../../tools/mvp-front-door.mjs";
-import { morningCard } from "./cards.ts";
+import { morningCard, timelineCard } from "./cards.ts";
 
 export type CardKind = "InfoCard" | "ChoiceButtons" | "SimpleForm";
 export type CardStep = "first" | "restate" | "question" | "fix" | "assumed" | "running" | "result" | "no" | "no-choice" | "refused";
@@ -68,11 +68,14 @@ const noCardOf = noCard as unknown as (o: { reason?: string; smaller?: string })
 const resultOf = resultCard as unknown as (receipt: unknown, gates: unknown) => ResultLike;
 const submitFor = guardedSubmit as unknown as (o: { runner: Runner; allowedSenders: string[] }) => (sender: string, text: string) => Promise<{ ok: boolean; id?: string; reason?: string }>;
 
-export const PROMPT = "Tell me the idea in a few sentences.";
+export const PROMPT = "Tell me your idea in a few sentences.";
+const DEMO_LINE = "A demo: the build is pretend."; // the one place the word demo is said on the first card
+const KEYS_LINE = "Please do not paste keys or passwords.";
 const RUN_NOW = "Run it now";
 const START_OVER = "Start over";
+const CHANGE_IDEA = "Change the idea";
 const SKIP = "Skip";
-const NOT_SAID = "(you did not say)";
+const NOTHING_LEFT_OUT = "Nothing left out.";
 const FIELD_ORDER = ["success", "user", "features", "problem", "notIn"] as const;
 const FIELD_LABEL: Record<string, string> = {
   success: "How you will know it works", user: "Who it is for", features: "What it does", problem: "What is hard today", notIn: "Left out of the first version",
@@ -114,14 +117,16 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     return { ...state, cards, ...(draft ? { draft } : {}) };
   }
   const firstCard = (state: FlowState, seq = state.seq): Card => ({
-    id: `card-${seq}`, kind: "InfoCard", step: "first", text: PROMPT, lines: ["Demo: this runs a pretend pipeline.", "Please do not paste keys or passwords."],
+    id: `card-${seq}`, kind: "InfoCard", step: "first", text: PROMPT, lines: [DEMO_LINE, KEYS_LINE],
     buttons: [], readOnly: false, at: now(), input: true,
   });
   const refusedCard = (state: FlowState, reason: string, buttons: string[] = []): Card => make(state, "refused", "InfoCard", reason, { tone: "warning", buttons });
 
-  const fieldsOf = (r: Restated, blankMissing: boolean): Field[] => FIELD_ORDER.map((id) => {
+  // blankMissing: the Fix it form lists all five fields, empty ones blank. Otherwise only the filled fields are listed (UX-R5).
+  const fieldsOf = (r: Restated, blankMissing: boolean): Field[] => FIELD_ORDER.flatMap((id) => {
     const v = id === "features" ? (r.features.length ? r.features.join(", ") : null) : (r[id] as string | null);
-    return { id, label: FIELD_LABEL[id] ?? id, value: v === null ? (blankMissing ? "" : NOT_SAID) : v };
+    if (v === null || v === "") return blankMissing ? [{ id, label: FIELD_LABEL[id] ?? id, value: "" }] : [];
+    return [{ id, label: FIELD_LABEL[id] ?? id, value: v }];
   });
 
   function start(): FlowState {
@@ -148,15 +153,17 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
   }
   function restateCard(state: FlowState, r: Restated): Card {
     const fields = fieldsOf(r, false);
+    const missing = FIELD_ORDER.filter((id) => !fields.some((f) => f.id === id)).map((id) => FIELD_LABEL[id] ?? id);
     return make(state, "restate", "InfoCard", "Here is what I heard", {
-      fields, lines: fields.map((f) => `${f.label}: ${f.value}`), buttons: ["Looks right", "Fix it", RUN_NOW],
+      fields, lines: [...fields.map((f) => `${f.label}: ${f.value}`), ...(missing.length ? [`Not said: ${missing.join(", ")}`] : [])],
+      buttons: ["Looks right", "Fix it"],
     });
   }
 
   // ---- questions and the assumed list ----
   function questionCard(state: FlowState, d: Draft): Card {
     const q = d.qs[d.qi] as { id: string; text: string };
-    return make(state, "question", "ChoiceButtons", q.text, { questionId: q.id, lines: ["Type your answer below, or tap Skip."], buttons: [SKIP, RUN_NOW] });
+    return make(state, "question", "ChoiceButtons", q.text, { questionId: q.id, lines: ["Type your answer below, or tap Skip."], buttons: [SKIP, START_OVER] });
   }
   function nextQuestionOrAssumed(state: FlowState, d: Draft): FlowState {
     if (d.qi < d.qs.length) return push(state, () => [questionCard(state, d)], { draft: d });
@@ -180,7 +187,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
 
   // ---- fix it ----
   function fixCard(state: FlowState, r: Restated): Card {
-    return make(state, "fix", "SimpleForm", "Fix it", { fields: fieldsOf(r, true), buttons: ["Save", "Keep it as it was", RUN_NOW] });
+    return make(state, "fix", "SimpleForm", "Fix it", { fields: fieldsOf(r, true), buttons: ["Save", "Keep it as it was", START_OVER] });
   }
   function refusalIn(text: string): string | null {
     const r = restateOf(text);
@@ -203,6 +210,15 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
       gaps: FIELD_ORDER.filter((g) => (g === "features" ? features.length < 3 : blank(g) === null)),
     };
     return showAssumed(state, { ...d, answers: [] }, r);
+  }
+
+  /** Change the idea: the Fix it step again, with the five fields as they were run. It is a new turn, so Run it now works again. */
+  function changeIdea(state: FlowState, d: Draft): FlowState {
+    const applied = applyOf(d.restated, d.answers);
+    if (!applied.ok || !applied.idea) return state;
+    const i = applied.idea as { user: string; problem: string; features: string[]; notIn: string; success: string };
+    const r: Restated = { ...d.restated, user: i.user, problem: i.problem, features: i.features, notIn: i.notIn, success: i.success };
+    return push(state, () => [fixCard(state, r)], { turn: state.turn + 1 });
   }
 
   // ---- answer ----
@@ -297,7 +313,10 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     const MAX_DEPS = 3;
     const deps = r.dependencies.slice(0, MAX_DEPS).map((d) => `${d.name}: ${d.reason}`);
     if (r.dependencies.length > MAX_DEPS) deps.push(`and ${r.dependencies.length - MAX_DEPS} more`);
+    // Left out and what was assumed come from the idea file that was sent. They sit on the result card, each on its own line
+    // (UX-R1, UX-R3); the timeline above stays one line.
     const lines = [
+      ...ideaLines(state),
       ...m.shots.map((s) => (s.theme && !s.description.toLowerCase().includes(s.theme.toLowerCase()) ? `${s.description} (${s.theme})` : s.description)),
       [r.timeLine, r.roundsLine, r.tokensLine].join(", "),
       ...(r.gates.length ? [r.gates.join(", ")] : []),
@@ -305,8 +324,17 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
       `${m.runLine}. ${m.phoneLine}`,
     ];
     const stopped = receipt.stopped === true || receipt.outcome !== "complete" || r.gates.some((g) => g.startsWith("fail "));
-    const buttons = [...m.actions.filter((a) => a !== START_OVER), START_OVER];
+    // A second real action next to Start over, so the card always has buttons (QA-R3).
+    const buttons = [...m.actions.filter((a) => a !== START_OVER), CHANGE_IDEA, START_OVER];
     return push(state, () => [make(state, "result", "InfoCard", m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
+  }
+  /** The Left out line and the I assumed lines of the idea this run was started with (none when the draft is gone). */
+  function ideaLines(state: FlowState): string[] {
+    const d = state.draft;
+    const applied = d ? applyOf(d.restated, d.answers) : null;
+    if (!applied || !applied.ok) return [];
+    const t = timelineCard(null, fileOf(applied));
+    return [t.leftOut[0] === NOTHING_LEFT_OUT ? NOTHING_LEFT_OUT : `Left out: ${t.leftOut.join(", ")}`, ...t.assumed];
   }
   function finalCards(state: FlowState, c: ResultLike): FlowState {
     const isReceipt = typeof c.headline !== "string" && typeof (c as { totals?: unknown }).totals === "object";
@@ -316,6 +344,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     const gates = (c.gates ?? []).filter((g) => g.name !== "phone-proof");
     const passed = gates.filter((g) => g.status === "pass").map((g) => g.name);
     const lines = [
+      ...ideaLines(state),
       c.timeLine ?? "", c.tokensLine ?? "",
       ...(passed.length ? [`Checked and passed: ${passed.join(", ")}.`] : []),
       ...gates.filter((g) => g.status !== "pass").map((g) => `${g.status} ${g.name}`),
@@ -330,10 +359,12 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     const cur = state.cards.at(-1);
     if (!cur || typeof label !== "string") return state;
     if (cardId !== undefined && cardId !== cur.id) return state;
-    if (!cur.buttons.includes(label)) return state;
+    // Run it now has no button on the restate card (UX-R8), but typing it there still runs the idea with defaults.
+    if (!cur.buttons.includes(label) && !(label === RUN_NOW && cur.step === "restate")) return state;
     const d = state.draft;
     if (label === START_OVER) return startOver(state);
     if (cur.step === "result") {
+      if (label === CHANGE_IDEA && d) return changeIdea(state, d);
       if (label !== "Open the app" || cur.lines.includes(NO_APP)) return state;
       return replaceLast(state, { lines: [...cur.lines, NO_APP] });
     }

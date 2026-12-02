@@ -14,9 +14,11 @@
 // card: { id, kind: "InfoCard" | "ChoiceButtons" | "SimpleForm", step, text, lines, buttons, readOnly, at, ...extras }
 //   step is one of first | restate | question | fix | assumed | running | result | no | no-choice | refused.
 //   buttons are the visible labels; at is now() as the injected clock gave it; older cards get readOnly: true.
-//   first: { input: true }.  restate: { fields: [{ id, label, value }] x5 in the order success, user, features, problem, notIn;
-//   value is a string, "(you did not say)" when the contract has null, features joined with ", " }.
-//   question: { questionId } and buttons end with "Skip" and "Run it now".  fix: SimpleForm { fields: [{ id, label, value }] x5, value
+//   first: { input: true }.  restate (UX-R5 replaces the five-field list with "(you did not say)"): { fields } holds only the FILLED
+//   fields, in the order success, user, features, problem, notIn, features joined with ", "; lines = one "<label>: <value>" per
+//   filled field plus ONE "Not said: <labels>" line when any is missing; "(you did not say)" never appears. Buttons: "Looks right",
+//   "Fix it" (UX-R8: no "Run it now" here).
+//   question: { questionId } and buttons end with "Skip" (UX-R8: no "Run it now" on a question card).  fix: SimpleForm { fields: [{ id, label, value }] x5, value
 //   "" when the contract has null }.  assumed: lines = the contract "I assumed" lines.  running: { states: [...] } one card, updated in place.
 //   result: lines = [timeLine, tokensLine, one "<status> <gate>" line per gate, phoneLine], text = headline.
 //   no: tone "warning", lines = [reason].  no-choice: ChoiceButtons "Try the smaller version", "Start over".
@@ -29,7 +31,7 @@ import { fakeRunner, githubQueueRunner, resultCard, restate } from "../../../too
 
 const FIXED = Date.UTC(2026, 11, 1, 9, 0, 0);
 const now = () => FIXED;
-const PROMPT = "Tell me the idea in a few sentences.";
+const PROMPT = "Tell me your idea in a few sentences."; // UX-R6 replaces "Tell me the idea in a few sentences."
 const REFUSAL_SECRET = "That looks like a key or password. Remove it and send again.";
 const REFUSAL_SENDER = "For now, only the person who set this up can send ideas.";
 const TOO_LONG = "That is too long. Keep it to a few sentences.";
@@ -89,6 +91,18 @@ test("FDS-1 first card shows the prompt and a text box, and send is enabled only
   assert.equal(f.canSend("  a  "), true);
 });
 
+test("UX-R6 the first card reads the prompt and exactly one short demo line (the word demo once)", async () => {
+  const f = await make();
+  const c = last(f.start());
+  assert.equal(c.text, PROMPT);
+  const all = [c.text, ...c.lines].join(" ");
+  assert.equal((all.match(/demo/gi) ?? []).length, 1, `the word demo once: ${all}`);
+  const demoLines = c.lines.filter((l) => /demo/i.test(l));
+  assert.equal(demoLines.length, 1);
+  assert.ok(demoLines[0].length <= 60, `one short demo line, got ${demoLines[0].length} characters: ${demoLines[0]}`);
+  assert.doesNotMatch(all, /Tell me the idea/, "the old prompt wording is gone");
+});
+
 test("FDS-1 whitespace-only text sends nothing: the state is unchanged and 0 ideas are queued", async () => {
   const r = fake();
   const f = await make(r);
@@ -100,22 +114,46 @@ test("FDS-1 whitespace-only text sends nothing: the state is unchanged and 0 ide
 });
 
 // ---- FDS-2 ----
-test("FDS-2 the pantry idea gives one restatement card with the contract's five fields and three buttons", async () => {
+test("FDS-2 the pantry idea gives one restatement card with only the filled fields and two buttons (UX-R5, UX-R8)", async () => {
   const f = await make();
   const s = await toRestate(f, PANTRY);
   assert.deepEqual(stepsOf(s), ["first", "restate"]);
   const c = last(s);
   assert.equal(cardsOf(s, "restate").length, 1);
   assert.equal(c.kind, "InfoCard");
-  assert.deepEqual(c.buttons, ["Looks right", "Fix it", RUN_NOW]);
-  assert.deepEqual(c.fields.map((x) => x.id), ["success", "user", "features", "problem", "notIn"]);
+  // UX-R8 replaces ["Looks right", "Fix it", "Run it now"]: Run it now is only on the assumed card.
+  assert.deepEqual(c.buttons, ["Looks right", "Fix it"]);
   const r = restate(PANTRY);
-  const by = Object.fromEntries(c.fields.map((x) => [x.id, x.value]));
-  assert.equal(by.user, r.user);
-  assert.equal(by.problem, r.problem);
-  assert.equal(by.features, r.features.join(", "));
-  assert.equal(by.success, "(you did not say)");
-  assert.equal(by.notIn, "(you did not say)");
+  const want = { success: r.success, user: r.user, features: r.features.length ? r.features.join(", ") : null, problem: r.problem, notIn: r.notIn };
+  const filled = ["success", "user", "features", "problem", "notIn"].filter((id) => want[id] !== null && want[id] !== "");
+  assert.ok(filled.length >= 1 && filled.length < 5, "the pantry idea leaves some fields empty and fills others");
+  // UX-R5 replaces the old five fields with "(you did not say)" placeholders: only filled fields are listed.
+  assert.deepEqual(c.fields.map((x) => x.id), filled);
+  for (const x of c.fields) assert.equal(x.value, want[x.id], x.id);
+});
+
+test("UX-R5 the restate card lines are the filled fields plus one 'Not said:' line, never '(you did not say)' and never a line ending in '...'", async () => {
+  const f = await make();
+  for (const text of [PANTRY, BARE, TIDE, ONE_GAP]) {
+    const c = last(await toRestate(f, text));
+    const gone = c.lines.filter((l) => /\(you did not say\)/.test(l));
+    assert.deepEqual(gone, [], `placeholder on the card for ${text}`);
+    assert.ok(!JSON.stringify(c).includes("(you did not say)"), "the placeholder is nowhere on the card");
+    const notSaid = c.lines.filter((l) => /^Not said:/.test(l));
+    assert.equal(notSaid.length, 1, `exactly one Not said line for ${text}: ${c.lines.join(" | ")}`);
+    assert.ok(notSaid[0].replace(/^Not said:\s*/, "").length > 0, "the Not said line names what was not said");
+    assert.equal(c.lines.length, c.fields.length + 1, "one line per filled field plus the Not said line");
+    for (const l of c.lines) assert.ok(!/\.\.\.$|\u2026$/.test(l), `a restate line ends in an ellipsis: ${l}`);
+  }
+});
+
+test("UX-R5 an idea with every field filled has no Not said line", async () => {
+  const f = await make();
+  const c = last(await toRestate(f, FULL));
+  assert.equal(restate(FULL).gaps.length, 0);
+  assert.deepEqual(c.lines.filter((l) => /Not said/.test(l)), []);
+  assert.equal(c.fields.length, 5);
+  assert.equal(c.lines.length, 5);
 });
 
 test("FDS-2 every card carries the injected clock, ids are unique, and the first card turns read only after the next one", async () => {
@@ -247,19 +285,19 @@ test("FDS-6 an answered question is not assumed: answer the first, skip the othe
 });
 
 // ---- FDS-7 ----
-test("FDS-7 Run it now is on every card after the first (restate, question, fix, assumed) and absent from first, running, result and the No cards", async () => {
+test("FDS-7 (UX-R8 replaces: Run it now is on the assumed card ONLY) and absent from first, restate, question, fix, running, result and the No cards", async () => {
   const f = await make();
   const first = f.start();
   assert.ok(!last(first).buttons.includes(RUN_NOW));
   const restateS = await send(f, first, PANTRY);
-  assert.ok(last(restateS).buttons.includes(RUN_NOW));
+  assert.ok(!last(restateS).buttons.includes(RUN_NOW), "UX-R8: not on the restate card");
   const questionS = await tap(f, restateS, "Looks right");
   assert.equal(last(questionS).step, "question");
-  assert.ok(last(questionS).buttons.includes(RUN_NOW));
+  assert.ok(!last(questionS).buttons.includes(RUN_NOW), "UX-R8: not on a question card");
   const fixS = await tap(f, restateS, "Fix it");
   assert.equal(last(fixS).step, "fix");
   assert.equal(last(fixS).kind, "SimpleForm");
-  assert.ok(last(fixS).buttons.includes(RUN_NOW));
+  assert.ok(!last(fixS).buttons.includes(RUN_NOW), "UX-R8: not on the fix card");
   const assumedS = await skipAll(f, questionS);
   assert.equal(last(assumedS).step, "assumed");
   assert.ok(last(assumedS).buttons.includes(RUN_NOW));
@@ -270,7 +308,7 @@ test("FDS-7 Run it now is on every card after the first (restate, question, fix,
   assert.equal(last(resultS).step, "result");
   assert.ok(!last(resultS).buttons.includes(RUN_NOW));
   assert.deepEqual(last(resultS).buttons, ["Open the app", "Start over"]);
-  const noS = await tap(f, await send(f, f.start(), TOO_BIG), RUN_NOW);
+  const noS = await tap(f, await send(f, f.start(), TOO_BIG), "Looks right"); // UX-R8: Run it now is no longer on the restate card
   assert.ok(noS.cards.filter((c) => c.step === "no" || c.step === "no-choice").every((c) => !c.buttons.includes(RUN_NOW)));
 });
 
@@ -288,7 +326,10 @@ test("FDS-8 Run it now with 2 unanswered questions queues the idea once with def
   const f = await make(r);
   const q = await toFirstQuestion(f, PANTRY);
   assert.equal(last(q).step, "question");
-  const s = await tap(f, q, RUN_NOW);
+  // UX-R8: Run it now is only on the assumed card, so a tap on a question card is a no-op and the questions are skipped first.
+  assert.equal((await tap(f, q, RUN_NOW)).queued, 0);
+  assert.equal(r.submits.length, 0);
+  const s = await tap(f, await skipAll(f, q), RUN_NOW);
   assert.equal(r.submits.length, 1);
   assert.equal(s.queued, 1);
   assert.deepEqual(stepsOf(s).slice(-2), ["assumed", "running"]);
@@ -301,14 +342,14 @@ test("FDS-8 Run it now with 2 unanswered questions queues the idea once with def
 test("FDS-8 a second Run it now queues 0 more: tapped later and tapped at the same moment as the first", async () => {
   const r = fake();
   const f = await make(r);
-  const q = await toFirstQuestion(f, PANTRY);
+  const q = await skipAll(f, await toFirstQuestion(f, PANTRY)); // UX-R8: Run it now lives on the assumed card
   const s1 = await tap(f, q, RUN_NOW);
   const s2 = await tap(f, s1, RUN_NOW);
   assert.equal(r.submits.length, 1);
   assert.deepEqual(stepsOf(s2), stepsOf(s1));
   const r2 = fake();
   const g = await make(r2);
-  const q2 = await toFirstQuestion(g, PANTRY);
+  const q2 = await skipAll(g, await toFirstQuestion(g, PANTRY)); // UX-R8: Run it now lives on the assumed card
   await Promise.all([tap(g, q2, RUN_NOW), tap(g, q2, RUN_NOW)]);
   assert.equal(r2.submits.length, 1, "two taps in the same moment queue once");
 });
@@ -320,7 +361,7 @@ test("FDS-8 a tap on a card from an older message is read only: 0 queued, nothin
   const q = await tap(f, restateS, "Looks right");
   const oldId = cardsOf(q, "restate")[0].id;
   assert.equal(cardsOf(q, "restate")[0].readOnly, true);
-  const s = await tap(f, q, RUN_NOW, oldId);
+  const s = await tap(f, q, "Looks right", oldId); // UX-R8: Run it now is not on the restate card, so the old card's own button is tapped
   assert.equal(r.submits.length, 0);
   assert.deepEqual(stepsOf(s), stepsOf(q));
 });
@@ -555,4 +596,42 @@ test("purity: flow.ts imports no React, no React Native, no Building Blocks and 
   assert.doesNotMatch(src, /from\s+["'](?:react|react-native|@holroyd\/building-blocks|node:[^"']+|fs|path)["']/);
   assert.doesNotMatch(src, /Date\.now\(|new Date\(\s*\)|Math\.random\(|\bfetch\(|localStorage|process\.env/);
   assert.match(src, /mvp-front-door/, "the flow is built on the contract, not a copy of it");
+});
+
+// ---- UX-R1 / UX-R3: Left out and I assumed move off the timeline card onto the RESULT card ----
+const RECEIPT_WITH_GATES = { ...RECEIPT(5), gates: [{ name: "typecheck", status: "pass", detail: "" }, { name: "phone-proof", status: "pending", detail: "" }] };
+async function resultFor(runner, text, { skip = false } = {}) {
+  const f = await make(runner);
+  let s = await tap(f, await toRestate(f, text), "Looks right");
+  if (skip) s = await skipAll(f, s);
+  s = await f.settle(await tap(f, s, RUN_NOW), { maxPolls: 30 });
+  assert.equal(last(s).step, "result");
+  return last(s);
+}
+const leftOutLine = (c) => c.lines.filter((l) => /^Left out:/.test(l));
+const assumedText = (c) => c.lines.join("\n");
+
+test("UX-R1 the result card carries one 'Left out:' line with the Not in v1 items (the idea said: sharing)", async () => {
+  for (const runner of [fake(), fake(RECEIPT_WITH_GATES)]) {
+    const c = await resultFor(runner, FULL);
+    const lines = leftOutLine(c);
+    assert.equal(lines.length, 1, c.lines.join(" | "));
+    assert.match(lines[0], /sharing/);
+    assert.doesNotMatch(lines[0], /I assumed/);
+    assert.ok(!c.lines.some((l) => /^I assumed/.test(l)), "nothing was assumed, so no I assumed line");
+  }
+});
+
+test("UX-R3 an 'I assumed' line is its own line on the result card and never inside the 'Left out:' line", async () => {
+  for (const runner of [fake(), fake(RECEIPT_WITH_GATES)]) {
+    const c = await resultFor(runner, PANTRY, { skip: true });
+    const lines = leftOutLine(c);
+    assert.equal(lines.length, 1, c.lines.join(" | "));
+    assert.doesNotMatch(lines[0], /I assumed/);
+    assert.match(lines[0], /sign-in/);
+    const assumed = c.lines.filter((l) => /^I assumed/.test(l));
+    assert.ok(assumed.length >= 1, `an I assumed line on the result card: ${c.lines.join(" | ")}`);
+    assert.match(assumedText(c), /success means you can finish the main task in under a minute/);
+    assert.ok(!assumed.some((l) => /^Left out:/.test(l)));
+  }
 });

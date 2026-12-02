@@ -4,7 +4,7 @@ import { resultCard } from "../../../tools/mvp-front-door.mjs";
 import { SECRET_LINE } from "../../../tools/secret-patterns.mjs";
 
 export interface TimelineRow { label: string; status: string; duration: string }
-export interface TimelineCard { kind: "timeline"; rows: TimelineRow[]; leftOut: string[]; whyStopped: string | null }
+export interface TimelineCard { kind: "timeline"; rows: TimelineRow[]; leftOut: string[]; assumed: string[]; whyStopped: string | null }
 export interface Shot { src: string; description: string; theme: string }
 export interface MorningReceipt {
   timeLine: string; roundsLine: string; tokensLine: string; gates: string[]; dependencies: { name: string; reason: string }[];
@@ -34,34 +34,43 @@ function minutes(v: unknown): string {
   return v < 0.5 ? "under a minute" : `about ${Math.round(v)} min`;
 }
 
-function leftOutLines(ideaFile: unknown): string[] {
-  if (typeof ideaFile !== "string") return [];
+/** The "- " items under one "## <heading>" of the idea file, in file order. */
+function bulletsUnder(lines: string[], heading: string): string[] {
   const out: string[] = [];
-  const lines = ideaFile.split(/\r?\n/);
   let section = "";
   for (const raw of lines) {
     const l = raw.trim();
     const head = /^##\s+(.*)$/.exec(l);
     if (head) { section = (head[1] ?? "").trim().toLowerCase(); continue; }
-    const inline = /^Not in v1:\s*(.*)$/i.exec(l);
-    if (inline) { for (const p of (inline[1] ?? "").split(",")) if (p.trim()) out.push(p.trim()); continue; }
     const bullet = /^-\s+(.*)$/.exec(l);
-    if (!bullet) continue;
-    const item = (bullet[1] ?? "").trim();
-    if (!item) continue;
-    if (section === "not in v1") out.push(item);
+    const item = bullet ? (bullet[1] ?? "").trim() : "";
+    if (item && section === heading) out.push(item);
   }
-  // "I assumed" lines come after the Not in v1 items, in file order.
-  section = "";
+  return out;
+}
+
+/** The "Not in v1" items only: inline `Not in v1: a, b, c` (split on commas) or a `## Not in v1` heading with bullets. */
+function leftOutLines(ideaFile: unknown): string[] {
+  if (typeof ideaFile !== "string") return [];
+  const lines = ideaFile.split(/\r?\n/);
+  const out: string[] = [];
   for (const raw of lines) {
-    const l = raw.trim();
-    const head = /^##\s+(.*)$/.exec(l);
-    if (head) { section = (head[1] ?? "").trim().toLowerCase(); continue; }
-    const bullet = /^-\s+(.*)$/.exec(l);
-    if (!bullet || section !== "i assumed") continue;
-    const item = (bullet[1] ?? "").trim();
-    if (item && !/^Nothing:/i.test(item)) out.push(item);
+    const inline = /^Not in v1:\s*(.*)$/i.exec(raw.trim());
+    if (inline) for (const p of (inline[1] ?? "").split(",")) if (p.trim()) out.push(p.trim());
   }
+  return [...out, ...bulletsUnder(lines, "not in v1")];
+}
+
+/** The "I assumed" bullets only, in file order, never the "Nothing: ..." placeholder. */
+function assumedLines(ideaFile: unknown): string[] {
+  if (typeof ideaFile !== "string") return [];
+  return bulletsUnder(ideaFile.split(/\r?\n/), "i assumed").filter((i) => !/^Nothing:/i.test(i));
+}
+
+/** At most MAX_LINES lines of at most MAX_LINE characters, then "and N more". */
+function capped(all: string[]): string[] {
+  const out = all.slice(0, MAX_LINES).map((l) => clip(l, MAX_LINE));
+  if (all.length > MAX_LINES) out.push(`and ${all.length - MAX_LINES} more`);
   return out;
 }
 
@@ -96,14 +105,10 @@ export function timelineCard(ledger: unknown, ideaFile: unknown, opts: TimelineO
     return { label, status, duration: minutes(dur) };
   });
 
-  const all = leftOutLines(ideaFile);
-  let leftOut: string[];
-  if (!all.length) leftOut = ["Nothing left out."];
-  else {
-    leftOut = all.slice(0, MAX_LINES).map((l) => clip(l, MAX_LINE));
-    if (all.length > MAX_LINES) leftOut.push(`and ${all.length - MAX_LINES} more`);
-  }
-  return { kind: "timeline", rows, leftOut, whyStopped: stopped ? whyStopped(reason) : null };
+  const notIn = leftOutLines(ideaFile);
+  const leftOut = notIn.length ? capped(notIn) : ["Nothing left out."];
+  const assumed = capped(assumedLines(ideaFile));
+  return { kind: "timeline", rows, leftOut, assumed, whyStopped: stopped ? whyStopped(reason) : null };
 }
 
 export function morningCard(receipt: any, _runnerLabel?: string, _opts: Record<string, unknown> = {}): MorningCard {
