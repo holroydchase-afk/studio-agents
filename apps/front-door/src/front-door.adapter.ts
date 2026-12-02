@@ -3,15 +3,31 @@
 // Each user message is turned into one flow event; each flow card is shown through the chat registry's built-in kinds.
 import type { ChatAdapter, ChatEvent, ChatMessage } from '@holroyd/building-blocks/chat';
 import { createFlow, type Card, type Flow, type FlowEvent, type FlowOptions, type FlowState } from './flow';
+import { timelineCard, type TimelineCard } from './cards';
 
 type Part = { kind: 'InfoCard' | 'ChoiceButtons' | 'SimpleForm'; payload: unknown };
 const MAX_BODY = 600;
 const MAX_TITLE = 80;
+// Spec 3.3: until Building Blocks issue 76 item 1 lands, a card must stay under about 480 px at 360 by 640. The chat port
+// cannot clamp lines, so each restate field line is clipped by characters (about 2 lines at default text) and the labels are short.
+// The full wording is one tap away: Fix it shows every field whole. A separate detail card would sit in the same chat bubble and add height.
+const LINE_CHARS = 25; // about one line of text at 360 px and default size
+const MAX_LINES_EACH = 2;
+const SUMMARY_LINES = 5; // measured at 360x640: 7 lines (some fields on 2) left the card top 39 px under the header, so 1 line each for now
+const SUMMARY_LABEL: Record<string, string> = { success: 'Works when', user: 'For', features: 'Does', problem: 'Problem', notIn: 'Left out' };
 const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 3).trimEnd()}...`);
 
 const CHOICE_PROMPT: Partial<Record<Card['step'], string>> = {
   restate: 'Is that right?', assumed: 'Ready to run it?', result: 'What next?', refused: 'What now?', running: 'What now?', fix: 'Or choose one of these.',
 };
+
+/** Gives each field 1 line, then spends the spare lines (up to SUMMARY_LINES) on the fields that need a second, in order. */
+function clipSummary(lines: string[]): string[] {
+  const allow = lines.map(() => 1);
+  let spare = SUMMARY_LINES - lines.length;
+  lines.forEach((l, i) => { if (spare > 0 && l.length > LINE_CHARS && MAX_LINES_EACH > 1) { allow[i] = 2; spare--; } });
+  return lines.map((l, i) => cut(l, (allow[i] as number) * LINE_CHARS));
+}
 
 /** One flow card as the registry's parts: an info card, choice buttons, a simple form, or a pair of them. */
 export function partsOf(card: Card): Part[] {
@@ -27,7 +43,9 @@ export function partsOf(card: Card): Part[] {
     };
     return [form, ...choices(card.buttons.filter((b) => b !== 'Save'), CHOICE_PROMPT.fix ?? 'Or choose one of these.')];
   }
-  const body = card.lines.length ? card.lines.join('\n') : 'Nothing else to add.';
+  const summary = card.step === 'restate' && card.fields ? card.fields.map((f) => `${SUMMARY_LABEL[f.id] ?? f.label}: ${f.value}`) : null;
+  const shown = summary ? clipSummary(summary) : card.lines;
+  const body = shown.length ? shown.join('\n') : 'Nothing else to add.';
   const info: Part = { kind: 'InfoCard', payload: { title: cut(card.text, MAX_TITLE), body: cut(body, MAX_BODY), tone: card.tone ?? 'info' } };
   return [info, ...choices(card.buttons, CHOICE_PROMPT[card.step] ?? 'What next?')];
 }
@@ -55,18 +73,67 @@ export function eventFor(state: FlowState, text: string): FlowEvent {
 
 interface Done { text: string; state: FlowState; events: ChatEvent[] }
 
-const WORKING: Record<string, string> = { queued: 'Queued.', specifying: 'Writing the plan.', building: 'Building it.', checking: 'Checking it.', done: 'Done.' };
-const POLL_PAUSE_MS = 350;
+// The five timeline rows in order; each is one runner state. The ledger stage names are the ones timelineCard() reads.
+const ROW_STATES = ['queued', 'specifying', 'building', 'checking', 'done'];
+const STAGE_NAMES = ['staff-pm', 'tests-pre', 'build', 'verify', 'pr'];
+
+/** What the runner reported, as the ledger shape timelineCard() reads. Durations are not reported, so they stay null. */
+function ledgerOf(seen: string[]): { stages: Record<string, { state: string; duration_min: null }>; stopped: boolean } {
+  const last = seen[seen.length - 1];
+  const reached = seen.filter((x) => ROW_STATES.includes(x)).map((x) => ROW_STATES.indexOf(x));
+  const top = reached.length ? Math.max(...reached) : 0;
+  const stages: Record<string, { state: string; duration_min: null }> = {};
+  STAGE_NAMES.forEach((name, i) => {
+    const state = last === 'done' || i < top ? 'done' : i === top ? 'started' : 'pending';
+    stages[name] = { state, duration_min: null };
+  });
+  return { stages, stopped: last === 'partial' };
+}
+
+/** The timeline card as the registry's built-in InfoCard. Short enough for the InfoCard limits: left out lines shrink first. */
+export function timelinePart(model: TimelineCard): Part {
+  // The runner does not report durations yet, so a row shows one only when it has a real one. Five "time not recorded"
+  // notes would wrap each row to two lines and cost about 110 px of a 480 px screen.
+  const rows = model.rows.map((r) => (r.duration === 'time not recorded' ? `${r.label}: ${r.status}` : `${r.label}: ${r.status} (${r.duration})`));
+  const build = (clipTo: number): string => [
+    ...rows,
+    ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : []),
+    'Left out:',
+    ...model.leftOut.map((l) => `- ${cut(l, clipTo)}`),
+  ].join('\n');
+  let body = build(MAX_BODY);
+  if (body.length > MAX_BODY) body = build(60);
+  const stopped = model.whyStopped !== null;
+  return { kind: 'InfoCard', payload: { title: 'Run timeline', body: cut(body, MAX_BODY), tone: stopped ? 'warning' : 'info' } };
+}
+
+// Nothing is shown while polling (see the timeline note below), so a long pause only makes the reply late. A real runner's
+// polling interval belongs to the runner config, not to this pretend-run default.
+const POLL_PAUSE_MS = 50;
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: number) => Promise<void> }): ChatAdapter {
   const sleep = options.sleep ?? realSleep;
-  let flow: Flow = createFlow(options);
+  // What the run reported, read by watching the runner the flow polls. Nothing is stored anywhere.
+  let ideaSent = '';
+  let stopReason: string | undefined;
+  const watched: FlowOptions = {
+    ...options,
+    runner: {
+      submit: (t) => { ideaSent = t; stopReason = undefined; return options.runner.submit(t); },
+      status: (id) => {
+        const r = options.runner.status(id);
+        const note = (v: unknown) => { const rs = (v as { reason?: unknown } | null)?.reason; if (typeof rs === 'string') stopReason = rs; return v; };
+        return r instanceof Promise ? r.then(note) : note(r);
+      },
+      result: (id) => options.runner.result(id),
+    },
+  };
+  let flow: Flow = createFlow(watched);
   let done: Done[] = [];
   let first: FlowState = flow.start();
 
   const componentsOf = (c: Card): ChatEvent[] => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload }));
-  const workingEvent = (st: string, label: string): ChatEvent => ({ type: 'component', kind: 'InfoCard', payload: { title: 'Working on it', body: WORKING[st] ?? label, tone: 'info' } });
   const eventsFor = (before: FlowState, after: FlowState): ChatEvent[] => {
     const fresh = after.cards.length > before.cards.length ? after.cards.slice(before.cards.length) : after.cards.slice(-1);
     return [...fresh.flatMap((c) => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload }))), { type: 'done' }];
@@ -79,7 +146,7 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
       const retry = same && texts.length === done.length && done.length > 0;
       if (!same && !retry) {
         // A new conversation (New chat) or a changed history: start again with a fresh flow.
-        flow = createFlow(options);
+        flow = createFlow(watched);
         first = flow.start();
         done = [];
       }
@@ -93,28 +160,28 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
           const sink = async function* (list: ChatEvent[]): AsyncGenerator<ChatEvent> { for (const e of list) { events.push(e); if (live) yield e; } };
           let state = stepped;
           if (stepped.cards[stepped.cards.length - 1]?.step === 'running') {
-            // One 'Working on it' card per new run state, shown as it happens; the result cards follow.
-            const head = stepped.cards.length > before.cards.length ? stepped.cards.slice(before.cards.length, -1) : [];
-            yield* sink(head.flatMap(componentsOf));
-            const queue: ChatEvent[] = [];
-            let wake: (() => void) | null = null;
-            let finished = false;
+            // The chat port can only append a part (no event updates one), so the run is NOT shown live: the states are
+            // collected while polling and ONE timeline card with the last known state is added once polling stops. The
+            // cards of this reply are held until then, so the reply never shows a half-built run.
+            // An empty 'Nothing assumed' card says nothing new and costs about 140 px of a 480 px screen, so it is not repeated here.
+            const head = (stepped.cards.length > before.cards.length ? stepped.cards.slice(before.cards.length, -1) : []).filter((c) => !(c.step === 'assumed' && c.lines.length === 0));
+            const seen: string[] = [];
             let failure: unknown;
-            const ping = () => { wake?.(); wake = null; };
-            const work = flow.settle(stepped, {
+            await flow.settle(stepped, {
               maxPolls: 30,
-              onState: (st, label) => { queue.push(workingEvent(st, label)); ping(); },
+              onState: (st) => { seen.push(st); },
               pause: () => sleep(POLL_PAUSE_MS),
-            }).then((s) => { state = s; }, (e: unknown) => { failure = e; }).then(() => { finished = true; ping(); });
-            while (!finished || queue.length) {
-              if (queue.length) yield* sink([queue.shift() as ChatEvent]);
-              else await new Promise<void>((r) => { wake = r; });
-            }
-            await work;
+            }).then((s) => { state = s; }, (e: unknown) => { failure = e; });
             if (failure !== undefined) throw failure;
+            const ledger = ledgerOf(seen);
+            const model = timelineCard(ledger, ideaSent, { stopped: ledger.stopped, stopReason });
             const tail = state.cards.length > stepped.cards.length ? state.cards.slice(stepped.cards.length) : state.cards.slice(-1);
-            yield* sink(tail.flatMap(componentsOf));
-            yield* sink([{ type: 'done' }]);
+            yield* sink([
+              ...head.flatMap(componentsOf),
+              { type: 'component', kind: 'InfoCard', payload: timelinePart(model).payload },
+              ...tail.flatMap(componentsOf),
+              { type: 'done' },
+            ]);
           } else {
             yield* sink(eventsFor(before, state));
           }

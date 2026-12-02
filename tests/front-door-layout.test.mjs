@@ -69,11 +69,18 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     });
     assert.ok(headerBottom > 0 && headerBottom < 160, `found the header (bottom ${headerBottom})`);
 
-    const seen = [];
-    const measure = async (i) => {
-      await page.waitForTimeout(400); // let the scroll settle
-      const m = await bubbles.nth(i).evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, height: r.height, text: el.innerText }; });
-      seen.push({ i, ...m });
+    // The chat port puts every card of one stream in ONE bubble, so FDT-10 is measured per card: each direct child of the
+    // bubble that is taller than the 1 px screen-reader-only "Assistant" label is one part (card) of the stream.
+    const seen = []; // one entry per bubble measurement: its top, and each card's height and text
+    const read = (i) => bubbles.nth(i).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const cards = [...el.children].map((c) => ({ h: c.getBoundingClientRect().height, text: c.innerText })).filter((c) => c.h > 2);
+      return { top: r.top, height: r.height, cards };
+    });
+    const measure = async (i, scrolled = true) => {
+      await page.waitForTimeout(400); // Building Blocks v0.2.1 scrolls a new reply to its start; let that settle
+      const m = await read(i);
+      seen.push({ i, scrolled, ...m });
       return m;
     };
     await measure(0);
@@ -102,15 +109,21 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     const count = await bubbles.count();
     for (let i = measured; i < count; i++) await measure(i);
 
-    const bad = [];
+    // Final pass: a bubble grows after it arrives (cards are appended while the run polls), so read every bubble again.
+    // Older bubbles have scrolled away, so only card heights and text are judged here, not their top edge.
+    for (let i = 0; i < count - 1; i++) seen.push({ i, scrolled: false, ...(await read(i)) });
+    await measure(count - 1);
+    const label = (t) => `"${t.slice(0, 40).replace(/\n/g, " ")}"`;
+    const fails = [];
     for (const s of seen) {
-      if (s.top < headerBottom - 0.5) bad.push(`card ${s.i} starts at ${Math.round(s.top)} px, above the header bottom ${Math.round(headerBottom)} px: "${s.text.slice(0, 40).replace(/\n/g, " ")}"`);
-      if (s.height > 480) bad.push(`card ${s.i} is ${Math.round(s.height)} px tall (max 480): "${s.text.slice(0, 40).replace(/\n/g, " ")}"`);
+      if (s.scrolled && s.top < headerBottom - 0.5) fails.push(`bubble ${s.i} (${s.cards.length} cards, ${Math.round(s.height)} px tall) starts at ${Math.round(s.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(s.cards[0]?.text ?? "")}`);
+      s.cards.forEach((c, k) => { if (c.h > 480) fails.push(`bubble ${s.i} card ${k} is ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`); });
     }
-    // Collect every failure so one run shows all of them. A card taller than the viewport is judged by its height only.
-    const fails = [...bad];
-    const timeline = seen.filter((s) => /Run timeline/.test(s.text));
-    if (timeline.length !== 1) fails.push(`FDT-11: one timeline card on screen, found ${timeline.length} in ${seen.length} cards`);
+    // Every card on screen, from the latest measurement of each bubble.
+    const latest = new Map(seen.map((s) => [s.i, s]));
+    const allCards = [...latest.values()].flatMap((s) => s.cards);
+    const timeline = allCards.filter((c) => /Run timeline/.test(c.text));
+    if (timeline.length !== 1) fails.push(`FDT-11: one timeline card on screen, found ${timeline.length} in ${allCards.length} cards`);
     else {
       if (!/Left out/.test(timeline[0].text)) fails.push("FDT-11: the timeline card has no Left out section");
       for (const l of ["Queued", "Specifying", "Building", "Checking", "Done"]) if (!timeline[0].text.includes(l)) fails.push(`FDT-11: timeline row ${l} missing`);

@@ -89,7 +89,9 @@ test("FDT-11 on a finished run every row says Done, and the Done row comes only 
 test("FDT-11 rows never step backwards: on a stopped run no row is Done after a row that is not Done", async () => {
   const [card] = timelines(await runWith(stoppingRunner()));
   assert.ok(card, "a timeline card");
-  const words = LABELS.map((l) => (/Done/.test(rowLine(card.body, l) ?? "") ? "Done" : /Stopped here/.test(rowLine(card.body, l) ?? "") ? "Stopped" : /Waiting/.test(rowLine(card.body, l) ?? "") ? "Waiting" : "?"));
+  // Read the status word AFTER the row label: the Done row's label is itself the word Done.
+  const statusOf = (l) => (rowLine(card.body, l) ?? "").slice(l.length);
+  const words = LABELS.map((l) => (/Done/.test(statusOf(l)) ? "Done" : /Stopped here/.test(statusOf(l)) ? "Stopped" : /Waiting/.test(statusOf(l)) ? "Waiting" : "?"));
   assert.ok(!words.includes("?"), `every row has a status word: ${words.join(",")}\n${card.body}`);
   const firstNotDone = words.findIndex((w) => w !== "Done");
   assert.ok(words.slice(firstNotDone).every((w) => w !== "Done"), `Done after a non-Done row: ${words.join(",")}`);
