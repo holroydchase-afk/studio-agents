@@ -5,7 +5,8 @@
 //
 //   init   --ledger F (--lane ui|logic|docs|config|review --touches live|non-live|hearth | --spec FILE)
 //   start  STAGE --ledger F [--model sonnet|opus|haiku] [--root DIR]
-//   done   STAGE --ledger F --block FILE [--tokens N [--budget N]]
+//   done   STAGE --ledger F --block FILE [--tokens N [--budget N]] [--receipt ROW.json] [--provider P] [--weights open|closed-api]
+//                [--model ID] [--cost-usd N] [--retries N] [--stop WORD]   (docs/product/SPEC-LEDGER-PROVIDER.md, LGP-1..20)
 //   round  STAGE --ledger F [--bug ID]        build: 3 rounds, staff-pm: 1, verify: 2 per --bug
 //   stop   --ledger F --reason TEXT
 //   resume --ledger F                         clears a "plan-limit" stop only
@@ -22,7 +23,10 @@
 // under the ledger's top-level evidence.red or evidence.green. red needs tests-pre started and build not started; green needs build
 // done. It exits 0 whenever evidence was recorded, whatever the command's own exit was; a command that cannot start records
 // exit null, passed false. run-receipt reads this evidence to report test-first honestly.
-// Needs check-spec.mjs and check-qa-report.mjs beside it.
+// done records provider, weights, model, cost_usd, retries, stop and tokens (null with a provider) on the stage only when supplied, from a runner
+// receipt row (--receipt, extra fields ignored) and/or flags that must agree. An unsafe or malformed value, a row for another stage, or an
+// unknown flag is exit 2 with nothing written. A stop other than "done" is recorded, stops the run and exits 1.
+// Needs check-spec.mjs, check-qa-report.mjs and secret-patterns.mjs beside it.
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -30,6 +34,7 @@ import { createHash } from "node:crypto";
 import { checkSpec, LANES, TOUCHES } from "./check-spec.mjs";
 import { checkQaReport } from "./check-qa-report.mjs";
 import { checkMerge } from "./feedback-merge-check.mjs";
+import { isSafeId, isSafeStop } from "./secret-patterns.mjs";
 
 export const STAGES = ["staff-pm", "tests-pre", "build", "verify", "pr"];
 export { LANES, TOUCHES }; // one source of truth: check-spec.mjs
@@ -50,7 +55,7 @@ class Tripped extends Error {}
 const USAGE = [
   "usage: pipeline-run.mjs init --ledger F (--lane ui|logic|docs|config|review --touches live|non-live|hearth | --spec FILE)",
   "       pipeline-run.mjs start STAGE --ledger F [--model sonnet|opus|haiku] [--root DIR]",
-  "       pipeline-run.mjs done STAGE --ledger F --block FILE [--tokens N [--budget N]]",
+  "       pipeline-run.mjs done STAGE --ledger F --block FILE [--tokens N [--budget N]] [--receipt ROW.json] [--provider P] [--weights open|closed-api] [--model ID] [--cost-usd N] [--retries N] [--stop WORD]",
   "       pipeline-run.mjs round STAGE --ledger F [--bug ID]",
   "       pipeline-run.mjs stop --ledger F --reason TEXT | resume --ledger F",
   "       pipeline-run.mjs class --ledger F --files a,b,c [--feedback] [--json]",
@@ -99,6 +104,59 @@ function need(flags, name) {
   return flags[name];
 }
 
+const WEIGHTS = ["open", "closed-api"];
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const LEDGER_FIELD_OK = {
+  provider: (v) => isSafeId(v, true),
+  weights: (v) => WEIGHTS.includes(v),
+  cost_usd: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0),
+  retries: isCount,
+  stop: isSafeStop,
+};
+const DONE_FLAGS = new Set(["ledger", "block", "tokens", "budget", "root", "json", "receipt", "provider", "weights", "model", "cost-usd", "retries", "stop"]);
+const REASON = {
+  provider: "one plain name, no path, URL or key, up to 100 characters", model: "an id with no path, URL, key, spaces or control characters, up to 100 characters",
+  weights: "open or closed-api", cost_usd: "a number from 0, or null", retries: "a whole number from 0", stop: "one plain word, no path, URL or key, up to 40 characters",
+  tokens: "a whole number from 0, or null", stage: "the stage on the command line",
+};
+
+// The optional ledger fields for `done`, from a runner receipt row and/or flags. Pure validation: nothing is written here and no value is echoed.
+function ledgerInputs(stage, flags) {
+  const bad = (field, source) => new Usage(`${source} ${field === "stage" ? "stage" : field} is not valid: it must be ${REASON[field]}`);
+  const checks = { ...LEDGER_FIELD_OK, model: (v) => isSafeId(v), tokens: (v) => v === null || isCount(v) };
+  const fromRow = {}, fromFlag = {};
+  if (flags.receipt !== undefined) {
+    let row;
+    try { row = JSON.parse(readFileSync(flags.receipt, "utf8").replace(/^\uFEFF/, "")); } catch { throw new Usage("--receipt file is missing or is not valid JSON"); }
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw new Usage("--receipt must hold one receipt row (a JSON object)");
+    if (row.stage !== undefined && row.stage !== stage) throw bad("stage", "--receipt row");
+    for (const k of Object.keys(checks)) if (row[k] !== undefined) { if (!checks[k](row[k])) throw bad(k, "--receipt row"); fromRow[k] = row[k]; }
+  }
+  for (const [flag, k] of [["provider", "provider"], ["weights", "weights"], ["model", "model"], ["stop", "stop"]]) {
+    if (flags[flag] === undefined) continue;
+    if (!checks[k](flags[flag])) throw bad(k, `--${flag}`);
+    fromFlag[k] = flags[flag];
+  }
+  if (flags["cost-usd"] !== undefined) {
+    const v = flags["cost-usd"];
+    const n = /^\d+(\.\d+)?([eE][+-]?\d+)?$/.test(v) ? Number(v) : NaN;
+    if (!checks.cost_usd(n)) throw bad("cost_usd", "--cost-usd");
+    fromFlag.cost_usd = n;
+  }
+  for (const [flag, k] of [["retries", "retries"], ["tokens", "tokens"]]) {
+    if (flags[flag] === undefined) continue;
+    if (typeof flags[flag] !== "string" || !/^\d+$/.test(flags[flag]) || !isCount(Number(flags[flag]))) throw bad(k, `--${flag}`);
+    fromFlag[k] = Number(flags[flag]);
+  }
+  const out = { ...fromRow };
+  for (const [k, v] of Object.entries(fromFlag)) {
+    if (k in fromRow && fromRow[k] !== v) throw new Usage(`--receipt row and --${k === "cost_usd" ? "cost-usd" : k} disagree on ${k}`);
+    out[k] = v;
+  }
+  if (out.tokens === null && out.provider === undefined) throw new Usage("tokens null is accepted only with a provider");
+  return out;
+}
+
 function loadLedger(flags) {
   const p = resolve(need(flags, "ledger"));
   if (!existsSync(p)) throw new Usage(`no ledger at ${flags.ledger}: run init first`);
@@ -110,8 +168,9 @@ function loadLedger(flags) {
   if (!LANES.includes(l.lane) || !TOUCHES.includes(l.touches) || typeof l.stopped !== "boolean") throw bad("lane, touches or stopped is wrong");
   for (const s of STAGES) {
     const x = l.stages[s];
-    if (!x || !STATES.includes(x.state) || !Number.isSafeInteger(x.tokens) || !Number.isSafeInteger(x.rounds) || !Number.isSafeInteger(x.failures ?? 0) ||
-      (x.model !== null && !MODELS.includes(x.model)) || (x.bugs !== undefined && (typeof x.bugs !== "object" || x.bugs === null))) throw bad(`stage ${s} is missing or has a bad field`);
+    if (!x || !STATES.includes(x.state) || !(Number.isSafeInteger(x.tokens) || (x.tokens === null && x.provider != null)) || !Number.isSafeInteger(x.rounds) || !Number.isSafeInteger(x.failures ?? 0) ||
+      (x.model !== null && !MODELS.includes(x.model) && !isSafeId(x.model)) || (x.bugs !== undefined && (typeof x.bugs !== "object" || x.bugs === null))) throw bad(`stage ${s} is missing or has a bad field`);
+    for (const [k, ok] of Object.entries(LEDGER_FIELD_OK)) if (x[k] !== undefined && !ok(x[k])) throw bad(`stage ${s} has a bad ${k}`);
     if (s === "verify") { x.verdict ??= null; if (x.verdict !== null && !VERDICTS.includes(x.verdict)) throw bad(`stage verify has verdict ${JSON.stringify(x.verdict)}`); }
     x.failures ??= 0; x.bugs ??= {};
   }
@@ -217,14 +276,17 @@ function validateBlock(stage, text) {
 
 function cmdDone({ flags, pos }) {
   const stage = stageArg(pos);
+  for (const k of Object.keys(flags)) if (!DONE_FLAGS.has(k)) throw new Usage(`unknown flag --${k} for done`);
   const blockPath = need(flags, "block");
   if (!existsSync(blockPath)) throw new Usage(`block file not found: ${blockPath}`);
   let blockText;
   try { blockText = readFileSync(blockPath, "utf8"); } catch { throw new Usage(`block file cannot be read as text: ${blockPath}`); }
   killSwitch(flags);
   const now = nowIso();
-  const tokens = intFlag(flags, "tokens", { min: 0 });
+  intFlag(flags, "tokens", { min: 0 });
   const budget = intFlag(flags, "budget", { min: 1 });
+  const inputs = ledgerInputs(stage, flags);
+  const tokens = inputs.tokens;
   if (budget !== undefined && tokens === undefined) throw new Usage("--budget needs --tokens");
   const { path, ledger } = loadLedger(flags);
   if (ledger.stopped) throw new Tripped(`run is stopped (${ledger.stop_reason})`);
@@ -247,9 +309,11 @@ function cmdDone({ flags, pos }) {
   st.finished_at = now;
   if (stage === "verify") st.verdict = note;
   if (tokens !== undefined) st.tokens = tokens;
-  if (budget !== undefined && tokens > BUDGET_FACTOR * budget) {
+  for (const k of ["provider", "weights", "model", "cost_usd", "retries", "stop"]) if (inputs[k] !== undefined) st[k] = inputs[k];
+  if (budget !== undefined && tokens !== null && tokens > BUDGET_FACTOR * budget) {
     trip(path, ledger, `${stage} used ${tokens} tokens, over ${BUDGET_FACTOR}x its budget of ${budget}`, { stop: true });
   }
+  if (inputs.stop !== undefined && inputs.stop !== "done") trip(path, ledger, `${stage} ended with stop ${inputs.stop}`, { stop: true });
   if (stage === "staff-pm" && (note === "blocked" || note === "cut")) {
     trip(path, ledger, `staff-pm verdict ${note}: the run ends here`, { stop: true });
   }
@@ -394,12 +458,17 @@ function durationOf(x) {
 function cmdStatus({ flags }, out) {
   const { ledger } = loadLedger(flags);
   const stages = {};
-  for (const s of STAGES) { const { state, model, tokens, rounds, verdict } = ledger.stages[s]; stages[s] = { state, model, tokens, rounds }; if (s === "verify") stages[s].verdict = verdict; }
+  for (const s of STAGES) {
+    const { state, model, tokens, rounds, verdict } = ledger.stages[s];
+    stages[s] = { state, model, tokens, rounds };
+    if (s === "verify") stages[s].verdict = verdict;
+    for (const k of ["provider", "weights", "cost_usd", "retries", "stop"]) if (ledger.stages[s][k] !== undefined) stages[s][k] = ledger.stages[s][k];
+  }
   const jsonStages = {};
   for (const s of STAGES) jsonStages[s] = { ...stages[s], ...durationOf(ledger.stages[s]) };
   out.json = { lane: ledger.lane, touches: ledger.touches, stopped: ledger.stopped, stop_reason: ledger.stop_reason, stages: jsonStages };
   const lines = [`lane ${ledger.lane}, touches ${ledger.touches}, ${ledger.stopped ? `STOPPED (${ledger.stop_reason})` : "running"}`];
-  for (const s of STAGES) { const x = stages[s]; lines.push(`${s.padEnd(10)} ${x.state.padEnd(8)} ${String(x.model || "-").padEnd(7)} tokens ${x.tokens} rounds ${x.rounds}${s === "verify" ? ` verdict ${x.verdict || "-"}` : ""}`); }
+  for (const s of STAGES) { const x = stages[s]; lines.push(`${s.padEnd(10)} ${x.state.padEnd(8)} ${String(x.model || "-").padEnd(7)} tokens ${x.tokens === null ? "not measured" : x.tokens} rounds ${x.rounds}${s === "verify" ? ` verdict ${x.verdict || "-"}` : ""}`); }
   lines.push(evidenceLine(ledger.evidence));
   return lines.join("\n");
 }

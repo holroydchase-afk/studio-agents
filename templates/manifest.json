@@ -87,6 +87,11 @@
       "policy": "managed"
     },
     {
+      "src": "tools/secret-patterns.mjs",
+      "dest": "scripts/secret-patterns.mjs",
+      "policy": "managed"
+    },
+    {
       "src": "tools/pipeline-run.mjs",
       "dest": "scripts/pipeline-run.mjs",
       "policy": "managed"
