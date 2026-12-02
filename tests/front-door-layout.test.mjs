@@ -119,6 +119,14 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
       if (s.scrolled && s.top < headerBottom - 0.5) fails.push(`bubble ${s.i} (${s.cards.length} cards, ${Math.round(s.height)} px tall) starts at ${Math.round(s.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(s.cards[0]?.text ?? "")}`);
       s.cards.forEach((c, k) => { if (c.h > 480) fails.push(`bubble ${s.i} card ${k} is ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`); });
     }
+    // M4.4 (spec 3.3, FDT-10): the WHOLE run bubble (timeline + result + choices) fits one 480 px screen and its top is at or
+    // below the header once the scroll has settled. The last measurement of the last bubble is the settled one.
+    const runBubble = [...new Map(seen.map((s) => [s.i, s])).values()].filter((s) => /Run timeline/.test(s.cards.map((c) => c.text).join("\n")) && /Start over/.test(s.cards.map((c) => c.text).join("\n"))).at(-1);
+    if (!runBubble) fails.push("M4.4: no bubble holds the timeline, the result and Start over together");
+    else {
+      if (runBubble.height > 480) fails.push(`M4.4: the whole run bubble is ${Math.round(runBubble.height)} px tall (max 480)`);
+      if (runBubble.top < headerBottom - 0.5) fails.push(`M4.4: the whole run bubble starts at ${Math.round(runBubble.top)} px, above the header bottom ${Math.round(headerBottom)} px after the scroll settled`);
+    }
     // Every card on screen, from the latest measurement of each bubble.
     const latest = new Map(seen.map((s) => [s.i, s]));
     const allCards = [...latest.values()].flatMap((s) => s.cards);
