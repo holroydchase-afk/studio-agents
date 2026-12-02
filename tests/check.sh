@@ -274,6 +274,7 @@ check "REVIEW-1..17 review lane: verify accepts any valid qa verdict, skips buil
 check "RUNBOOK-1..5 pipeline runbook skill matches pipeline-run" node --test "$root/tests/runbook-skill.test.mjs"
 check "RECEIPT-1..32 run receipt tool: ledger to short card or JSON, blind mode, deps and gates" node --test "$root/tests/run-receipt.test.mjs"
 check "FDT-T1..22 pipeline-run per-stage start and finish times, derived duration, injected clock, no free-text timestamps (M4.1)" node --test "$root/tests/pipeline-run-times.test.mjs"
+check "RCM-1..15 run-receipt shows stages from any provider: any model id, provider, weights, cost, null tokens, path and secret refusals" node --test "$root/tests/run-receipt-models.test.mjs"
 check "FDT-R1..17 run-receipt per-stage stage_times, time not recorded, blind strips times (M4.1)" node --test "$root/tests/run-receipt-times.test.mjs"
 check "SANDBOX-1..47 mvp-sandbox tool: init, new, status, graduate, slug rules, secret guard, kill switch" node --test "$root/tests/mvp-sandbox.test.mjs"
 check "GATES-1..48 mvp-gates tool: Gate A, privacy gate, Gate B pending, flaky, timeouts, env scrub, out safety" node --test "$root/tests/mvp-gates.test.mjs"

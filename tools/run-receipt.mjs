@@ -21,14 +21,20 @@
 //   (pipeline-run prove). n/a (tests-pre skipped), proven (red run failed, then green run passed, same command, tree changed),
 //   unproven (tests-pre done but evidence missing or contradicting), missing (tests-pre not done). It never alters the outcome,
 //   never prints commands, paths or times, and is left out of --blind. "proven" says only that: not that the tests are meaningful.
+//   Any provider (docs/product/SPEC-RECEIPT-MODELS.md): a stage may also carry provider (one plain token), weights ("open" |
+//   "closed-api") and cost_usd (number >= 0, or null = not measured); tokens may be null for a stage with a provider. model is any id
+//   that is not path-shaped, secret-shaped, over 100 characters or holding whitespace/control characters (a refused value is never
+//   echoed). The new keys, totals.cost_usd and by_provider appear only when the ledger supplied them; --blind strips them all.
 // Exit 0 ok, 2 usage error or unusable input (one-line reason, never a stack). Never exits 1. Plain Node, no network.
 // Writes only the --out file (atomic). Never prints ledger paths or any text from the ledger except stop_reason.
 import { readFileSync, writeFileSync, renameSync, existsSync, statSync, unlinkSync, realpathSync } from "node:fs";
 import { resolve, dirname, basename, join } from "node:path";
+import { SECRET_LINE } from "./secret-patterns.mjs";
 
 const STAGES = ["staff-pm", "tests-pre", "build", "verify", "pr"];
 const STATES = ["pending", "started", "done", "skipped"];
-const MODELS = ["sonnet", "opus", "haiku"];
+const CLAUDE_MODELS = ["sonnet", "opus", "haiku"];
+const WEIGHTS = ["open", "closed-api"];
 const VERDICTS = ["green", "red", "flaky", "blocked"];
 const GATE_STATUS = ["pass", "fail", "pending"];
 const FLAGS = new Set(["ledger", "elapsed-min", "deps", "gates", "idea", "out", "json", "blind"]);
@@ -73,6 +79,16 @@ function timeText(t) {
   return t.duration_min < 0.5 ? "under a minute" : `about ${Math.round(t.duration_min)} min`;
 }
 
+// A model id or provider name is data we print, so it must not be a path, a secret or a way to forge card lines.
+// Returns true when the value is safe; callers refuse with the stage and field only, never the value.
+function safeId(v, plain) {
+  if (typeof v !== "string" || v.length < 1 || v.length > 100) return false;
+  if (/[\s\u0000-\u001f\u007f]/.test(v)) return false;
+  if (/^[/~.]/.test(v) || v.includes("..") || v.includes("\\") || v.includes("://") || /^[A-Za-z]:[\\/]/.test(v) || (v.match(/\//g) || []).length >= 2) return false;
+  if (plain && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) return false;
+  return !SECRET_LINE.some((re) => re.test(v));
+}
+
 function readLedger(file) {
   if (typeof file !== "string") throw new Usage("--ledger is required");
   const p = resolve(file);
@@ -90,10 +106,18 @@ function readLedger(file) {
   const stages = {}, times = {};
   for (const s of STAGES) {
     const x = l.stages[s];
-    if (!x || typeof x !== "object" || !STATES.includes(x.state) || !Number.isSafeInteger(x.tokens) || !Number.isSafeInteger(x.rounds) || x.tokens < 0 || x.rounds < 0 ||
-      (x.model !== null && x.model !== undefined && !MODELS.includes(x.model))) throw bad(`stage ${s} is missing or has a bad field`);
+    if (!x || typeof x !== "object" || !STATES.includes(x.state) || !Number.isSafeInteger(x.rounds) || x.rounds < 0) throw bad(`stage ${s} is missing or has a bad field`);
+    const hasProvider = x.provider !== undefined && x.provider !== null;
+    if (hasProvider && !safeId(x.provider, true)) throw bad(`stage ${s} has a bad provider (one plain name, no path, URL or key)`);
+    if (x.model !== null && x.model !== undefined && !safeId(x.model, false)) throw bad(`stage ${s} has a bad model (an id with no path, key, spaces or control characters, up to 100 characters)`);
+    if (x.weights !== undefined && !WEIGHTS.includes(x.weights)) throw bad(`stage ${s} has a bad weights (open or closed-api)`);
+    if (x.cost_usd !== undefined && x.cost_usd !== null && !(typeof x.cost_usd === "number" && Number.isFinite(x.cost_usd) && x.cost_usd >= 0)) throw bad(`stage ${s} has a bad cost_usd (a number from 0, or null)`);
+    if (!(Number.isSafeInteger(x.tokens) && x.tokens >= 0) && !(x.tokens === null && hasProvider)) throw bad(`stage ${s} is missing or has a bad field`);
     if (s === "verify" && x.verdict != null && !VERDICTS.includes(x.verdict)) throw bad("the verify stage has an unknown verdict");
     stages[s] = { state: x.state, model: x.model ?? null, tokens: x.tokens, rounds: x.rounds };
+    if (hasProvider) stages[s].provider = x.provider;
+    if (x.weights !== undefined) stages[s].weights = x.weights;
+    if (x.cost_usd !== undefined) stages[s].cost_usd = x.cost_usd;
     times[s] = stageTime(x);
     if (s === "verify") stages[s].verdict = x.verdict ?? null;
   }
@@ -203,16 +227,29 @@ function build(flags) {
   const gates = readGates(flags.gates);
   const el = elapsed(flags["elapsed-min"]);
   const o = outcome(l, gates);
-  const totals = STAGES.reduce((t, s) => ({ tokens: t.tokens + l.stages[s].tokens, rounds: t.rounds + l.stages[s].rounds }), { tokens: 0, rounds: 0 });
+  const totals = STAGES.reduce((t, s) => ({ tokens: t.tokens + (l.stages[s].tokens ?? 0), rounds: t.rounds + l.stages[s].rounds }), { tokens: 0, rounds: 0 });
   if (!Number.isSafeInteger(totals.tokens) || !Number.isSafeInteger(totals.rounds)) throw new Usage("ledger totals are too large to add exactly");
   const measured = totals.tokens > 0;
-  return {
+  const extended = STAGES.some((s) => "provider" in l.stages[s] || "cost_usd" in l.stages[s]);
+  const sumCost = (names) => { const v = names.map((s) => l.stages[s].cost_usd).filter((c) => typeof c === "number"); return v.length ? Number(v.reduce((a, b) => a + b, 0).toFixed(10)) : null; };
+  const rowTotals = { tokens: measured ? totals.tokens : null, rounds: totals.rounds };
+  const unmeasured = STAGES.filter((s) => l.stages[s].tokens === null);
+  if (extended) rowTotals.cost_usd = sumCost(STAGES);
+  if (unmeasured.length) rowTotals.unmeasured_stages = unmeasured;
+  const result = {
     idea: flags.idea !== undefined ? flags.idea.trim() : "unnamed",
     lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: l.stop_reason,
     stage_times: l.times,
-    stages: Object.fromEntries(STAGES.map((s) => { const { state, model, tokens, rounds } = l.stages[s]; return [s, { state, model, tokens: measured ? tokens : null, rounds }]; })),
+    stages: Object.fromEntries(STAGES.map((s) => {
+      const { state, model, tokens, rounds, provider, weights, cost_usd } = l.stages[s];
+      const row = { state, model };
+      if (provider !== undefined) row.provider = provider;
+      if (weights !== undefined) row.weights = weights;
+      if (cost_usd !== undefined) row.cost_usd = cost_usd;
+      return [s, { ...row, tokens: measured ? tokens : null, rounds }];
+    })),
     tokens_measured: measured,
-    totals: { tokens: measured ? totals.tokens : null, rounds: totals.rounds },
+    totals: rowTotals,
     verify_verdict: l.stages.verify.verdict,
     elapsed_min: el,
     dependencies_added: deps,
@@ -223,6 +260,15 @@ function build(flags) {
     outcome_reason: o.reason,
     test_first: testFirst(l),
   };
+  if (extended) {
+    const groups = new Map();
+    for (const s of STAGES) { const k = l.stages[s].provider ?? "not stated"; groups.set(k, [...(groups.get(k) || []), s]); }
+    result.by_provider = Object.fromEntries([...groups].map(([k, names]) => {
+      const t = names.map((s) => l.stages[s].tokens).filter((v) => v !== null);
+      return [k, { tokens: t.length ? t.reduce((a, b) => a + b, 0) : null, cost_usd: sumCost(names) }];
+    }));
+  }
+  return result;
 }
 
 function blind(r) {
@@ -233,6 +279,14 @@ function blind(r) {
   };
 }
 
+const usd = (c) => { let t = c.toFixed(6).replace(/0+$/, ""); if (t.endsWith(".")) t += "00"; else if (t.split(".")[1].length < 2) t += "0"; return `$${t}`; };
+function stageText(x) {
+  const model = x.model ? ` on ${x.model}` : "";
+  const extra = ("provider" in x ? `, provider ${x.provider}` : "") +
+    ("weights" in x ? `, weights: ${x.weights}` : ("provider" in x || (x.model && !CLAUDE_MODELS.includes(x.model))) ? ", weights: not stated" : "");
+  const cost = "cost_usd" in x ? `, ${x.cost_usd === null ? "cost not measured" : usd(x.cost_usd)}` : "";
+  return { head: `${x.state}${model}${extra}`, cost };
+}
 const clean = (t) => String(t).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 
 function card(r, isBlind) {
@@ -241,7 +295,7 @@ function card(r, isBlind) {
     out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
     out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`);
     out.push(`Test-first: ${r.test_first.status} (${clean(r.test_first.reason)})`, "", "## Stages");
-    for (const s of STAGES) { const x = r.stages[s]; out.push(`- ${s}: ${x.state}${x.model ? ` on ${x.model}` : ""}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}, ${x.rounds} rounds, ${timeText(r.stage_times[s])}`); }
+    for (const s of STAGES) { const x = r.stages[s]; const t = stageText(x); out.push(`- ${s}: ${t.head}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}${t.cost}, ${x.rounds} rounds, ${timeText(r.stage_times[s])}`); }
   }
   out.push("", "## Gates");
   if (!r.gates.length) out.push("- none recorded");
@@ -250,7 +304,15 @@ function card(r, isBlind) {
   if (isBlind) out.push(`- ${r.dependencies_added.length} added`);
   else if (!r.dependencies_added.length) out.push("- none added");
   else for (const d of r.dependencies_added) out.push(`- ${clean(d.name)}: ${clean(d.reason)}`);
-  if (!isBlind) out.push("", "## Totals", `- ${r.totals.tokens === null ? "tokens not measured" : `${r.totals.tokens} tokens`}, ${r.totals.rounds} rounds`);
+  if (!isBlind) {
+    const un = r.totals.unmeasured_stages;
+    const costUn = STAGES.filter((s) => r.stages[s].cost_usd === null);
+    const tok = r.totals.tokens === null ? "tokens not measured" : `${r.totals.tokens} tokens`;
+    const cost = "cost_usd" in r.totals ? `, ${r.totals.cost_usd === null ? "cost not measured" : usd(r.totals.cost_usd)}` : "";
+    const notes = [un ? `tokens not measured for ${un.join(", ")}` : "", costUn.length ? `cost not measured for ${costUn.join(", ")}` : ""].filter(Boolean);
+    out.push("", "## Totals", `- ${tok}${cost}, ${r.totals.rounds} rounds${notes.length ? ` (${notes.join("; ")})` : ""}`);
+    if ("by_provider" in r) { out.push("", "## By provider"); for (const [k, v] of Object.entries(r.by_provider)) out.push(`- ${k}: ${v.tokens === null ? "tokens not measured" : `${v.tokens} tokens`}, ${v.cost_usd === null ? "cost not measured" : usd(v.cost_usd)}`); }
+  }
   return out.join("\n") + "\n";
 }
 
