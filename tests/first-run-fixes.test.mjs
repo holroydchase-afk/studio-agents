@@ -213,11 +213,11 @@ test("FIRSTRUN-23 EF-MV-2 the loader child receives PLAYWRIGHT_BROWSERS_PATH fro
   assert.match(r.out, /^web-load \| pass$/m);
   assert.equal(seenEnv(side).PLAYWRIGHT_BROWSERS_PATH, where);
 });
-test("FIRSTRUN-24 EF-MV-2 with PLAYWRIGHT_BROWSERS_PATH unset in the parent, the loader child does not get one invented", () => {
+test("FIRSTRUN-24 EF-MV-2 with PLAYWRIGHT_BROWSERS_PATH unset in the parent, the loader child gets the explicit default <real HOME>/.cache/ms-playwright (GP2-11, reverses \"not invented\")", () => {
   const { app, side } = gateApp();
   const r = sh(GATES, ["--app", app, "--runs", "1"], { MVP_GATES_LOADER: envLoader(side) }, ["PLAYWRIGHT_BROWSERS_PATH"]);
   assert.equal(r.code, 0, r.err);
-  assert.ok(!("PLAYWRIGHT_BROWSERS_PATH" in seenEnv(side)));
+  assert.equal(seenEnv(side).PLAYWRIGHT_BROWSERS_PATH, path.join(process.env.HOME, ".cache", "ms-playwright"));
 });
 test("FIRSTRUN-25 EF-MV-2 secrets (GITHUB_TOKEN, EXPO_TOKEN, API keys, PLAYWRIGHT-named secrets) still do not reach the loader even when the browser path is passed", () => {
   const { app, side } = gateApp();

@@ -33,12 +33,27 @@ Contract: no secret in the parent env reaches any process the gates start, at an
 - GP2-8 (auto): Given the same canary and the real playwright path, when chromium and its helper processes are running, then none of their `/proc/<pid>/environ` contains the canary (the probe must see at least one chromium process). Fix: pass a scrubbed `env` (with `PLAYWRIGHT_BROWSERS_PATH` when set) to `chromium.launch`.
 - GP2-9 (manual): Given the group kill `process.kill(-child.pid)` runs after the child has exited, then the PR says how a reused process group cannot be hit (no black-box seam exists).
 
+## (d) scratch HOME and verified-copy scan (PS-R1, PS-R2; GP2-10..14)
+Source: `docs/reviews/2026-12-01-privacy-security-gates-p2.md` PS-R1 and PS-R2, both decided by the coordinator on Dec 2. The generated app's page renders in a browser that runs as our uid, so a token file under the real HOME (`~/.config/gh/hosts.yml`, `~/.npmrc`) must be unreadable to the loader child and chromium; and the secrets gate must scan the tree web-load verified, not a live `dist/` that anything can rewrite between the hash check and the scan.
+
+- GP2-10 (auto): Given a real HOME holding `.config/gh/hosts.yml` and `.npmrc`, when the loader child runs, then its `HOME` is not the real one, is a fresh empty directory under TMPDIR with mode 0700, the planted files are unreadable through it, and the directory is gone when the run ends.
+- GP2-11 (auto): Given `PLAYWRIGHT_BROWSERS_PATH` set in the parent, when the loader child runs, then it sees that exact value; given it unset, then the child sees `<real HOME>/.cache/ms-playwright` (an explicit default, because HOME is no longer the real one).
+- GP2-12 (auto): Given the real playwright path, a parent `HOME` that is a fake home and an explicit `PLAYWRIGHT_BROWSERS_PATH`, when chromium and its helpers run, then none has the real HOME as `HOME`, each has the explicit `PLAYWRIGHT_BROWSERS_PATH`, at least one chromium process was seen, and `web-load` is still `pass`. Skips with a printed reason when playwright is missing (fails when `CI=true`) or when `PLAYWRIGHT_BROWSERS_PATH` is not set in the test environment.
+- GP2-13 (auto): Given a clean export, when `scripts/check-expo-go.sh` runs, then a byte-identical `index.html` copy still exists under TMPDIR (the secrets gate scans that verified copy, not live `dist/`), and after the run nothing is left under TMPDIR. Pinned seam: black-box, a swap during expo-go is already caught by the re-hash and the scan-after-hash gap is synchronous, so the only red observable is that the copy is kept until the scan. An implementation that scans inside `gateWebLoad` and stores the result would need this pin relaxed: ask staff-pm.
+- GP2-14 (auto, characterization, already green): Given an export holding a token-shaped string that expo-go rewrites out of live `dist/`, then `privacy-secrets` is `fail` and the token text is in no output. Stays as the regression guard when the scan moves to the copy.
+
+### Change to HARD-6 (tests/mvp-gates-hardening.test.mjs), the only edit to an existing test
+HARD-6 pinned "PLAYWRIGHT_BROWSERS_PATH exactly as set; unset in the parent means unset in the child". The decision reverses the second half: the loader child no longer gets the real HOME, so with the variable unset it must be given the explicit default `<HOME>/.cache/ms-playwright`. Exactly what changed: the title; the "fail" assertion now says the child must not see any value other than the parent's or the default (still `fail` with the loader expecting a different path); and the former "unset stays unset" assertion (loader expects undefined, expects pass) now expects the default path and `pass`. The "exactly as set" assertion and the FAKE_SECRET check are untouched. HOME itself was never asserted by HARD-6, so that expectation moves entirely into GP2-10.
+
+### Change to FIRSTRUN-24 (tests/first-run-fixes.test.mjs) and to GP2-12
+FIRSTRUN-24 asserted the loader child gets no PLAYWRIGHT_BROWSERS_PATH when the parent has none. Same reversal as HARD-6 (GP2-11): it now asserts the child sees `<real HOME>/.cache/ms-playwright`, because the child's HOME is a scratch dir. Only that assertion and the title changed; FIRSTRUN-23 and 25 are untouched. GP2-12 now ignores chromium helper processes (zygote, renderer, gpu, utility) whose environ is empty, and checks PLAYWRIGHT_BROWSERS_PATH only on processes that show a HOME, since helpers rewrite their environ area; it still requires at least one process with a HOME, none with the real HOME, and the explicit browsers path on every process that has a HOME.
+
 ## Pinned decisions (QA-R, for staff-pm to confirm)
 - The re-check is a second read of environ, not a start-time compare (GP2-1).
 - The hash algorithm and the `(dist sha256 ...)` detail shape (GP2-4). The copy lives under the temp dir (GP2-5).
 - `file` passed to the loader stays the `dist/index.html` path in the app (WLH-4 pins it); a loader that tampers with the copy itself cannot be tested without a new seam.
 - `privacy-secrets` failing on a swapped dist (GP2-3) is new behavior.
-- The loader child gets the real `HOME` today (for the browser cache) so a token file under `~/.config` or `~/.npmrc` is readable by it and its browser. Not tested: HARD-6 pins "unset stays unset", so a scratch HOME needs a product call. Filed as QA-R3.
+- The loader child gets the real `HOME` today (for the browser cache) so a token file under `~/.config` or `~/.npmrc` is readable by it and its browser. Now decided (Dec 2): scratch HOME for the loader child and chromium, see GP2-10..12 and the HARD-6 change.
 
 ## Done means
 - GP2-1..8 green 3x; GP2-9 answered in the PR text. Update the three rows in `docs/architecture/MVP-O-MATIC.md` section 4 from Gap to Built, and the header comment in `tools/mvp-gates.mjs`.
@@ -67,7 +82,11 @@ criterion: GP2-6 | auto | Given a clean export on the real playwright path, then
 criterion: GP2-7 | auto | Given 6 canary variables in the parent env, then the canary is in 0 of 8 child env dumps and 0 of stdout, stderr and the out file
 criterion: GP2-8 | auto | Given the canary and the real playwright path, then 0 chromium processes carry the canary in their environ and at least 1 chromium process was seen
 criterion: GP2-9 | manual | Given the group kill after the child exited, then the PR text states how 0 reused process groups can be hit
-cut: Scratch HOME for the loader child | conflicts with HARD-6, needs a product call; QA-R3
+criterion: GP2-10 | auto | Given a real HOME with token files, then the loader child's HOME is a fresh empty 0700 dir under TMPDIR, 0 token files are readable, and the dir is gone after the run
+criterion: GP2-11 | auto | Given PLAYWRIGHT_BROWSERS_PATH set or unset in the parent, then the loader child sees the parent value, or "HOME/.cache/ms-playwright" when unset, 2 of 2 cases
+criterion: GP2-12 | auto | Given the real playwright path and a fake HOME, then 0 chromium processes have the real HOME, at least 1 was seen and web-load is pass
+criterion: GP2-13 | auto | Given a clean export, then 1 byte-identical copy exists under TMPDIR while expo-go runs and 0 files remain after the run
+criterion: GP2-14 | auto | Given a token-shaped string rewritten out of live dist during expo-go, then privacy-secrets is fail and 0 bytes of the token reach the output
 cut: Start-time check on stat | optional extra, the re-read is the pinned contract
 cut: Egress allowlist and the real runner | other workstream
 risk: Re-hash after the load flags a legitimate app that rewrites dist while served | GP2-3
