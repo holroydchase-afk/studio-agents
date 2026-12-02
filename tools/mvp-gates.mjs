@@ -9,21 +9,23 @@
 // arrays (no shell of ours), a scrubbed env (PATH, HOME, locale, TMPDIR only) plus a random MVP_GATES_RUN token, detached so a
 // timeout kills the whole group; on a timeout and on a normal exit we also sweep /proc/*/environ (dir: MVP_GATES_PROC, for tests)
 // and SIGKILL every process that carries that child's token: best effort on Linux (a grandchild that clears its environment or rewrites its environ escapes; the group kill stays the
-// fallback where /proc is absent; the token is never printed or written). MVP_GATES_PROC is honoured only for a directory outside the app, owned by us and not group/world-writable. The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH,
-// when set, so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
+// fallback where /proc is absent; the token is never printed or written). MVP_GATES_PROC is honoured only for a directory outside the app, owned by us and not group/world-writable. The loader child alone also gets PLAYWRIGHT_BROWSERS_PATH
+// (explicit, see GP2 (d)), so playwright finds its browser. Stdio ignored (their output is never read or printed). Timeout per child: MVP_GATES_TIMEOUT_MS (default 5 min).
 // GP2 (docs/product/SPEC-GATES-P2.md): (a) the sweep re-reads a pid's environ right before each SIGKILL, so a pid reused after the
 // first read is not signalled; the group kill process.kill(-pid) is only sent while the child is still unreaped (timeout path), and
 // after the child exits only where /proc is absent, in the same tick as the exit event, so a reused process group is not hit
 // where the sweep can do the job. (b) after the export dist/ is hashed (sha256 over `<rel>\0<file sha256>\n`, sorted posix paths), copied
 // to a fresh dir under the temp dir, the copy is verified and only the copy is served; after the load dist/ and the copy are re-hashed
-// and any change fails web-load, and privacy-secrets fails instead of scanning a tree Gate A did not serve; the copy is removed on every
-// exit. (c) every spawn, and the in-process chromium launch, gets an explicit scrubbed env, never process.env.
+// and any change fails web-load, and privacy-secrets fails instead of scanning a tree Gate A did not serve; privacy-secrets scans the
+// re-hashed copy (kept until it has run) rather than live dist/, and the copy is removed on every exit. (d) the loader child and chromium
+// get a fresh empty 0700 scratch HOME under TMPDIR (removed on every exit), never the real HOME, plus an explicit PLAYWRIGHT_BROWSERS_PATH
+// (the parent's, else <real HOME>/.cache/ms-playwright). (c) every spawn, and the in-process chromium launch, gets an explicit scrubbed env, never process.env.
 // Web load: dist/ is deleted, `export:web` runs, then dist/index.html is served over a loopback-only HTTP server (127.0.0.1, port 0, GET/HEAD, regular files under dist/ only,
 // no symlinks, no traversal, no listings; closed on every exit path) and the loader gets it: MVP_GATES_LOADER (a module whose
 // default export is async ({file, url}) => ({ok, errors?})) or, if resolvable, playwright (chromium on that url, every
 // request to another origin aborted; the real path is covered by tests/mvp-gates-hardening.test.mjs HARD-1..6, which run on CI and fail there if playwright is missing). Neither = pending. Gate B (phone-proof) is always pending. The tool writes inside the
 // app only through those children (dist/); --out may not point inside the app. Symlinks in the app are never followed.
-import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, openSync, readSync, closeSync, mkdtempSync, fstatSync, copyFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, readdirSync, realpathSync, existsSync, chmodSync, openSync, readSync, closeSync, mkdtempSync, fstatSync, copyFileSync, mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "node:child_process";
@@ -310,10 +312,23 @@ const closeServer = (server) => new Promise((done) => {
   try { server.closeAllConnections(); } catch { /* none left */ }
 });
 
+// GP2-10..12: the loader child and the browser never see the real HOME (a token file under ~/.config or ~/.npmrc runs as our uid):
+// a fresh empty 0700 scratch HOME under TMPDIR, removed on every exit, and an explicit browsers path (the parent's, else the real default).
+function makeScratchHome() {
+  const d = mkdtempSync(join(tmpdir(), "mvp-gates-lh-"));
+  try { chmodSync(d, 0o700); } catch { /* mkdtemp already makes it 0700 */ }
+  return d;
+}
+const browsersPath = () => process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined ? process.env.PLAYWRIGHT_BROWSERS_PATH : join(process.env.HOME || homedir(), ".cache", "ms-playwright");
+
 async function playwrightLoader(pwPath, url, timeoutMs) {
   const { chromium } = createRequire(import.meta.url)(pwPath);
-  const env = scrubbedEnv(process.env.HOME);
-  if (process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined) env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const home = makeScratchHome();
+  try {
+    return await playwrightRun(chromium, scrubbedEnv(home, { PLAYWRIGHT_BROWSERS_PATH: browsersPath() }), url, timeoutMs);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+async function playwrightRun(chromium, env, url, timeoutMs) {
   const browser = await chromium.launch({ env });
   try {
     const page = await browser.newPage();
@@ -339,17 +354,20 @@ try{const r=await m.default({file,url});put({k:"res",r:r===undefined?null:r})}ca
 process.exit(0)`;
 
 async function runLoader(loaderPath, file, url, app, t) {
-  let dir;
+  let dir, home;
   try {
     dir = mkdtempSync(join(tmpdir(), "mvp-gates-l-"));
+    home = makeScratchHome();
     const rp = join(dir, "r.json");
-    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, url, rp], app, t, process.env.HOME,
-      process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : undefined);
+    const r = await runChild(process.execPath, ["--input-type=module", "-e", LOADER_RUNNER, loaderPath, file, url, rp], app, t, home, { PLAYWRIGHT_BROWSERS_PATH: browsersPath() });
     if (r.timedOut) return { k: "threw" };
     const st = lstatOrNull(rp);
     if (!st || !st.isFile() || st.size > 1024 * 1024) return { k: "threw" };
     return JSON.parse(readFileSync(rp, "utf8"));
-  } catch { return { k: "threw" }; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+  } catch { return { k: "threw" }; } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (home) rmSync(home, { recursive: true, force: true });
+  }
 }
 
 // regular files under dir (symlinks and specials ignored), relative posix paths, sorted
@@ -384,17 +402,16 @@ async function gateWebLoad(pkg, app, loaderPath, t, state) {
   if (!dist || !dist.isDirectory() || !st || !st.isFile()) return { status: "fail", detail: "export:web left no dist/index.html" };
   let res;
   let server;
-  let copyDir = null;
   const distDir = join(app, "dist");
   try {
     const exported = safeHash(distDir);
     if (!exported) return { status: "fail", detail: "could not hash dist/" };
     state.exportHash = exported;
     try {
-      copyDir = mkdtempSync(join(tmpdir(), "mvp-gates-d-"));
-      copyTree(distDir, join(copyDir, "dist"));
+      state.copyDir = mkdtempSync(join(tmpdir(), "mvp-gates-d-")); // kept until the secrets gate has scanned it; main removes it
+      copyTree(distDir, join(state.copyDir, "dist"));
     } catch { return { status: "fail", detail: "could not copy dist/ to serve it" }; }
-    const copy = join(copyDir, "dist");
+    const copy = join(state.copyDir, "dist");
     if (safeHash(copy) !== exported) return { status: "fail", detail: `${CHANGED} while it was copied` };
     try { server = await startDistServer(copy); } catch { return { status: "fail", detail: "could not start the local server for dist/" }; }
     const url = `http://127.0.0.1:${server.address().port}/`;
@@ -415,7 +432,6 @@ async function gateWebLoad(pkg, app, loaderPath, t, state) {
     if (safeHash(distDir) !== exported || safeHash(copy) !== exported) return { status: "fail", detail: `${CHANGED} while it was served` };
   } finally {
     if (server) await closeServer(server);
-    if (copyDir) rmSync(copyDir, { recursive: true, force: true });
   }
   if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.errors) && res.errors.length) return { status: "fail", detail: `the page logged ${res.errors.length} error(s)` };
   if (!res || typeof res !== "object" || Array.isArray(res) || res.ok !== true) return { status: "fail", detail: "the page did not load cleanly" };
@@ -508,11 +524,14 @@ function shownPath(p) {
   if (t.length > PATH_MAX) { t = t.slice(0, PATH_MAX - 3); if (/[\ud800-\udbff]$/.test(t)) t = t.slice(0, -1); t += "..."; }
   return t;
 }
-function gateSecrets(app, exportHash) {
+function gateSecrets(app, exportHash, copyDir) {
   if (exportHash && safeHash(join(app, "dist")) !== exportHash) return { status: "fail", detail: `${CHANGED}: it is not the tree the web-load gate checked, so it was not vouched for` };
+  // GP2-13: with a verified copy, scan that (re-hashed now), never a live dist/ that anything could rewrite after the check
+  if (copyDir && exportHash && safeHash(join(copyDir, "dist")) !== exportHash) return { status: "fail", detail: `${CHANGED}: the verified copy changed, so it was not vouched for` };
   const src = scanTree(app, SECRET_LINE, true);
-  const dist = lstatOrNull(join(app, "dist"));
-  const built = dist && dist.isDirectory() ? scanTree(join(app, "dist"), DIST_LINE, false, app) : [];
+  const distPath = copyDir && exportHash ? join(copyDir, "dist") : join(app, "dist");
+  const dist = lstatOrNull(distPath);
+  const built = dist && dist.isDirectory() ? scanTree(distPath, DIST_LINE, false, copyDir && exportHash ? copyDir : app) : [];
   const all = [...src, ...built].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
   if (!all.length) return { status: "pass", detail: "no token-shaped text found" };
   const list = [];
@@ -686,6 +705,7 @@ function writeAtomic(out, text) {
 
 export async function main(argv) {
   let scratch = null;
+  const wl = {};
   try {
     const flags = parse(argv);
     const { runs, timeout, loader } = checkArgs(flags);
@@ -699,10 +719,10 @@ export async function main(argv) {
     const g = {};
     g.typecheck = await gateSingle(pkg, "typecheck", app, timeout);
     g.tests = await gateTests(pkg, app, runs, timeout);
-    const wl = {};
     g["web-load"] = await gateWebLoad(pkg, app, loader, timeout, wl);
     g["expo-go"] = await gateExpoGo(app, timeout);
-    g["privacy-secrets"] = gateSecrets(app, wl.exportHash);
+    g["privacy-secrets"] = gateSecrets(app, wl.exportHash, wl.copyDir);
+    if (wl.copyDir) { rmSync(wl.copyDir, { recursive: true, force: true }); wl.copyDir = null; }
     g["privacy-deps"] = gateDeps(app, names);
     g["privacy-licences"] = gateLicences(app, names);
     g["phone-proof"] = { status: "pending", detail: flags["expo-token-present"] ? "device proof is not automated yet" : "needs Expo token" };
@@ -715,7 +735,11 @@ export async function main(argv) {
     if (e instanceof Refused) { process.stderr.write(`${e.message}\n`); return 1; }
     process.stderr.write(`${e instanceof Usage ? e.message : "unexpected failure: nothing was changed beyond dist/"}\n`);
     return 2;
-  } finally { if (scratch) rmSync(scratch, { recursive: true, force: true }); childHome = null; }
+  } finally {
+    if (wl.copyDir) rmSync(wl.copyDir, { recursive: true, force: true });
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    childHome = null;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

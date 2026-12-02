@@ -240,3 +240,115 @@ test("GP2-8 the browser the real path launches (chromium and its helper processe
 });
 
 test("GP2-9 (manual) the group kill `process.kill(-child.pid)` after the child has exited cannot hit a reused process group", { skip: "manual: no black-box seam; engineer to state in the PR how the group kill is guarded (pgid re-check or kill before reaping)" }, () => {});
+
+// ---- (d) scratch HOME for the loader and the browser (PS-R1), secrets scan of the verified copy (PS-R2) ----
+// Decided by the coordinator (docs/reviews/2026-12-01-privacy-security-gates-p2.md). GP2-10 reverses the HARD-6 expectation that
+// the loader child gets the real HOME and "unset stays unset": it now gets a fresh scratch HOME and an explicit PLAYWRIGHT_BROWSERS_PATH
+// (the parent's value, or `<real HOME>/.cache/ms-playwright` when unset).
+const REAL_HOME_PLANT = (c) => {
+  const home = path.join(c.base, "realhome");
+  fs.mkdirSync(path.join(home, ".config", "gh"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "gh", "hosts.yml"), "canary: not-a-real-token\n");
+  fs.writeFileSync(path.join(home, ".npmrc"), "//registry.example/:_authToken=not-a-real-token\n");
+  return home;
+};
+
+test("GP2-10 the loader child runs with a scratch HOME (fresh, empty, mode 0700, not the real HOME, removed on exit): token files under the real HOME are unreadable", () => {
+  const c = mk();
+  const home = REAL_HOME_PLANT(c);
+  const loader = loaderFile(c.side, [
+    "const h = process.env.HOME; const st = h ? fs.statSync(h) : null;",
+    "const rd = (p) => { try { fs.readFileSync(p); return true; } catch { return false; } };",
+    `const real = ${q(home)};`,
+    `fs.writeFileSync(${q(path.join(c.side, "home.json"))}, JSON.stringify({ home: h, mode: st && (st.mode & 0o777), entries: st ? fs.readdirSync(h) : null, ghReadable: rd(real + "/.config/gh/hosts.yml"), npmrcReadable: rd(real + "/.npmrc"), viaHome: rd(h + "/.npmrc") || rd(h + "/.config/gh/hosts.yml") }));`,
+    "return { ok: true };",
+  ].join("\n"));
+  const j = jg(c.app, { env: { MVP_GATES_LOADER: loader, HOME: home, TMPDIR: c.tdir } });
+  assert.equal(j["web-load"].status, "pass", j["web-load"].detail);
+  const seen = JSON.parse(fs.readFileSync(path.join(c.side, "home.json"), "utf8"));
+  assert.notEqual(seen.home, home, "the loader child got the real HOME");
+  assert.ok(seen.home && path.resolve(seen.home).startsWith(c.tdir + path.sep), `the loader HOME is not a fresh dir under TMPDIR: ${seen.home}`);
+  assert.equal(seen.mode, 0o700, "the scratch HOME is not mode 0700");
+  assert.deepEqual(seen.entries, [], "the scratch HOME is not empty");
+  assert.equal(seen.viaHome, false, "token files are reachable through the child's HOME");
+  assert.equal(fs.existsSync(seen.home), false, "the scratch HOME outlived the run");
+});
+
+test("GP2-11 the loader child gets an explicit PLAYWRIGHT_BROWSERS_PATH: the parent's value when set, else <real HOME>/.cache/ms-playwright", () => {
+  const probe = (c) => loaderFile(c.side, `fs.writeFileSync(${q(path.join(c.side, "pwb.txt"))}, String(process.env.PLAYWRIGHT_BROWSERS_PATH)); return { ok: true };`);
+  const a = mk();
+  const homeA = REAL_HOME_PLANT(a);
+  const val = path.join(a.base, "some-browsers-dir");
+  jg(a.app, { env: { MVP_GATES_LOADER: probe(a), HOME: homeA, PLAYWRIGHT_BROWSERS_PATH: val } });
+  assert.equal(fs.readFileSync(path.join(a.side, "pwb.txt"), "utf8"), val);
+  const b = mk();
+  const homeB = REAL_HOME_PLANT(b);
+  jg(b.app, { env: { MVP_GATES_LOADER: probe(b), HOME: homeB }, drop: ["PLAYWRIGHT_BROWSERS_PATH"] });
+  assert.equal(fs.readFileSync(path.join(b.side, "pwb.txt"), "utf8"), path.join(homeB, ".cache", "ms-playwright"), "unset in the parent: the default cache path must be passed explicitly, since HOME is no longer the real one");
+});
+
+test("GP2-12 the real playwright path: chromium and its helpers run with a scratch HOME (never the real one) and an explicit PLAYWRIGHT_BROWSERS_PATH, and the page still loads", { skip: !hasProc && "needs /proc (Linux)" }, async (t) => {
+  if (!needPw(t)) return;
+  const c = mk();
+  const home = REAL_HOME_PLANT(c);
+  const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (!browsers) { t.skip("skip: PLAYWRIGHT_BROWSERS_PATH is not set here, so a fake HOME would hide the browser"); return; }
+  const out = path.join(c.side, "o.json");
+  const child = spawn(process.execPath, [GATES, "--app", c.app, "--json", "--runs", "1", "--out", out], { env: gatesEnv({ HOME: home, PLAYWRIGHT_BROWSERS_PATH: browsers, TMPDIR: c.tdir }, ["MVP_GATES_LOADER"]), cwd: tmp, stdio: "ignore" });
+  const done = new Promise((res) => child.on("close", res));
+  let finished = false; done.then(() => { finished = true; });
+  const seen = new Set(), bad = [], envs = [];
+  while (!finished) {
+    for (const d of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(d) || Number(d) === process.pid) continue;
+      try {
+        const cmd = fs.readFileSync(`/proc/${d}/cmdline`, "latin1");
+        if (!/chrom|headless_shell/i.test(cmd) || /node|mvp-gates/.test(cmd.split("\0")[0])) continue;
+        seen.add(d);
+        const env = Object.fromEntries(fs.readFileSync(`/proc/${d}/environ`, "latin1").split("\0").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+        if (!Object.keys(env).length) continue; // zygote, renderer, gpu and utility helpers rewrite their environ area: empty, nothing to check
+        envs.push(env);
+        if (env.HOME === home) bad.push("HOME is the real HOME");
+        if (env.HOME && env.PLAYWRIGHT_BROWSERS_PATH !== browsers) bad.push("PLAYWRIGHT_BROWSERS_PATH not explicit");
+      } catch { /* gone or unreadable */ }
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  await done;
+  assert.ok(seen.size > 0, "the probe never saw a chromium process, so it proves nothing");
+  assert.ok(envs.some((e) => e.HOME), "no chromium process had a HOME to check");
+  assert.deepEqual([...new Set(bad)], [], "chromium got the real HOME or no explicit browsers path");
+  const g = Object.fromEntries(JSON.parse(fs.readFileSync(out, "utf8")).gates.map((x) => [x.name, x]));
+  assert.equal(g["web-load"].status, "pass", `with a scratch HOME the browser must still be found: ${g["web-load"].detail}`);
+});
+
+// PS-R2. Pinned seam: the verified copy is kept until the secrets gate has scanned it, so it exists while expo-go runs (black-box,
+// a swap during expo-go is otherwise already caught by the re-hash; the scan-after-hash gap is synchronous and cannot be raced).
+const expoProbe = (c, body) => {
+  fs.mkdirSync(path.join(c.app, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(c.app, "scripts", "check-expo-go.sh"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+};
+const okLoader = (c) => loaderFile(c.side, "return { ok: true };");
+
+test("GP2-13 the verified copy outlives web-load and is still there, byte-identical, while expo-go runs (the secrets gate scans it, not the live dist/); it is gone when the run ends", () => {
+  const c = mk();
+  expoProbe(c, `node -e ${q(`const fs=require('fs');const hits=[];const w=(d,k)=>{if(k>4)return;let es;try{es=fs.readdirSync(d,{withFileTypes:true})}catch{return}for(const e of es){const p=d+'/'+e.name;if(e.isDirectory())w(p,k+1);else if(e.name==='index.html')hits.push(fs.readFileSync(p,'utf8')===${q(PAGE)})}};w(process.env.TMPDIR||'/tmp',0);fs.writeFileSync(${q(path.join(c.side, "expo-copies.json"))},JSON.stringify(hits))`)}`);
+  const j = jg(c.app, { env: { MVP_GATES_LOADER: okLoader(c), TMPDIR: c.tdir } });
+  assert.equal(j["web-load"].status, "pass", j["web-load"].detail);
+  assert.equal(j["expo-go"].status, "pass", j["expo-go"].detail);
+  assert.equal(j["privacy-secrets"].status, "pass", j["privacy-secrets"].detail);
+  const copies = JSON.parse(fs.readFileSync(path.join(c.side, "expo-copies.json"), "utf8"));
+  assert.ok(copies.includes(true), `no byte-identical index.html copy under TMPDIR while expo-go ran (saw ${JSON.stringify(copies)}): the secrets gate has no verified copy to scan`);
+  assert.deepEqual(walk(c.tdir), [], "the copy (or other scratch files) outlived the run");
+});
+
+test("GP2-14 (characterization, already green) an export holding a token-shaped string that expo-go then rewrites out of the live dist/ is not vouched for: privacy-secrets fails and the token never reaches the output", () => {
+  const leak = [S("glpat", "-"), "A1b2C3d4E5f6G7h8I9j0"].map((x) => q(x)).join("+");
+  const c = mk({ scripts: { "export:web": node(`const f=require('fs');f.mkdirSync('dist/assets',{recursive:true});f.copyFileSync('page.html','dist/index.html');f.writeFileSync('dist/assets/leak.js','var a="'+${leak}+'";\\n')`) } });
+  expoProbe(c, "printf 'var a=1;\\n' > dist/assets/leak.js");
+  const r = rungates(["--app", c.app, "--json", "--runs", "1"], { env: { MVP_GATES_LOADER: okLoader(c) } });
+  assert.equal(r.code, 0, r.out + r.err);
+  const g = Object.fromEntries(JSON.parse(r.out).gates.map((x) => [x.name, x]));
+  assert.equal(g["privacy-secrets"].status, "fail", "a tree that held a token-shaped string during web-load was vouched for after a swap");
+  assert.ok(!(r.out + r.err).includes("A1b2C3d4E5f6G7h8I9j0"), "the token text reached the output");
+});

@@ -121,17 +121,19 @@ const envLoader = (side, want) => {
   return p;
 };
 
-test("HARD-6 injected loader: it sees PLAYWRIGHT_BROWSERS_PATH exactly as set (pass); unset in the parent means unset in the child (fail when it expects the value); a planted FAKE_SECRET never reaches it", () => {
+test("HARD-6 injected loader: it sees PLAYWRIGHT_BROWSERS_PATH exactly as set (pass); unset in the parent now means the explicit default <HOME>/.cache/ms-playwright in the child (GP2-10, reverses \"unset stays unset\"); a planted FAKE_SECRET never reaches it", () => {
   const val = path.join(tmp, "some-browsers-dir");
   const c = mk();
   const fake = "FAKE" + "_" + "SECRET";
   const j = jg(c.app, [], { env: { MVP_GATES_LOADER: envLoader(c.side, val), PLAYWRIGHT_BROWSERS_PATH: val, [fake]: "planted-" + "x".repeat(12) } });
   assert.equal(j["web-load"].status, "pass");
   assert.ok(!fs.readFileSync(path.join(c.side, "seen-env"), "utf8").includes("planted-"), "FAKE_SECRET reached the loader child");
+  // GP2-10 (was: unset stays unset): the child no longer gets the real HOME, so the default browser cache path is passed explicitly
+  const dflt = path.join(process.env.HOME, ".cache", "ms-playwright");
   const d = mk();
-  assert.equal(jg(d.app, [], { env: { MVP_GATES_LOADER: envLoader(d.side, val) }, drop: ["PLAYWRIGHT_BROWSERS_PATH"] })["web-load"].status, "fail", "child must not see a value the parent never set");
+  assert.equal(jg(d.app, [], { env: { MVP_GATES_LOADER: envLoader(d.side, val) }, drop: ["PLAYWRIGHT_BROWSERS_PATH"] })["web-load"].status, "fail", "child must not see a value other than the parent's or the default");
   const e = mk();
-  assert.equal(jg(e.app, [], { env: { MVP_GATES_LOADER: envLoader(e.side, null) }, drop: ["PLAYWRIGHT_BROWSERS_PATH"] })["web-load"].status, "pass");
+  assert.equal(jg(e.app, [], { env: { MVP_GATES_LOADER: envLoader(e.side, dflt) }, drop: ["PLAYWRIGHT_BROWSERS_PATH"] })["web-load"].status, "pass", "unset in the parent: the child must see the explicit default <HOME>/.cache/ms-playwright");
 });
 
 // ---- (b) escaped grandchildren ----
