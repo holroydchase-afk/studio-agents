@@ -60,7 +60,8 @@ test("FDX-19 at 360x640 each settings card (Output, Stack, Hosting) is at most 4
     for (let step = 0; step < 14 && measured.length < 3; step++) {
       await page.waitForTimeout(700);
       const last = bubbles.last();
-      const defaults = last.getByRole("button", { name: "Use defaults", exact: true });
+      // FDX-UX-R3: output and stack cards end with "Use defaults and run"; the hosting card has no such button, so its one button anchors it.
+      const defaults = last.getByRole("button", { name: /^(Use defaults and run|Hosted by us)$/ });
       if (await defaults.count()) {
         // The card is the direct child of the bubble that holds the Use defaults button.
         const h = await defaults.first().evaluate((el) => {
@@ -71,7 +72,7 @@ test("FDX-19 at 360x640 each settings card (Output, Stack, Hosting) is at most 4
         });
         measured.push(h);
         const buttons = await last.getByRole("button").allInnerTexts();
-        const real = buttons.find((b) => b.trim() !== "Use defaults");
+        const real = buttons.find((b) => b.trim() !== "Use defaults and run");
         await last.getByRole("button", { name: real.trim(), exact: true }).first().click();
         continue;
       }
@@ -80,7 +81,7 @@ test("FDX-19 at 360x640 each settings card (Output, Stack, Hosting) is at most 4
         if (await b.count()) { await b.first().click(); break; }
       }
     }
-    assert.equal(measured.length, 3, `expected 3 settings cards (Use defaults on each), saw ${measured.length}`);
+    assert.equal(measured.length, 3, `expected 3 settings cards (a Use defaults and run or Hosted by us button on each), saw ${measured.length}`);
     const tall = measured.filter((m) => m.height > 480).map((m) => `${Math.round(m.height)} px: ${m.text}`);
     assert.deepEqual(tall, [], "FDX-19: a settings card is taller than 480 px at 360x640");
   } finally {

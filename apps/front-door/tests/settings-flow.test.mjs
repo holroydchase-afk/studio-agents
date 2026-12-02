@@ -34,7 +34,8 @@ const CARD = resultCard(RECEIPT, GATES);
 const FULL = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap."; // 0 gaps
 const BARE = "A pantry list."; // 5 gaps, 3 asked
 const RUN_NOW = "Run it now";
-const USE_DEFAULTS = "Use defaults";
+// FDX-UX-R3: the label says it runs; the hosting card has no such button (see settings-ux.test.mjs).
+const USE_DEFAULTS = "Use defaults and run";
 const LINE_FULL_EXPO = "Settings: Full app, Expo / React Native, hosted by us.";
 
 function spy(inner) {
@@ -86,20 +87,20 @@ test("FDX-8 boundary: Use defaults tapped twice in the same moment queues 1 run"
   assert.equal(runner.submits.length, 1, "the runner saw 1 submit");
 });
 
-test("FDX-8 Use defaults on the last (hosting) card also runs, using what was picked before it", async () => {
+test("FDX-8 the last (hosting) card runs with what was picked before it (FDX-UX-R3: that card has no Use defaults button, Hosted by us runs)", async () => {
   const { flow, runner } = await make(SET);
   const tp = tapper(flow);
   let s = await tp.go(await toRunNow(flow, tp, FULL), RUN_NOW);
   s = await tp.go(s, "Quick web prototype");
   s = await tp.go(s, "Next.js");
   assert.equal(last(s).settingKey, "hosting");
-  s = await tp.go(s, USE_DEFAULTS);
+  s = await tp.go(s, "Hosted by us");
   assert.equal(runner.submits.length, 1);
   assert.match(runner.submits[0], /Output: Quick web prototype\nStack: Next\.js\nHosting: Hosted by us/);
 });
 
 // ---- FDX-9 ----
-test("FDX-9 each settings card has 4 choices or fewer, the first (the default) is the one primary, and Use defaults is last", async () => {
+test("FDX-9 each settings card has 4 choices or fewer, the first (the default) is the one primary, and Use defaults is last (FDX-UX-R3: not on the hosting card)", async () => {
   const { flow } = await make(SET);
   const tp = tapper(flow);
   let s = await tp.go(await toRunNow(flow, tp, FULL), RUN_NOW);
@@ -108,9 +109,12 @@ test("FDX-9 each settings card has 4 choices or fewer, the first (the default) i
     const c = last(s);
     seen.push(c.settingKey);
     assert.equal(c.kind, "ChoiceButtons");
-    assert.ok(c.buttons.length >= 2 && c.buttons.length <= 4, `${c.settingKey}: ${c.buttons.length} choices`);
-    assert.equal(c.buttons.at(-1), USE_DEFAULTS, `${c.settingKey}: Use defaults is last`);
-    assert.equal(c.buttons.filter((b) => b === USE_DEFAULTS).length, 1);
+    assert.ok(c.buttons.length >= 1 && c.buttons.length <= 4, `${c.settingKey}: ${c.buttons.length} choices`);
+    if (c.settingKey === "hosting") assert.ok(!c.buttons.includes(USE_DEFAULTS));
+    else {
+      assert.equal(c.buttons.at(-1), USE_DEFAULTS, `${c.settingKey}: Use defaults is last`);
+      assert.equal(c.buttons.filter((b) => b === USE_DEFAULTS).length, 1);
+    }
     assert.equal(c.primary, c.buttons[0], `${c.settingKey}: the default is first and is the primary`);
     assert.equal(new Set(c.buttons).size, c.buttons.length, "no repeated choice");
     s = await tp.go(s, c.buttons[0]);
@@ -128,20 +132,20 @@ test("FDX-9 the exact choices: output, stack (full app and prototype) and hostin
   s = await tp.go(s, "Full app");
   assert.deepEqual(last(s).buttons, ["Expo / React Native", "Plain HTML", "Next.js", USE_DEFAULTS]);
   s = await tp.go(s, "Expo / React Native");
-  assert.deepEqual(last(s).buttons, ["Hosted by us", USE_DEFAULTS]);
+  assert.deepEqual(last(s).buttons, ["Hosted by us"]); // FDX-UX-R3: one real choice, one button
 });
 
 test("FDX-9 an unbuilt choice is named as coming later in the text and has no button: Prototype first, Rented box", async () => {
   const { flow } = await make(SET);
   const tp = tapper(flow);
   let s = await tp.go(await toRunNow(flow, tp, FULL), RUN_NOW);
-  assert.match(textOf(last(s)), /Prototype first, then full app: coming later/);
+  assert.match(textOf(last(s)), /Coming later: Prototype first, then full app\./); // FDX-UX-R2 wording
   const output = last(s);
   s = await tp.go(s, "Full app");
   s = await tp.go(s, "Expo / React Native");
   const host = last(s);
   assert.equal(host.settingKey, "hosting");
-  assert.match(textOf(host), /Rented box: coming later/);
+  assert.match(textOf(host), /Coming later: Rented box\./); // FDX-UX-R2 wording
   for (const c of [output, host]) assert.ok(!c.buttons.some((b) => /rented|prototype first/i.test(b)), `no button for a coming-later choice: ${c.buttons}`);
   const before = JSON.stringify(s);
   const typed = await tapper(flow).go(s, "Rented box"); // typing the name of a choice that is not a button changes nothing
@@ -176,9 +180,12 @@ test("FDX-9 on the chat adapter, Use defaults is the one quiet choice and the ot
     assert.equal(parts.length, 1);
     const choices = parts[0].payload.choices;
     assert.ok(choices.length <= 4);
-    assert.equal(choices.at(-1).label, USE_DEFAULTS);
-    assert.equal(choices.at(-1).variant, "quiet");
-    for (const c of choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
+    const hosting = last(s).settingKey === "hosting"; // FDX-UX-R3: no Use defaults button there
+    if (!hosting) {
+      assert.equal(choices.at(-1).label, USE_DEFAULTS);
+      assert.equal(choices.at(-1).variant, "quiet");
+    }
+    for (const c of hosting ? choices : choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
     for (const c of choices) assert.ok(c.label.length >= 1 && c.label.length <= 40, `label length ${c.label}`);
     s = await tp.go(s, last(s).buttons[0]);
   }
@@ -194,7 +201,7 @@ test("FDX-5 when the runner can only build Expo, the stack card has 1 real choic
   const c = last(s);
   assert.equal(c.settingKey, "stack");
   assert.deepEqual(c.buttons, ["Expo / React Native", USE_DEFAULTS]);
-  assert.match(textOf(c), /Next\.js: coming later/);
+  assert.match(textOf(c), /Coming later: Next\.js\./); // FDX-UX-R2 wording
   assert.ok(!c.buttons.includes("Next.js"));
   const after = await tp.go(s, "Next.js"); // typed anyway
   assert.equal(JSON.stringify(after), JSON.stringify(s), "a refused stack changes nothing");
