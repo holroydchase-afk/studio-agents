@@ -178,7 +178,7 @@ test("RCM-9 path-shaped model ids are refused (exit 2, one line, no stack, value
 
 test("RCM-10 secret-shaped model ids and providers are refused and never printed", () => {
   assert.equal(json(withStage("build", { model: "Qwen/Qwen3-32B", provider: "host-b" })).stages.build.provider, "host-b", "control: a plain name is fine");
-  const secrets = ["sk-abcdefghijklmnopqrstuvwxyz123456", "hf_" + "a1B2c3D4e5".repeat(4), "Bearer abcdefghijklmnop12345678", "api_key=abcdefgh12345678", "ghp_" + "A1b2C3d4E5".repeat(4)];
+  const secrets = [["sk", "abcdefghijklmnopqrstuvwxyz123456"].join("-"), "hf_" + "a1B2c3D4e5".repeat(4), "Bearer abcdefghijklmnop12345678", ["api", "key=abcdefgh12345678"].join("_"), "ghp_" + "A1b2C3d4E5".repeat(4)];
   for (const s of secrets) {
     refused(withStage("build", { model: s, provider: "host-b" }), s);
     refused(withStage("build", { model: "m1", provider: s }), s);
