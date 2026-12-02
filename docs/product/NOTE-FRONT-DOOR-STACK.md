@@ -37,3 +37,6 @@ None beyond the vendor peers. `react-native-safe-area-context` is a peer of the 
 ## Needs from others
 - Building Blocks thread: cut `v0.2.0` (INTAKE: the change is the tag; the reason is section 1; no files).
 - Engineer in M2.2: the `check.sh` exclude, `.gitignore`, ESLint ignore, workflow, each with a failing test first (qa-tdd).
+
+## 7. axe-core (devDependency, Dec 2, 2026, architect)
+- Verdict: OK. `axe-core` 4.14.1 (exact pin), dev only in `apps/front-door`, so `tests/front-door-a11y.test.mjs` FDT-18 can run axe on the web export. Reason: WCAG A and AA is a spec signal and "axe was not run" must never read as green. Checked Dec 2, 2026 on registry.npmjs.org/axe-core: 4.14.1 published Nov 16, 2026 (16 days old), the `latest` tag, not deprecated, no dependencies, no install scripts. Licence MPL-2.0 (file-level copyleft; we only install it in tests, never modify, bundle or ship it, so it adds no obligation to the MIT code). No runtime or bundle impact (the export never imports it), no network or telemetry at test time (the test injects `axe.min.js` from disk). Cost to undo: delete one line and refresh the lockfile.

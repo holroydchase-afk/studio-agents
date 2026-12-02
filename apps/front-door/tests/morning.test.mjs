@@ -65,30 +65,35 @@ test("FDT-9 FDT-13 the result headline is morningCard()'s headline and the first
   assert.equal(r.infos[0].payload.title, m.headline);
 });
 
-test("FDT-9 the receipt is on screen after the headline: time, rounds, tokens, gates, dependencies with reasons", async () => {
+test("FDT-9 UX-R15 the receipt rows are Time:, Rounds:, Checks: after the headline; tokens are left out when not measured", async () => {
   const m = await model(BASE);
   const r = result(await run(BASE));
-  const order = [m.headline, m.receipt.timeLine, m.receipt.roundsLine, m.receipt.tokensLine, ...m.receipt.gates].map((s) => at(r.text, s));
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "headline, time, rounds, tokens, then gates, in that order");
   assert.equal(m.receipt.tokensLine, "tokens: not measured", "fixture has tokens 0");
-  assert.match(r.text, /2 rounds/);
+  const order = [m.headline, `Time: ${m.receipt.timeLine}`, "Rounds: 2", "Checks: 3 of 4 passed, 1 pending"].map((s) => at(r.text, s));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "headline, Time, Rounds, then Checks, in that order");
+  // UX-R15: the old strings are gone from the screen (the model in cards.ts still produces them).
+  assert.doesNotMatch(r.text, /tokens: not measured/, "an unmeasured token count is omitted, not announced");
+  assert.doesNotMatch(r.text, /\d rounds/, "Rounds: 2, not '2 rounds'");
+  // Observed: the Time row still reads "Time: about 5 min" (the timeLine text from cards.ts); pinned as-is, see QA-R1 in the report.
   assert.ok(m.receipt.dependencies.length === 2);
   for (const d of m.receipt.dependencies) { at(r.text, d.name); at(r.text, d.reason); }
   assert.match(r.text, /reason not given/, "a dependency with no reason says so, never blank");
 });
 
-test("FDT-9 the runner line reads 'Run by: <model from the ledger>' and comes after the receipt", async () => {
+test("FDT-9 UX-R15 the runner line reads 'Run by: <model from the ledger>' and comes after Checks and the dependencies", async () => {
   const m = await model(BASE);
   assert.equal(m.runLine, "Run by: opus, sonnet");
   const r = result(await run(BASE));
-  assert.ok(at(r.text, m.runLine) > at(r.text, m.receipt.tokensLine), "runner line after the receipt");
+  assert.ok(at(r.text, m.runLine) > at(r.text, "Checks:"), "runner line after the checks row");
+  assert.ok(at(r.text, m.runLine) > at(r.text, "left-pad"), "runner line after the dependencies");
 });
 
-test("FDT-9 a receipt with no model in the ledger says 'Run by: model not recorded', never an invented model", async () => {
+test("FDT-9 UX-R15 a receipt with no model in the ledger leaves the 'Run by' row out, never an invented model", async () => {
   const { stages, ...noModels } = BASE;
   const r = result(await run(noModels));
-  at(r.text, "Run by: model not recorded");
-  assert.doesNotMatch(r.text, /Run by: (opus|sonnet|haiku|Claude)/i);
+  assert.doesNotMatch(r.text, /Run by/, "no model recorded: no Run by row at all (UX-R15)");
+  assert.doesNotMatch(r.text, /model not recorded/);
+  assert.doesNotMatch(r.text, /(opus|sonnet|haiku|Claude)/i);
 });
 
 test("FDT-9 the phone line shows until the phone-proof gate passes, then it reads passed and not pending", async () => {
@@ -100,6 +105,8 @@ test("FDT-9 the phone line shows until the phone-proof gate passes, then it read
   assert.doesNotMatch(pass.text, /Phone proof pending/);
   // never over-claims: pending is the last line of the result text, after the runner line
   assert.ok(at(result(pending).text, "Phone proof pending.") > at(result(pending).text, "Run by:"), "phone line comes after the runner line");
+  // UX-R15: the phone-proof line is said once (not also folded into the runner line or the gate list).
+  assert.equal(result(pending).text.split("Phone proof pending").length - 1, 1, "phone-proof line appears exactly once");
 });
 
 test("FDT-12 four screenshots, one without a description: three show with their descriptions, the undescribed one does not", async () => {
@@ -141,4 +148,29 @@ test("FDT-13 a stopped receipt still shows its headline and Start over", async (
   const r = result(await run(stopped));
   assert.equal(r.infos[0].payload.title, m.headline);
   assert.ok(r.choices.includes("Start over"), `got [${r.choices.join(", ")}]`);
+});
+
+// UX-R13 UX-R15: the demo's receipt is marked pretend, so the card says so and invents no numbers.
+// This receipt is what apps/front-door/src/App.tsx hands the runner (kept in step with its RECEIPT by hand, see the source test below).
+const DEMO = { idea: "demo", outcome: "complete", stopped: false, stop_reason: null, totals: { tokens: 0, rounds: null }, elapsed_min: null, dependencies_added: [], outcome_reason: "demo", gates: [], pretend: true };
+
+test("UX-R13 the demo receipt headline is 'Pretend run finished. No app was built.' with the acted-out note and no invented numbers", async () => {
+  const r = result(await run(DEMO));
+  assert.equal(r.infos[0].payload.title, "Pretend run finished. No app was built.");
+  assert.match(r.text, /these steps are acted out/, "the note says the steps are acted out");
+  assert.doesNotMatch(r.text, /about \d+ min/i, "no invented time (UX-R13)");
+  assert.doesNotMatch(r.text, /\d+ rounds?/i, "no invented rounds (UX-R13)");
+  assert.doesNotMatch(r.text, /\bpass /i, "no invented passing checks (UX-R15)");
+  assert.doesNotMatch(r.text, /^Built\./m, "never claims 'Built.'");
+  assert.ok(r.choices.includes("Start over"), `Start over is a button, got [${r.choices.join(", ")}]`);
+});
+
+test("UX-R13 the demo page's own RECEIPT in App.tsx is marked pretend and carries no invented time, rounds or gates", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const receipt = src.slice(src.indexOf("const RECEIPT"), src.indexOf("};", src.indexOf("const RECEIPT")));
+  assert.match(receipt, /pretend:\s*true/);
+  assert.match(receipt, /elapsed_min:\s*null/);
+  assert.match(receipt, /rounds:\s*null/);
+  assert.match(receipt, /gates:\s*\[\s*\]/);
 });

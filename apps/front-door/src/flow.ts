@@ -307,6 +307,8 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     return show("Still running: not finished yet.");
   }
   // The runner hands back the receipt (with its gates); a finished card (it has a headline) is still accepted.
+  const DEMO_HEADLINE = "Pretend run finished. No app was built.";
+  const DEMO_NOTE = "Demo: these steps are acted out, so there are no real timings, tokens or checks.";
   function morningCards(state: FlowState, receipt: Record<string, unknown>): FlowState {
     const m = morningCard(receipt, "Claude");
     const r = m.receipt;
@@ -315,18 +317,31 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     if (r.dependencies.length > MAX_DEPS) deps.push(`and ${r.dependencies.length - MAX_DEPS} more`);
     // Left out and what was assumed come from the idea file that was sent. They sit on the result card, each on its own line
     // (UX-R1, UX-R3); the timeline above stays one line.
+    // A pretend run (the demo receipt sets pretend: true) has no real time, rounds or checks, so none are shown (UX-R13).
+    const demo = receipt.pretend === true;
+    const unknown = (v: string) => /not recorded|not measured/.test(v);
+    const passed = r.gates.filter((g) => g.startsWith("pass ")).length;
+    const pending = r.gates.filter((g) => g.startsWith("pending ")).length;
+    const checks = r.gates.length ? `${passed} of ${r.gates.length} passed${pending ? `, ${pending} pending` : ""}` : "";
+    // Compact receipt rows (UX-R15): a row whose value is unknown is left out; the phone-proof line is said once.
+    const rows = demo ? [DEMO_NOTE] : [
+      ...(unknown(r.timeLine) ? [] : [`Time: ${r.timeLine}`]),
+      ...(unknown(r.roundsLine) ? [] : [`Rounds: ${r.roundsLine.replace(/ rounds?$/, "")}`]),
+      ...(unknown(r.tokensLine) ? [] : [r.tokensLine]),
+      ...(checks ? [`Checks: ${checks}`] : []),
+      ...deps,
+      ...(unknown(m.runLine) ? [] : [m.runLine]),
+      m.phoneLine,
+    ];
     const lines = [
       ...ideaLines(state),
       ...m.shots.map((s) => (s.theme && !s.description.toLowerCase().includes(s.theme.toLowerCase()) ? `${s.description} (${s.theme})` : s.description)),
-      [r.timeLine, r.roundsLine, r.tokensLine].join(", "),
-      ...(r.gates.length ? [r.gates.join(", ")] : []),
-      ...deps,
-      `${m.runLine}. ${m.phoneLine}`,
+      ...rows,
     ];
     const stopped = receipt.stopped === true || receipt.outcome !== "complete" || r.gates.some((g) => g.startsWith("fail "));
     // A second real action next to Start over, so the card always has buttons (QA-R3).
     const buttons = [...m.actions.filter((a) => a !== START_OVER), CHANGE_IDEA, START_OVER];
-    return push(state, () => [make(state, "result", "InfoCard", m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
+    return push(state, () => [make(state, "result", "InfoCard", demo ? DEMO_HEADLINE : m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
   }
   /** The Left out line and the I assumed lines of the idea this run was started with (none when the draft is gone). */
   function ideaLines(state: FlowState): string[] {

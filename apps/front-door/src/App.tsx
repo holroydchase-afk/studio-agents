@@ -11,10 +11,9 @@ const SENDER = 'demo';
 const HOME = 'https://chaseholroyd.com';
 // A pretend run: no key, no network, no queue. Labeled as a demo on the first screen.
 const RECEIPT = {
-  idea: 'demo', outcome: 'complete', stopped: false, stop_reason: null, totals: { tokens: 0, rounds: 5 },
-  elapsed_min: 5, dependencies_added: [], outcome_reason: 'demo',
-  // The runner hands back the receipt with its gates; the flow builds the morning card from it (spec 3.2).
-  gates: ['typecheck', 'tests', 'web-load'].map((name) => ({ name, status: 'pass', detail: 'demo' })).concat([{ name: 'phone-proof', status: 'pending', detail: '' }]),
+  idea: 'demo', outcome: 'complete', stopped: false, stop_reason: null, totals: { tokens: 0, rounds: null },
+  // No invented time, rounds or checks (UX-R13): the flow reads pretend: true and shows a pretend-run card instead.
+  elapsed_min: null, dependencies_added: [], outcome_reason: 'demo', gates: [], pretend: true,
 };
 
 /** A slim top bar (UX-R6): the way back, what this page does, and one line about it. The page's own title is in app.json. */
@@ -25,8 +24,9 @@ function TopBar() {
   const anchor = { href: HOME } as object;
   return (
     <View style={[styles.bar, { paddingTop: top + SPACE.xs, backgroundColor: c.bg, borderBottomColor: c.line }]}>
-      <Pressable accessibilityRole="link" accessibilityLabel="Back to chaseholroyd.com" onPress={() => { void Linking.openURL(HOME); }} hitSlop={SPACE.sm} {...anchor}>
-        <Txt variant="subheadline" tone="accent" style={styles.underline}>Back to chaseholroyd.com</Txt>
+      <Pressable accessibilityRole="link" accessibilityLabel="Back to chaseholroyd.com" onPress={() => { void Linking.openURL(HOME); }} style={styles.back} {...anchor}>
+        <View style={[styles.chevron, { borderColor: c.muted }]} />
+        <Txt variant="subheadline" tone="muted">Back to chaseholroyd.com</Txt>
       </Pressable>
       <Txt variant="title3" role="header" level={1}>Turn an idea into an app</Txt>
       <Txt variant="subheadline" tone="muted">Describe an app. Watch a pretend build.</Txt>
@@ -70,5 +70,6 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   // Slim on purpose: the chat pins a new reply to the bottom of the list, so a taller bar pushes the restate card under it at 360 by 640.
   bar: { paddingHorizontal: SPACE.md, paddingBottom: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
-  underline: { textDecorationLine: 'underline' },
+  chevron: { width: 8, height: 8, borderLeftWidth: 2, borderBottomWidth: 2, transform: [{ rotate: '45deg' }], marginLeft: 3, marginRight: SPACE.xs },
+  back: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
 });

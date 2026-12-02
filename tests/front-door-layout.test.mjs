@@ -155,7 +155,7 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
       if (count > measured) { for (let i = measured; i < count; i++) await measure(i); measured = count; }
       const last = bubbles.nth(count - 1);
       const text = await last.innerText();
-      if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /^Built\.|Paused|Partly|skip this one/im.test(text)) break;
+      if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /^Pretend run finished|Paused|Partly|skip this one/im.test(text)) break;
       const names = ["Run it now", "That's right", "Looks right", "Yes", "Skip"];
       let tapped = false;
       for (const n of names) {
@@ -206,7 +206,7 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
       if (/Left out|I assumed|Queued|Specifying|Checking/.test(timeline[0].text)) fails.push(`UX-R1: the finished timeline still lists rows or Left out: ${label(timeline[0].text)}`);
       if (timeline[0].h > 140) fails.push(`UX-R1: the collapsed timeline card is ${Math.round(timeline[0].h)} px tall (one line plus its title is well under 140)`);
     }
-    const resultCard = allCards.find((c) => /^\s*Built\./.test(c.text) || /Built\./.test(c.text.split("\n")[0] ?? ""));
+    const resultCard = allCards.find((c) => /^\s*Pretend run finished/.test(c.text) || /Pretend run finished/.test(c.text.split("\n")[0] ?? ""));
     if (!resultCard) fails.push("UX-R1: no result card found");
     else if (!/Left out/.test(resultCard.text)) fails.push("UX-R1: the result card has no Left out line");
     // UX-R1: the settled screen, nothing scrolled by the test: the result headline and its first button are inside the VISIBLE area
@@ -224,12 +224,12 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     }, headerBottom);
     const settled = await page.evaluate(() => {
       const leaf = (re) => [...document.querySelectorAll("*")].filter((el) => el.children.length === 0 && re.test((el.textContent ?? "").trim()));
-      const head = leaf(/^Built\./).at(-1);
+      const head = leaf(/^Pretend run finished/).at(-1);
       const r = head?.getBoundingClientRect();
       return { found: !!head, top: r?.top, bottom: r?.bottom, scrollY: window.scrollY, vh: window.innerHeight };
     });
     const vis = `visible list area ${Math.round(visibleArea.top)} to ${Math.round(visibleArea.bottom)} px (composer top ${visibleArea.composerTop === null ? "?" : Math.round(visibleArea.composerTop)}, list bottom ${visibleArea.scrollerBottom === null ? "?" : Math.round(visibleArea.scrollerBottom)})`;
-    if (!settled.found) fails.push("UX-R1: could not find the result headline (it starts 'Built.')");
+    if (!settled.found) fails.push("UX-R1: could not find the result headline (it starts 'Pretend run finished', UX-R13)");
     else {
       if (settled.top < visibleArea.top - 0.5) fails.push(`UX-R1: the result headline top is ${Math.round(settled.top)} px, above the header bottom ${Math.round(visibleArea.top)} px`);
       if (settled.bottom > visibleArea.bottom + 0.5) fails.push(`UX-R1: the result headline bottom is ${Math.round(settled.bottom)} px, below the ${vis}`);

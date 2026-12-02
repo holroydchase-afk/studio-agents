@@ -92,6 +92,8 @@ async function shoot(browser, base, theme) {
   await page.getByRole('textbox', { name: 'Message' }).fill(IDEA);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await last().getByRole('button', { name: 'Looks right', exact: true }).waitFor({ timeout: 15000 });
+  // The reply has finished streaming (Stop is gone, Send is back), so the buttons are live and not greyed (UX-R21).
+  await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30000 });
   await page.waitForTimeout(600);
   await save('2-restate');
 
@@ -110,7 +112,7 @@ async function shoot(browser, base, theme) {
   await page.waitForTimeout(300);
   await save('3-running');
 
-  await page.getByText(/^Built\./).last().waitFor({ timeout: 60000 });
+  await page.getByText(/^Pretend run finished/).last().waitFor({ timeout: 60000 });
   await page.getByRole('button', { name: 'Start over', exact: true }).last().waitFor();
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30000 }); // the reply has finished (Stop is gone)
   await page.waitForTimeout(1200);
