@@ -15,6 +15,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = join(root, "docs/evals/front-door-topbar");
 const STEPS = ["1-first", "2-restate", "3-running", "4-morning"];
 const SCHEMES = ["light", "dark"];
+// apps/front-door/scripts/shots.cjs writes <n>-<screen>-360x640-<theme>.png, for example 3-running-360x640-dark.png.
+const name = (step, scheme) => `${step}-360x640-${scheme}.png`;
+const schemeOf = (f) => (/-dark\.png$/.test(f) ? "dark" : /-light\.png$/.test(f) ? "light" : "?");
 const files = () => (existsSync(DIR) ? readdirSync(DIR).filter((f) => f.endsWith(".png")).sort() : []);
 
 /** Decodes an 8-bit, non-interlaced PNG of colour type 0, 2, 4 or 6 into { width, height, at(x, y) -> [r, g, b] }. */
@@ -72,7 +75,7 @@ function pageBackground(img) {
 }
 
 test("UX-R4 the folder holds a light and a dark shot of each of the four screens", () => {
-  const want = SCHEMES.flatMap((s) => STEPS.map((n) => `${s}-${n}.png`)).sort();
+  const want = SCHEMES.flatMap((s) => STEPS.map((n) => name(n, s))).sort();
   assert.deepEqual(files(), want);
 });
 
@@ -91,8 +94,8 @@ test("UX-R4 dark shots really have a dark page background and light shots a ligh
   const wrong = [];
   for (const f of files()) {
     const bg = pageBackground(decodePng(readFileSync(join(DIR, f))));
-    if (f.startsWith("dark-") && bg > 90) wrong.push(`${f}: page background brightness ${Math.round(bg)} is not dark (want 90 or less)`);
-    if (f.startsWith("light-") && bg < 200) wrong.push(`${f}: page background brightness ${Math.round(bg)} is not light (want 200 or more)`);
+    if (schemeOf(f) === "dark" && bg > 90) wrong.push(`${f}: page background brightness ${Math.round(bg)} is not dark (want 90 or less)`);
+    if (schemeOf(f) === "light" && bg < 200) wrong.push(`${f}: page background brightness ${Math.round(bg)} is not light (want 200 or more)`);
   }
   assert.deepEqual(wrong, []);
 });
@@ -101,10 +104,10 @@ test("UX-R4 the mid-run shot differs from the first, restate and morning shots i
   const hash = (f) => createHash("sha256").update(readFileSync(join(DIR, f))).digest("hex");
   const clash = [];
   for (const s of SCHEMES) {
-    const run = `${s}-3-running.png`;
+    const run = name("3-running", s);
     if (!existsSync(join(DIR, run))) { clash.push(`${run} is missing`); continue; }
     for (const other of ["1-first", "2-restate", "4-morning"]) {
-      const o = `${s}-${other}.png`;
+      const o = name(other, s);
       if (existsSync(join(DIR, o)) && hash(run) === hash(o)) clash.push(`${run} is byte-identical to ${o}`);
     }
   }

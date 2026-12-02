@@ -81,11 +81,22 @@ test("FDT-11 a run that polls 5 states shows ONE timeline card, never one card p
   assert.equal(info(events).filter((c) => c.title === "Working on it").length, 0, "the per-state 'Working on it' cards are replaced by the one timeline card");
 });
 
-test("FDT-11 a repeated state does not add a card or a row", async () => {
+test("FDT-11 a repeated state does not add a card or a row (non-final states keep five rows; the final body is the collapsed line)", async () => {
   const events = await runWith(doneRun(["queued", "queued", "specifying", "building", "building", "checking", "done"]).rec);
   const [card, ...rest] = timelines(events);
   assert.ok(card && rest.length === 0, "one timeline card");
-  assert.equal(card.body.split("\n").filter((l) => LABELS.some((x) => l.startsWith(x))).length, 5, card.body);
+  // Only the first timeline event appends a card; every later one is an update of that same id.
+  assert.equal(timelineEvents(events).filter((e) => e.type === "component").length, 1, "exactly one timeline component is appended");
+  // Every NON-final body (the repeats included) is exactly the five rows, never a sixth row or a duplicated one.
+  const live = rowBodies(events);
+  assert.ok(live.length >= 3, `the timeline shows rows on several non-final states (saw ${live.length})`);
+  for (const body of live) {
+    const rows = body.split("\n").filter((l) => LABELS.some((x) => l.startsWith(x)));
+    assert.equal(rows.length, 5, body);
+    assert.deepEqual(rows.map((l) => LABELS.find((x) => l.startsWith(x))), LABELS, `one row per label, in order: ${body}`);
+  }
+  // UX-R1: once every row is done the body collapses to one line.
+  assert.equal(card.body.trim(), COLLAPSED, "the final timeline body is the collapsed line");
 });
 
 test("FDT-11 the five rows appear in order Queued, Specifying, Building, Checking, Done while the run is going", async () => {
