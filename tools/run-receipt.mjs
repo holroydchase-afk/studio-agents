@@ -25,11 +25,15 @@
 //   "closed-api") and cost_usd (number >= 0, or null = not measured); tokens may be null for a stage with a provider. model is any id
 //   that is not path-shaped, secret-shaped, over 100 characters or holding whitespace/control characters (a refused value is never
 //   echoed). The new keys, totals.cost_usd and by_provider appear only when the ledger supplied them; --blind strips them all.
+//   Retries and stop (docs/product/SPEC-LEDGER-PROVIDER.md): a stage may carry retries (integer >= 0) and stop (a plain word of up to 40
+//   characters); a bad one makes the ledger unusable (exit 2, never echoed). The stage line and --json show them only when supplied,
+//   totals.retries is their sum, and a stage whose stop is not "done" makes the outcome partial. They alone do not switch on by_provider
+//   or totals.cost_usd. --blind adds only the bare counts retried_stages and capped_stages, and only when the ledger supplied either.
 // Exit 0 ok, 2 usage error or unusable input (one-line reason, never a stack). Never exits 1. Plain Node, no network.
 // Writes only the --out file (atomic). Never prints ledger paths or any text from the ledger except stop_reason.
 import { readFileSync, writeFileSync, renameSync, existsSync, statSync, unlinkSync, realpathSync } from "node:fs";
 import { resolve, dirname, basename, join } from "node:path";
-import { SECRET_LINE } from "./secret-patterns.mjs";
+import { isSafeId as safeId, isSafeStop } from "./secret-patterns.mjs";
 
 const STAGES = ["staff-pm", "tests-pre", "build", "verify", "pr"];
 const STATES = ["pending", "started", "done", "skipped"];
@@ -79,16 +83,6 @@ function timeText(t) {
   return t.duration_min < 0.5 ? "under a minute" : `about ${Math.round(t.duration_min)} min`;
 }
 
-// A model id or provider name is data we print, so it must not be a path, a secret or a way to forge card lines.
-// Returns true when the value is safe; callers refuse with the stage and field only, never the value.
-function safeId(v, plain) {
-  if (typeof v !== "string" || v.length < 1 || v.length > 100) return false;
-  if (/[\s\u0000-\u001f\u007f]/.test(v)) return false;
-  if (/^[/~.]/.test(v) || v.includes("..") || v.includes("\\") || v.includes("://") || /^[A-Za-z]:[\\/]/.test(v) || (v.match(/\//g) || []).length >= 2) return false;
-  if (plain && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) return false;
-  return !SECRET_LINE.some((re) => re.test(v));
-}
-
 function readLedger(file) {
   if (typeof file !== "string") throw new Usage("--ledger is required");
   const p = resolve(file);
@@ -112,12 +106,16 @@ function readLedger(file) {
     if (x.model !== null && x.model !== undefined && !safeId(x.model, false)) throw bad(`stage ${s} has a bad model (an id with no path, key, spaces or control characters, up to 100 characters)`);
     if (x.weights !== undefined && !WEIGHTS.includes(x.weights)) throw bad(`stage ${s} has a bad weights (open or closed-api)`);
     if (x.cost_usd !== undefined && x.cost_usd !== null && !(typeof x.cost_usd === "number" && Number.isFinite(x.cost_usd) && x.cost_usd >= 0)) throw bad(`stage ${s} has a bad cost_usd (a number from 0, or null)`);
+    if (x.retries !== undefined && !(Number.isSafeInteger(x.retries) && x.retries >= 0)) throw bad(`stage ${s} has a bad retries (a whole number from 0)`);
+    if (x.stop !== undefined && !isSafeStop(x.stop)) throw bad(`stage ${s} has a bad stop (one plain word, no path, URL or key, up to 40 characters)`);
     if (!(Number.isSafeInteger(x.tokens) && x.tokens >= 0) && !(x.tokens === null && hasProvider)) throw bad(`stage ${s} is missing or has a bad field`);
     if (s === "verify" && x.verdict != null && !VERDICTS.includes(x.verdict)) throw bad("the verify stage has an unknown verdict");
     stages[s] = { state: x.state, model: x.model ?? null, tokens: x.tokens, rounds: x.rounds };
     if (hasProvider) stages[s].provider = x.provider;
     if (x.weights !== undefined) stages[s].weights = x.weights;
     if (x.cost_usd !== undefined) stages[s].cost_usd = x.cost_usd;
+    if (x.retries !== undefined) stages[s].retries = x.retries;
+    if (x.stop !== undefined) stages[s].stop = x.stop;
     times[s] = stageTime(x);
     if (s === "verify") stages[s].verdict = x.verdict ?? null;
   }
@@ -205,6 +203,8 @@ function outcome(l, gates = []) {
   const v = l.stages.verify.verdict;
   const notDone = STAGES.filter((s) => l.stages[s].state !== "done" && l.stages[s].state !== "skipped");
   if (l.stopped) return { outcome: "partial", reason: `the run was stopped: ${l.stop_reason || "no reason recorded"}` };
+  const capped = STAGES.find((s) => l.stages[s].stop !== undefined && l.stages[s].stop !== "done");
+  if (capped) return { outcome: "partial", reason: `stage ${capped} ended with stop ${l.stages[capped].stop}` };
   if (l.stages.verify.state !== "done") return { outcome: "partial", reason: "the run did not finish its checks" };
   if (l.stages.pr.state !== "done") return { outcome: "partial", reason: "the run did not reach its pull request" };
   if (notDone.length) return { outcome: "partial", reason: `${notDone.length} stage${notDone.length === 1 ? "" : "s"} did not finish` };
@@ -236,17 +236,21 @@ function build(flags) {
   const unmeasured = STAGES.filter((s) => l.stages[s].tokens === null);
   if (extended) rowTotals.cost_usd = sumCost(STAGES);
   if (unmeasured.length) rowTotals.unmeasured_stages = unmeasured;
+  if (STAGES.some((s) => "retries" in l.stages[s])) rowTotals.retries = STAGES.reduce((t, s) => t + (l.stages[s].retries ?? 0), 0);
   const result = {
     idea: flags.idea !== undefined ? flags.idea.trim() : "unnamed",
     lane: l.lane, touches: l.touches, stopped: l.stopped, stop_reason: l.stop_reason,
     stage_times: l.times,
     stages: Object.fromEntries(STAGES.map((s) => {
-      const { state, model, tokens, rounds, provider, weights, cost_usd } = l.stages[s];
+      const { state, model, tokens, rounds, provider, weights, cost_usd, retries, stop } = l.stages[s];
       const row = { state, model };
       if (provider !== undefined) row.provider = provider;
       if (weights !== undefined) row.weights = weights;
       if (cost_usd !== undefined) row.cost_usd = cost_usd;
-      return [s, { ...row, tokens: measured ? tokens : null, rounds }];
+      const tail = {};
+      if (retries !== undefined) tail.retries = retries;
+      if (stop !== undefined) tail.stop = stop;
+      return [s, { ...row, tokens: measured ? tokens : null, rounds, ...tail }];
     })),
     tokens_measured: measured,
     totals: rowTotals,
@@ -271,12 +275,19 @@ function build(flags) {
   return result;
 }
 
+// Two bare counts, only when the ledger supplied retries or stop: no stage name, retry number or stop word (SPEC-LEDGER-PROVIDER, blind mode).
 function blind(r) {
-  return {
+  const rows = STAGES.map((s) => r.stages[s]);
+  const b = {
     idea: r.idea, outcome: r.outcome,
     gates: r.gates, gates_passed: r.gates_passed, gates_failed: r.gates_failed,
     dependencies_added: r.dependencies_added.length,
   };
+  if (rows.some((x) => "retries" in x || "stop" in x)) {
+    b.retried_stages = rows.filter((x) => x.retries > 0).length;
+    b.capped_stages = rows.filter((x) => x.stop !== undefined && x.stop !== "done").length;
+  }
+  return b;
 }
 
 const usd = (c) => { let t = c.toFixed(6).replace(/0+$/, ""); if (t.endsWith(".")) t += "00"; else if (t.split(".")[1].length < 2) t += "0"; return `$${t}`; };
@@ -295,7 +306,7 @@ function card(r, isBlind) {
     out.push(`Lane: ${r.lane}, touches ${r.touches}${r.elapsed_min !== null ? `, ${r.elapsed_min} min` : ""}`);
     out.push(`Check verdict: ${r.verify_verdict ?? "none yet"}`);
     out.push(`Test-first: ${r.test_first.status} (${clean(r.test_first.reason)})`, "", "## Stages");
-    for (const s of STAGES) { const x = r.stages[s]; const t = stageText(x); out.push(`- ${s}: ${t.head}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}${t.cost}, ${x.rounds} rounds, ${timeText(r.stage_times[s])}`); }
+    for (const s of STAGES) { const x = r.stages[s]; const t = stageText(x); out.push(`- ${s}: ${t.head}, ${x.tokens === null ? "tokens not measured" : `${x.tokens} tokens`}${t.cost}, ${x.rounds} rounds${"retries" in x ? `, retries ${x.retries}` : ""}${"stop" in x ? `, stop: ${x.stop}` : ""}, ${timeText(r.stage_times[s])}`); }
   }
   out.push("", "## Gates");
   if (!r.gates.length) out.push("- none recorded");
@@ -304,6 +315,8 @@ function card(r, isBlind) {
   if (isBlind) out.push(`- ${r.dependencies_added.length} added`);
   else if (!r.dependencies_added.length) out.push("- none added");
   else for (const d of r.dependencies_added) out.push(`- ${clean(d.name)}: ${clean(d.reason)}`);
+  const counts = isBlind ? blind(r) : null;
+  if (counts && "retried_stages" in counts) out.push("", "## Retries and stops", `- retried stages: ${counts.retried_stages}`, `- capped stages: ${counts.capped_stages}`);
   if (!isBlind) {
     const un = r.totals.unmeasured_stages;
     const costUn = STAGES.filter((s) => r.stages[s].cost_usd === null);

@@ -20,6 +20,20 @@ export const SECRET_LINE = [
   /(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 
+// Safe-to-print ids (LGP, RCM): a model id, provider name or stop word is data a tool prints, so it must not be a path, a URL, a secret
+// or a way to forge card lines. Pure; callers refuse with the field name only, never the value. `plain` also demands one plain token.
+export function isSafeId(v, plain = false) {
+  if (typeof v !== "string" || v.length < 1 || v.length > 100) return false;
+  if (/[\s\u0000-\u001f\u007f]/.test(v)) return false;
+  if (/^[/~.]/.test(v) || v.includes("..") || v.includes("\\") || v.includes("://") || /^[A-Za-z]:[\\/]/.test(v) || (v.match(/\//g) || []).length >= 2) return false;
+  if (plain && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) return false;
+  return !SECRET_LINE.some((re) => re.test(v));
+}
+// A stop word: a plain token of up to 40 characters, not secret-shaped.
+export function isSafeStop(v) {
+  return typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(v) && !v.includes("..") && !SECRET_LINE.some((re) => re.test(v));
+}
+
 // Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
 // Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
 // Only the tail of one line and the head of the next are joined, so a minified one-line bundle stays cheap.
