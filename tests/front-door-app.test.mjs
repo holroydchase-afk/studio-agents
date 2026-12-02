@@ -127,3 +127,59 @@ test("FDS-21 .github/workflows/front-door.yml: path filter, pinned actions, no d
   assert.deepEqual(findUnpinned(text), [], "actions must be pinned by full sha");
   assert.doesNotMatch(text, /deploy-pages|actions\/deploy|upload-pages-artifact|\bgh-pages\b|\bdeploy\b\s*:|name:\s*.*\bdeploy\b/i, "no deploy step");
 });
+
+// FDS-CI-1: the five root browser tests must run in CI (front-door.yml), not only locally. Red until the workflow runs them.
+const ROOT_BROWSER_TESTS = [
+  "front-door-layout.test.mjs",
+  "front-door-a11y.test.mjs",
+  "front-door-shots.test.mjs",
+  "front-door-title.test.mjs",
+  "front-door-runner-screen.test.mjs",
+];
+
+test("FDS-CI-1 the five root browser test files exist and tests/check.sh does not list them (they run in front-door.yml)", () => {
+  for (const f of ROOT_BROWSER_TESTS) assert.ok(existsSync(join(root, "tests", f)), `tests/${f} is missing`);
+  const check = read(join(root, "tests/check.sh"));
+  for (const f of ROOT_BROWSER_TESTS) assert.ok(!check.includes(f), `tests/check.sh lists ${f}; it runs in front-door.yml instead`);
+});
+
+test("FDS-CI-1 front-door.yml installs Playwright chromium for the root tests, pinned like checks.yml, outside the checkout", () => {
+  const text = read(join(root, ".github/workflows/front-door.yml"));
+  const checks = read(join(root, ".github/workflows/checks.yml"));
+  const want = checks.match(/playwright@(\d+\.\d+\.\d+)/);
+  assert.ok(want, "checks.yml has no pinned playwright version to mirror");
+  assert.ok(text.includes(`playwright@${want[1]}`), `front-door.yml does not install playwright@${want[1]} (the version checks.yml pins)`);
+  assert.match(text, /playwright install[^\n]*chromium/, "chromium is not installed");
+  assert.match(text, /RUNNER_TEMP/, "Playwright must be installed under RUNNER_TEMP, outside the checkout");
+  assert.match(text, /NODE_PATH=[^\n]*RUNNER_TEMP[^\n]*>>\s*"?\$GITHUB_ENV/, "NODE_PATH is not exported to later steps");
+  assert.deepEqual(findUnpinned(text), [], "actions must be pinned by full sha");
+});
+
+test("FDS-CI-1 front-door.yml runs the five root browser tests from the repo root with CI=true, after apps/front-door npm ci", () => {
+  const text = read(join(root, ".github/workflows/front-door.yml"));
+  const ci = text.search(/npm ci --ignore-scripts/);
+  assert.ok(ci >= 0, "no apps/front-door npm ci step");
+  const runStart = text.search(/node --test[^\n]*front-door-(?:layout|a11y|shots|title|runner-screen)/);
+  assert.ok(runStart >= 0, "no step runs the root browser tests with node --test");
+  assert.ok(runStart > ci, "the root browser tests must run after npm ci");
+  for (const f of ROOT_BROWSER_TESTS) assert.ok(text.includes(f), `front-door.yml does not run tests/${f}`);
+  // The step that runs them: repo root (working-directory reset) and CI=true.
+  const lines = text.split("\n");
+  const i = lines.findIndex((l) => /node --test/.test(l) && /front-door-layout/.test(l + lines.slice(lines.indexOf(l), lines.indexOf(l) + 8).join(" ")));
+  assert.ok(i >= 0, "run step not found");
+  let s = i; while (s > 0 && !/^\s*-\s+(name|run|uses):/.test(lines[s])) s--;
+  let e = i + 1; while (e < lines.length && !/^\s*-\s+(name|run|uses):/.test(lines[e])) e++;
+  const step = lines.slice(s, e).join("\n");
+  assert.match(step, /CI:\s*"?true"?|CI=true/, "the run step does not set CI=true");
+  assert.match(step, /working-directory:\s*\.\s*$/m, "the run step must reset working-directory to the repo root (the job default is apps/front-door)");
+});
+
+test("FDS-CI-1 front-door.yml stays path-filtered, has no deploy, and permissions are contents: read only", () => {
+  const text = read(join(root, ".github/workflows/front-door.yml"));
+  for (const path of ["apps/front-door/**", "tools/mvp-front-door.mjs", "tools/secret-patterns.mjs", ".github/workflows/front-door.yml"]) assert.ok(text.includes(path), `path filter lacks ${path}`);
+  for (const f of ROOT_BROWSER_TESTS) assert.ok(text.includes(`tests/${f}`), `path filter lacks tests/${f}`);
+  assert.match(text, /^permissions:\s*\n\s+contents:\s*read\s*$/m, "permissions must be contents: read");
+  const perm = text.match(/^permissions:\s*\n((?:[ \t]+\S.*\n?)+)/m);
+  assert.deepEqual(perm[1].trim().split("\n").map((l) => l.trim()), ["contents: read"], "permissions must hold contents: read only");
+  assert.doesNotMatch(text, /deploy-pages|actions\/deploy|upload-pages-artifact|\bgh-pages\b|\bdeploy\b\s*:|name:\s*.*\bdeploy\b/i, "no deploy step");
+});
