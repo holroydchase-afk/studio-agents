@@ -49,9 +49,9 @@ test("FDS-21 pins @holroyd/building-blocks by a full 40-hex commit or the tag v0
   assert.match(spec, BB_PIN, `got ${spec}`);
 });
 
-test("FDS-21 M2.3 package.json pins the tag github:holroydchase-afk/building-blocks#v0.2.1 (the tag now exists)", () => {
+test("FDS-21 M2.3 package.json pins github:holroydchase-afk/building-blocks at commit 4a6dfc2 (component-update, live timeline card)", () => {
   const pkg = JSON.parse(read(join(APP, "package.json")));
-  assert.equal((pkg.dependencies ?? {})["@holroyd/building-blocks"], "github:holroydchase-afk/building-blocks#v0.2.1");
+  assert.equal((pkg.dependencies ?? {})["@holroyd/building-blocks"], "github:holroydchase-afk/building-blocks#4a6dfc2161c1161cbdfb41e45feaa5601e432500");
 });
 
 test("FDS-21 no token or backend URL anywhere in apps/front-door sources", () => {

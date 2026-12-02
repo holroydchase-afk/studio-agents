@@ -52,21 +52,25 @@ test("UX-R1 the opening chat message shows the demo line to the person", async (
 });
 
 // ---- UX-R3 ----
-test("UX-R3 the adapter yields one 'Working on it' InfoCard per polled state, in order, each once, before the result card", async () => {
+// M4.3 (spec 3.1, FDT-11) REPLACES the old UX-R3 behaviour of one 'Working on it' card per polled state: a run now shows ONE
+// 'Run timeline' card (the chat port cannot update a part, so it is shown once, with the last known state).
+test("UX-R3 (replaced by spec 3.1 / FDT-11) no 'Working on it' cards: one 'Run timeline' card, before the result card", async () => {
   const events = await runThrough({ sleep: async () => undefined });
   const cards = infoCards(events);
-  const working = cards.filter((c) => c.title === "Working on it");
-  assert.deepEqual(working.map((c) => c.body), ["Queued.", "Writing the plan.", "Building it.", "Checking it.", "Done."]);
-  const lastWorking = cards.map((c) => c.title).lastIndexOf("Working on it");
+  assert.equal(cards.filter((c) => c.title === "Working on it").length, 0, cards.map((c) => c.title).join(" | "));
+  assert.equal(cards.filter((c) => c.title === "Run timeline").length, 1, cards.map((c) => c.title).join(" | "));
   const resultAt = cards.findIndex((c) => /^Built\./.test(c.title));
-  assert.ok(resultAt > lastWorking, `result card must come after the last working card: ${cards.map((c) => c.title).join(" | ")}`);
+  assert.ok(resultAt > cards.findIndex((c) => c.title === "Run timeline"), `timeline card must come before the result card: ${cards.map((c) => c.title).join(" | ")}`);
   assert.equal(events.at(-1).type, "done");
 });
 
-test("UX-R3 a repeated state is not repeated on screen", async () => {
+test("UX-R3 (replaced by spec 3.1 / FDT-11) a repeated polled state adds neither a card nor a row", async () => {
   const runner = fakeRunner({ script: ["queued", "queued", "specifying", "building", "building", "checking", "done"], card: CARD });
-  const working = infoCards(await runThrough({ runner, sleep: async () => undefined })).filter((c) => c.title === "Working on it");
-  assert.deepEqual(working.map((c) => c.body), ["Queued.", "Writing the plan.", "Building it.", "Checking it.", "Done."]);
+  const cards = infoCards(await runThrough({ runner, sleep: async () => undefined }));
+  assert.equal(cards.filter((c) => c.title === "Working on it").length, 0);
+  const timelines = cards.filter((c) => c.title === "Run timeline");
+  assert.equal(timelines.length, 1);
+  for (const l of ["Queued", "Specifying", "Building", "Checking", "Done"]) assert.equal(timelines[0].body.split("\n").filter((x) => x.startsWith(l)).length, 1, `${l} once\n${timelines[0].body}`);
 });
 
 test("UX-R3 the adapter pauses between polls through the injected sleep(ms), and a 0 ms clock keeps the test instant", async () => {
@@ -74,7 +78,7 @@ test("UX-R3 the adapter pauses between polls through the injected sleep(ms), and
   const t0 = Date.now();
   await runThrough({ sleep: async (ms) => { waits.push(ms); } });
   assert.ok(waits.length >= 4, `expected a pause between the 5 polls, got ${waits.length}`);
-  assert.ok(waits.every((ms) => Number.isFinite(ms) && ms >= 0));
+  assert.ok(waits.every((ms) => Number.isFinite(ms) && ms >= 0 && ms <= 350), `a pause between polls may not exceed 350 ms: ${waits.join(",")}`);
   assert.ok(Date.now() - t0 < 2000, "a 0 ms sleep must not wait");
 });
 

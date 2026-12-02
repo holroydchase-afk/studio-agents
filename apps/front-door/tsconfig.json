@@ -1,5 +1,5 @@
 {
   "extends": "expo/tsconfig.base",
-  "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "jsx": "react-jsx", "allowJs": true, "checkJs": false },
+  "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "jsx": "react-jsx", "allowJs": true, "allowImportingTsExtensions": true, "checkJs": false },
   "include": ["src"]
 }

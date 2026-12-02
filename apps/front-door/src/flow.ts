@@ -5,6 +5,7 @@
 import {
   STATES, applyAnswers, guardedSubmit, noCard, progress, questions, restate, resultCard, toIdeaFile,
 } from "../../../tools/mvp-front-door.mjs";
+import { morningCard } from "./cards.ts";
 
 export type CardKind = "InfoCard" | "ChoiceButtons" | "SimpleForm";
 export type CardStep = "first" | "restate" | "question" | "fix" | "assumed" | "running" | "result" | "no" | "no-choice" | "refused";
@@ -289,8 +290,28 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     }
     return show("Still running: not finished yet.");
   }
+  // The runner hands back the receipt (with its gates); a finished card (it has a headline) is still accepted.
+  function morningCards(state: FlowState, receipt: Record<string, unknown>): FlowState {
+    const m = morningCard(receipt, "Claude");
+    const r = m.receipt;
+    const MAX_DEPS = 3;
+    const deps = r.dependencies.slice(0, MAX_DEPS).map((d) => `${d.name}: ${d.reason}`);
+    if (r.dependencies.length > MAX_DEPS) deps.push(`and ${r.dependencies.length - MAX_DEPS} more`);
+    const lines = [
+      ...m.shots.map((s) => (s.theme && !s.description.toLowerCase().includes(s.theme.toLowerCase()) ? `${s.description} (${s.theme})` : s.description)),
+      [r.timeLine, r.roundsLine, r.tokensLine].join(", "),
+      ...(r.gates.length ? [r.gates.join(", ")] : []),
+      ...deps,
+      `${m.runLine}. ${m.phoneLine}`,
+    ];
+    const stopped = receipt.stopped === true || receipt.outcome !== "complete" || r.gates.some((g) => g.startsWith("fail "));
+    const buttons = [...m.actions.filter((a) => a !== START_OVER), START_OVER];
+    return push(state, () => [make(state, "result", "InfoCard", m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
+  }
   function finalCards(state: FlowState, c: ResultLike): FlowState {
-    if (c.outcome === "no") return noCards(state, c);
+    const isReceipt = typeof c.headline !== "string" && typeof (c as { totals?: unknown }).totals === "object";
+    if (c.outcome === "no") return noCards(state, isReceipt ? noCardOf({ reason: String((c as { outcome_reason?: unknown }).outcome_reason ?? "") }) : c);
+    if (isReceipt) return morningCards(state, c as unknown as Record<string, unknown>);
     // The phone-proof gate is told once, by phoneLine; passing gates are one "Checked and passed" line.
     const gates = (c.gates ?? []).filter((g) => g.name !== "phone-proof");
     const passed = gates.filter((g) => g.status === "pass").map((g) => g.name);

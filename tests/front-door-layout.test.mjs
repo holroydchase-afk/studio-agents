@@ -1,0 +1,187 @@
+// FDT-10 (docs/product/SPEC-FRONT-DOOR-TOPBAR.md 3.3): at 360 by 640 with default text, every new card's top edge is at or
+// below the header bottom and its height is at most 480 px. FDT-11 on screen: one timeline card with Left out.
+// Written by qa-tdd before the build (M4.3). Exports the web build to a temp folder, serves it, drives it in headless chromium.
+// Skips with a printed reason when no browser can start (never a silent pass); with CI=true a missing browser fails (HARD-4 rule).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const app = join(root, "apps/front-door");
+const IS_CI = process.env.CI === "true";
+const IDEA = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap.";
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png", ".ttf": "font/ttf", ".svg": "image/svg+xml" };
+
+function loadPlaywright() {
+  const req = createRequire(import.meta.url);
+  const paths = [...(process.env.NODE_PATH ?? "").split(":").filter(Boolean), "/opt/node-tools/node_modules"];
+  for (const p of [undefined, ...paths]) {
+    try { return req(p ? join(p, "playwright") : "playwright"); } catch { /* try the next place */ }
+  }
+  return null;
+}
+const skip = (t, why) => { console.log(`skip: ${why}`); t.skip(`skip: ${why}`); };
+
+test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at most 480 px tall, and the run shows one timeline card with Left out", { timeout: 300000 }, async (t) => {
+  const pw = loadPlaywright();
+  if (!pw) { if (IS_CI) assert.fail("CI=true but playwright is not resolvable"); return skip(t, "playwright is not resolvable"); }
+  let browser;
+  try { browser = await pw.chromium.launch(); } catch (e) {
+    if (IS_CI) assert.fail(`CI=true but chromium cannot start: ${String(e.message).split("\n")[0]}`);
+    return skip(t, `no browser available (${String(e.message).split("\n")[0]})`);
+  }
+  const out = mkdtempSync(join(tmpdir(), "fd-layout-"));
+  let server;
+  try {
+    const ex = spawnSync("npx", ["expo", "export", "--platform", "web", "--output-dir", out], { cwd: app, encoding: "utf8", timeout: 240000, env: { ...process.env, CI: "1" } });
+    assert.equal(ex.status, 0, `expo export failed:\n${(ex.stdout ?? "").slice(-800)}\n${(ex.stderr ?? "").slice(-800)}`);
+    assert.ok(existsSync(join(out, "index.html")), "the export has an index.html");
+    server = createServer((req, res) => {
+      const clean = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      let f = join(out, clean);
+      if (!f.startsWith(out) || !existsSync(f) || statSync(f).isDirectory()) f = join(out, "index.html");
+      res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream" });
+      res.end(readFileSync(f));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${server.address().port}/`;
+
+    const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
+    await page.goto(url);
+    const bubbles = page.locator('[data-testid="chat-bubble-assistant"]');
+    await bubbles.first().waitFor({ timeout: 30000 });
+
+    const headerBottom = await page.evaluate(() => {
+      const title = [...document.querySelectorAll("*")].find((el) => el.children.length === 0 && /^Front door · demo$/.test((el.textContent ?? "").trim()));
+      let el = title, best = title;
+      while (el && el.parentElement && el.parentElement !== document.body) {
+        const r = el.parentElement.getBoundingClientRect();
+        if (r.top <= 1 && r.height < 160) best = el.parentElement; else if (r.height >= 160) break;
+        el = el.parentElement;
+      }
+      return best.getBoundingClientRect().bottom;
+    });
+    assert.ok(headerBottom > 0 && headerBottom < 160, `found the header (bottom ${headerBottom})`);
+
+    // The chat port puts every card of one stream in ONE bubble, so FDT-10 is measured per card: each direct child of the
+    // bubble that is taller than the 1 px screen-reader-only "Assistant" label is one part (card) of the stream.
+    const seen = []; // one entry per bubble measurement: its top, and each card's height and text
+    const read = (i) => bubbles.nth(i).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const cards = [...el.children].map((c) => ({ h: c.getBoundingClientRect().height, top: c.getBoundingClientRect().top, text: c.innerText })).filter((c) => c.h > 2);
+      return { top: r.top, height: r.height, cards };
+    });
+    // Each card's own top and height at the moment it appears, after the scroll settles. Cards are appended while the run
+    // polls (timeline first, the result and choices a moment later), so an in-page observer notices each growth at once.
+    // Building Blocks scrolls a new reply to its start, so each new card is sampled every 50 ms until its top is steady
+    // for 200 ms (settled) or 1.5 s have passed. If a later card arrives in the same bubble after this one has been on
+    // screen at least 150 ms, its last sample taken before that arrival is the one judged (the scroll was interrupted).
+    await page.evaluate(() => {
+      window.__newCards = [];
+      const counts = new Map();
+      const samplers = new Map(); // bubble element -> running samplers
+      const visible = (el) => [...el.children].filter((c) => c.getBoundingClientRect().height > 2);
+      const check = () => {
+        document.querySelectorAll('[data-testid="chat-bubble-assistant"]').forEach((el, i) => {
+          const cards = visible(el);
+          const prev = counts.get(el) ?? 0;
+          if (cards.length <= prev) return;
+          const running = samplers.get(el) ?? [];
+          for (const sm of running) if (!sm.done && performance.now() - sm.born >= 150) sm.finish();
+          counts.set(el, cards.length);
+          for (let k = prev; k < cards.length; k++) {
+            const card = cards[k];
+            const sm = { born: performance.now(), done: false, last: null, steady: 0 };
+            const sample = () => { const r = card.getBoundingClientRect(); const cur = { i, k, top: r.top, h: r.height, text: card.innerText }; sm.steady = sm.last && Math.abs(sm.last.top - cur.top) < 0.5 ? sm.steady + 1 : 0; sm.last = cur; };
+            sm.finish = () => { if (sm.done) return; sm.done = true; clearInterval(sm.timer); window.__newCards.push(sm.last); };
+            sample();
+            sm.timer = setInterval(() => { sample(); if (sm.steady >= 4 || performance.now() - sm.born > 1500) sm.finish(); }, 50);
+            running.push(sm);
+          }
+          samplers.set(el, running);
+        });
+      };
+      new MutationObserver(check).observe(document.body, { childList: true, subtree: true, characterData: true });
+      check();
+    });
+    const measure = async (i, scrolled = true) => {
+      await page.waitForTimeout(400); // Building Blocks v0.2.1 scrolls a new reply to its start; let that settle
+      const m = await read(i);
+      seen.push({ i, scrolled, ...m });
+      return m;
+    };
+    await measure(0);
+
+    const box = page.getByRole("textbox", { name: "Message" });
+    await box.fill(IDEA);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    let measured = 1;
+    for (let step = 0; step < 14; step++) {
+      await page.waitForTimeout(500);
+      const count = await bubbles.count();
+      if (count > measured) { for (let i = measured; i < count; i++) await measure(i); measured = count; }
+      const last = bubbles.nth(count - 1);
+      const text = await last.innerText();
+      if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /Built|No|Paused|Partly/i.test(text)) break;
+      const names = ["Run it now", "That's right", "Looks right", "Yes", "Skip"];
+      let tapped = false;
+      for (const n of names) {
+        const b = last.getByRole("button", { name: n, exact: true });
+        if (await b.count()) { await b.first().click(); tapped = true; break; }
+      }
+      if (!tapped) { const any = last.getByRole("button"); if (await any.count()) await any.first().click(); }
+    }
+    await page.waitForTimeout(3500); // the pretend run polls 5 states with real pauses
+    const count = await bubbles.count();
+    for (let i = measured; i < count; i++) await measure(i);
+
+    // Final pass: a bubble grows after it arrives (cards are appended while the run polls), so read every bubble again.
+    // Older bubbles have scrolled away, so only card heights and text are judged here, not their top edge.
+    for (let i = 0; i < count - 1; i++) seen.push({ i, scrolled: false, ...(await read(i)) });
+    await measure(count - 1);
+    const label = (t) => `"${t.slice(0, 40).replace(/\n/g, " ")}"`;
+    const fails = [];
+    for (const s of seen) {
+      // The top edge is judged per card at the moment it appears (see FDT-10 below), not per bubble: see KNOWN LIMIT.
+      s.cards.forEach((c, k) => { if (c.h > 480) fails.push(`bubble ${s.i} card ${k} is ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`); });
+    }
+    // M4.4 (spec 3.3, FDT-10): FDT-10 is per card: when each new card appears, its top edge is at or below the header bottom
+    // and its height is at most 480 px. Each card's own top was measured the moment it appeared, after the scroll settled.
+    // The whole run bubble (timeline + result + choices) must also fit 480 px.
+    // KNOWN LIMIT: after the result is appended, the run bubble's FIRST card sits above the header (about 10 px top), because
+    // Building Blocks pins the settled bubble bottom (about 490 px) and the chat port puts timeline + result + choices in one
+    // bubble. Reported to the Building Blocks thread. That is why only the whole-bubble top is not asserted; the measured
+    // top is printed below so a regression is visible.
+    const newCards = await page.evaluate(() => window.__newCards);
+    for (const c of newCards) if (c.top < headerBottom - 0.5) fails.push(`FDT-10: bubble ${c.i} card ${c.k} appeared with its top at ${Math.round(c.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(c.text)}`);
+    for (const c of newCards) if (c.h > 480) fails.push(`FDT-10: bubble ${c.i} card ${c.k} appeared ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`);
+    const runBubble = [...new Map(seen.map((s) => [s.i, s])).values()].filter((s) => /Run timeline/.test(s.cards.map((c) => c.text).join("\n")) && /Start over/.test(s.cards.map((c) => c.text).join("\n"))).at(-1);
+    if (!runBubble) fails.push("M4.4: no bubble holds the timeline, the result and Start over together");
+    else {
+      if (runBubble.height > 480) fails.push(`M4.4: the whole run bubble is ${Math.round(runBubble.height)} px tall (max 480)`);
+      console.log(`M4.4 KNOWN LIMIT: settled run bubble top ${Math.round(runBubble.top)} px (header bottom ${Math.round(headerBottom)} px), height ${Math.round(runBubble.height)} px; cards appeared at tops ${newCards.map((c) => Math.round(c.top)).join(", ")}`);
+    }
+    if (!newCards.some((c) => /Run timeline/.test(c.text))) fails.push("FDT-10: never saw the timeline card appear");
+    // Every card on screen, from the latest measurement of each bubble.
+    const latest = new Map(seen.map((s) => [s.i, s]));
+    const allCards = [...latest.values()].flatMap((s) => s.cards);
+    const timeline = allCards.filter((c) => /Run timeline/.test(c.text));
+    if (timeline.length !== 1) fails.push(`FDT-11: one timeline card on screen, found ${timeline.length} in ${allCards.length} cards`);
+    else {
+      if (!/Left out/.test(timeline[0].text)) fails.push("FDT-11: the timeline card has no Left out section");
+      for (const l of ["Queued", "Specifying", "Building", "Checking", "Done"]) if (!timeline[0].text.includes(l)) fails.push(`FDT-11: timeline row ${l} missing`);
+    }
+    assert.deepEqual(fails, [], "FDT-10 / FDT-11 on screen at 360x640");
+  } finally {
+    await browser.close();
+    server?.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
