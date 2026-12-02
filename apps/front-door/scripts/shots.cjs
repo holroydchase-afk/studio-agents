@@ -24,7 +24,8 @@ const appDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(appDir, '../..');
 const argv = process.argv.slice(2);
 const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-const outDir = path.resolve(arg('--out') ?? path.join(repoRoot, 'docs/evals/front-door-topbar'));
+const SETTINGS_MODE = argv.includes('--settings'); // the settings cards (docs/evals/front-door-settings/), not the top-bar screens
+const outDir = path.resolve(arg('--out') ?? path.join(repoRoot, SETTINGS_MODE ? 'docs/evals/front-door-settings' : 'docs/evals/front-door-topbar'));
 const PACE_MS = 1500;
 // An idea with every field said, so the flow goes restate, Looks right, assumed, Run it now with no questions in between.
 const IDEA = 'A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap.';
@@ -121,6 +122,64 @@ async function shoot(browser, base, theme) {
   return written;
 }
 
+/** The settings step: three cards, the card after a non-default pick, the running card and the result, each light and dark. */
+async function shootSettings(browser, base, theme) {
+  const context = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, colorScheme: theme });
+  const page = await context.newPage();
+  const written = [];
+  const save = async (screen) => {
+    const b = await pageBrightness(page);
+    if (theme === 'dark' && !(b >= 0 && b <= 90)) throw new Error(`${screen} (${theme}): page background brightness ${Math.round(b)} is not dark`);
+    if (theme === 'light' && !(b >= 200)) throw new Error(`${screen} (${theme}): page background brightness ${Math.round(b)} is not light`);
+    const file = path.join(outDir, `${screen}-360x640-${theme}.png`);
+    await page.screenshot({ path: file });
+    written.push(file);
+  };
+  const last = () => page.locator('[data-testid="chat-bubble-assistant"]').last();
+  const tap = async (name) => { await last().getByRole('button', { name, exact: true }).click(); };
+  const toEnd = () => page.evaluate(() => { for (const d of document.querySelectorAll('div')) if (d.scrollHeight > d.clientHeight + 5 && /auto|scroll/.test(getComputedStyle(d).overflowY)) d.scrollTop = d.scrollHeight; });
+  const settle = async () => { await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30000 }); await page.waitForTimeout(700); await toEnd(); await page.waitForTimeout(300); };
+  const heights = [];
+  const measure = async (name) => { const bs = await last().getByRole('button').all(); const hs = []; for (const b of bs) hs.push(Math.round((await b.boundingBox()).height)); heights.push(`${name} ${theme}: last card ${Math.round((await last().boundingBox()).height)} px, button heights ${hs.join('/')}`); };
+  const reachSettings = async () => {
+    await page.goto(`${base}/?pace=${PACE_MS}`);
+    await page.getByText('Tell me your idea in a few sentences.').first().waitFor({ timeout: 30000 });
+    await page.getByRole('textbox', { name: 'Message' }).fill(IDEA);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await last().getByRole('button', { name: 'Looks right', exact: true }).waitFor({ timeout: 15000 });
+    await settle();
+    await tap('Looks right');
+    await last().getByRole('button', { name: 'Run it now', exact: true }).waitFor({ timeout: 15000 });
+    await tap('Run it now');
+    await last().getByRole('button', { name: 'Use defaults and run', exact: true }).waitFor({ timeout: 15000 });
+    await settle();
+  };
+
+  await reachSettings();
+  await save('s1-output'); await measure('s1-output');
+  await tap('Full app');
+  await last().getByText('Which stack?').waitFor(); await settle();
+  await save('s2-stack'); await measure('s2-stack');
+  await tap('Next.js');
+  await last().getByText('Where should it be hosted?').waitFor(); await settle();
+  await save('s3-hosting-note'); await measure('s3-hosting-note');
+  await tap('Hosted by us');
+  await page.waitForFunction(() => /Working/.test(document.body.innerText), undefined, { timeout: 30000 });
+  await page.waitForTimeout(300); await toEnd(); await page.waitForTimeout(300);
+  await save('s4-running');
+  await page.getByText(/^Pretend run finished/).last().waitFor({ timeout: 60000 });
+  await settle(); await page.waitForTimeout(800); await toEnd();
+  await save('s5-result');
+
+  // Prototype path: second card defaults to Plain HTML.
+  await reachSettings();
+  await tap('Quick web prototype');
+  await last().getByText('Which stack?').waitFor(); await settle();
+  await save('s6-stack-prototype'); await measure('s6-stack-prototype');
+  await context.close();
+  return { written, heights };
+}
+
 (async () => {
   const pw = loadPlaywright();
   const root = path.resolve(arg('--root') ?? exportWeb());
@@ -131,7 +190,11 @@ async function shoot(browser, base, theme) {
     for (const f of fs.readdirSync(outDir)) if (f.endsWith('.png')) fs.rmSync(path.join(outDir, f));
     const base = `http://127.0.0.1:${server.address().port}`;
     const all = [];
-    for (const theme of ['light', 'dark']) all.push(...await shoot(browser, base, theme));
+    const notes = [];
+    for (const theme of ['light', 'dark']) {
+      if (SETTINGS_MODE) { const r = await shootSettings(browser, base, theme); all.push(...r.written); notes.push(...r.heights); } else all.push(...await shoot(browser, base, theme));
+    }
+    if (notes.length) console.log(notes.join('\n'));
     const seen = new Map();
     for (const f of all) {
       const h = require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');

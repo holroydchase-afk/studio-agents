@@ -53,7 +53,7 @@ export default function App() {
     registerBuiltIns(registry);
     const options = {
       runner: made.runner,
-      sender: SENDER, allowedSenders: [SENDER], now: () => Date.now(), sleep: demoSlowdown(),
+      sender: SENDER, allowedSenders: [SENDER], now: () => Date.now(), sleep: demoSlowdown(), settings: {},
     };
     // The chat opens on the first card. This store keeps nothing: it only supplies that opening message (FDS-23).
     const store: ChatStore = { load: async () => [openingMessage(options, 'opening')], save: async () => undefined, clear: async () => undefined };

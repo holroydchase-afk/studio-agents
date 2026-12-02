@@ -4,6 +4,7 @@
 import type { ChatAdapter, ChatEvent, ChatMessage } from '@holroyd/building-blocks/chat';
 import { createFlow, type Card, type Flow, type FlowEvent, type FlowOptions, type FlowState } from './flow';
 import { timelineCard, type TimelineCard } from './cards';
+import { settingsLine } from './settings';
 
 type Part = { kind: 'InfoCard' | 'ChoiceButtons' | 'SimpleForm'; payload: unknown };
 const MAX_BODY = 600;
@@ -45,13 +46,20 @@ function restateLines(card: Card): string[] {
 /** The most a SimpleForm field may be pre-filled with (Building Blocks: 1 to 200 characters). */
 const DEFAULT_MAX = 200;
 
+/** On a settings card, Use defaults is the one quiet choice and the card's default is the one primary (Building Blocks 7309636). */
+const choiceExtras = (card: Card, label: string): { variant?: 'quiet'; primary?: true } => {
+  if (card.step !== 'settings') return {};
+  if (label === 'Use defaults and run') return { variant: 'quiet' };
+  return label === card.primary ? { primary: true } : {};
+};
+
 /** One flow card as the registry's parts: an info card, choice buttons, a simple form, or a pair of them. */
 export function partsOf(card: Card): Part[] {
   // Building Blocks 8bfd45d allows 1 to 6 choices, so a single label is a real button.
   const choices = (labels: string[], prompt: string): Part[] =>
-    labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label })) } }] : [];
+    labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label, ...choiceExtras(card, label) })) } }] : [];
   if (card.kind === 'ChoiceButtons') {
-    return choices(card.buttons, [card.text, ...card.lines].join(' '));
+    return choices(card.buttons, [card.text, ...card.lines].join('\n'));
   }
   if (card.kind === 'SimpleForm') {
     const form: Part = {
@@ -114,12 +122,14 @@ function ledgerOf(seen: string[]): { stages: Record<string, { state: string; dur
 /** The timeline card as the registry's built-in InfoCard. While it runs: one line per row, label then status word. Once every row is
  *  done it collapses to one line, so the result card below it is the first thing on screen (UX-R1). A stopped run keeps its rows,
  *  because "Stopped here" needs one. Left out and I assumed are on the result card, not here (UX-R1, UX-R3). */
-export function timelinePart(model: TimelineCard): Part {
+/** settingsNote: the settings line, shown while the run is going; once it is done the result card carries it, so it is said once. */
+export function timelinePart(model: TimelineCard, settingsNote?: string): Part {
   const stopped = model.whyStopped !== null;
   const finished = !stopped && model.rows.every((r) => r.status === 'Done');
   // The runner does not report durations yet, so a row shows one only when it has a real one.
   const rows = model.rows.map((r) => (r.duration === 'time not recorded' ? `${r.label}: ${r.status}` : `${r.label}: ${r.status} (${r.duration})`));
-  const body = finished ? COLLAPSED : [...rows, ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : [])].join('\n');
+  const stageRows = finished ? [COLLAPSED] : [...rows, ...(model.whyStopped ? [`Why it stopped: ${model.whyStopped}`] : [])];
+  const body = [...(settingsNote && !finished ? [settingsNote, ''] : []), ...stageRows].join('\n');
   return { kind: 'InfoCard', payload: tonePayload('Run timeline', cut(body, MAX_BODY), stopped ? 'warning' : 'info') };
 }
 
@@ -188,10 +198,11 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             // An empty 'Nothing assumed' card says nothing new and costs about 140 px of a 480 px screen, so it is not repeated here.
             const head = (stepped.cards.length > before.cards.length ? stepped.cards.slice(before.cards.length, -1) : []).filter((c) => !(c.step === 'assumed' && c.lines.length === 0));
             const seen: string[] = [];
+            const runSettings = stepped.draft?.settings ? settingsLine(stepped.draft.settings) : undefined;
             const cardId = `timeline-${++timelineCount}`;
             const shown = (): { kind: string; payload: unknown } => {
               const ledger = ledgerOf(seen);
-              return { kind: 'InfoCard', payload: timelinePart(timelineCard(ledger, ideaSent, { stopped: ledger.stopped, stopReason })).payload };
+              return { kind: 'InfoCard', payload: timelinePart(timelineCard(ledger, ideaSent, { stopped: ledger.stopped, stopReason }), runSettings).payload };
             };
             const queue: ChatEvent[] = [];
             let wake: (() => void) | null = null;

@@ -6,9 +6,13 @@ import {
   STATES, applyAnswers, guardedSubmit, noCard, progress, questions, restate, resultCard, toIdeaFile,
 } from "../../../tools/mvp-front-door.mjs";
 import { morningCard, timelineCard } from "./cards.ts";
+import {
+  LABEL, STACKS, applyChoice, defaultSettings, settingsLine, settingsSection, stacksFor,
+  type Settings, type SettingKey,
+} from "./settings.ts";
 
 export type CardKind = "InfoCard" | "ChoiceButtons" | "SimpleForm";
-export type CardStep = "first" | "restate" | "question" | "fix" | "assumed" | "running" | "result" | "no" | "no-choice" | "refused";
+export type CardStep = "first" | "restate" | "question" | "fix" | "assumed" | "settings" | "running" | "result" | "no" | "no-choice" | "refused";
 export interface Field { id: string; label: string; value: string }
 export interface Card {
   id: string;
@@ -24,6 +28,8 @@ export interface Card {
   fields?: Field[];
   questionId?: string;
   states?: string[];
+  settingKey?: SettingKey;
+  primary?: string;
 }
 export interface Runner { submit(text: string): unknown; status(id: string): unknown; result(id: string): unknown }
 export interface Answer { id: string; value: string | null; skipped?: boolean }
@@ -36,11 +42,14 @@ interface Draft {
   runId?: string;
   labels: string[];
   note?: string;
+  settings?: Settings;
 }
 export interface FlowState { cards: Card[]; queued: number; turn: number; seq: number; draft?: Draft }
 // One loose shape: an empty or unknown event is allowed and simply re-shows the current card.
 export interface FlowEvent { type?: "send" | "tap" | "answer" | "save" | "poll"; text?: unknown; label?: unknown; cardId?: string; values?: Record<string, unknown> }
-export interface FlowOptions { runner: Runner; sender: string; allowedSenders: string[]; now: () => number }
+// settings: an object (for example {} or { capabilities: ["expo"] }) turns the settings step on; absent, null or undefined is the flow as it was.
+export interface SettingsConfig { capabilities?: readonly string[] }
+export interface FlowOptions { runner: Runner; sender: string; allowedSenders: string[]; now: () => number; settings?: SettingsConfig | null }
 // onState runs once for each new run state (before the result is read); pause runs after each poll that is not final.
 export interface SettleOptions { maxPolls?: number; onState?: (state: string, label: string) => void | Promise<void>; pause?: () => void | Promise<void> }
 export interface Flow {
@@ -75,6 +84,11 @@ const RUN_NOW = "Run it now";
 const START_OVER = "Start over";
 const CHANGE_IDEA = "Change the idea";
 const SKIP = "Skip";
+const USE_DEFAULTS = "Use defaults and run";
+const WEB_NOTE = "Note: this is a web app, not a phone app.";
+const later = (label: string): string => `Coming later: ${label}.`;
+const WHY_STACK = "Expo is the default for a full app; plain HTML for a prototype.";
+const DEFAULTS_LINE = "Defaults: Full app, Expo / React Native, hosted by us.";
 const NOTHING_LEFT_OUT = "Nothing left out.";
 const FIELD_ORDER = ["success", "user", "features", "problem", "notIn"] as const;
 const FIELD_LABEL: Record<string, string> = {
@@ -89,7 +103,9 @@ const TERMINAL = new Set(["done", "partial", "no"]);
 // A runner that sends nothing: lets the contract's own sender check run at send time (before any restatement), with no queue write.
 const PROBE: Runner = { submit: () => ({ id: "probe" }), status: () => ({ state: "queued" }), result: () => null };
 
-export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions): Flow {
+export function createFlow({ runner, sender, allowedSenders, now, settings: settingsConfig }: FlowOptions): Flow {
+  const settingsOn = settingsConfig !== null && typeof settingsConfig === "object";
+  const capabilities = settingsOn && Array.isArray(settingsConfig.capabilities) ? settingsConfig.capabilities : undefined;
   const sentTurns = new Set<string>();
   const submit = submitFor({ runner, allowedSenders });
   const senderCheck = submitFor({ runner: PROBE, allowedSenders });
@@ -249,15 +265,76 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
       const lines = applied.assumed;
       s = push(s, () => [make(s, "assumed", "InfoCard", lines.length ? "Here is what I assumed" : "Nothing assumed: every part is in your words.", { lines })]);
     }
+    if (settingsOn) {
+      sentTurns.delete(key); // nothing is queued until the last settings card or Use defaults
+      const fresh = defaultSettings();
+      return push(s, () => [settingsCard(s, "output", fresh)], { draft: { ...d, settings: fresh } });
+    }
     return submitIdea(s, d, fileOf(applied), key);
   }
+
+  // ---- settings cards (FDX-5, FDX-8 to FDX-10) ----
+  const NO_STACK = "This runner cannot build any app yet.";
+  function settingsCard(state: FlowState, key: SettingKey, st: Settings, note = false): Card {
+    if (key === "output") {
+      return make(state, "settings", "ChoiceButtons", "Before it runs: full app or a quick web prototype?", {
+        settingKey: key, lines: [DEFAULTS_LINE, later(LABEL.output["prototype-first"])], buttons: [LABEL.output["full-app"], LABEL.output["web-prototype"], USE_DEFAULTS], primary: LABEL.output["full-app"],
+      });
+    }
+    if (key === "stack") {
+      const can = stacksFor(st.output, capabilities);
+      const laters = STACKS.filter((x) => !can.includes(x)).map((x) => later(LABEL.stack[x]));
+      const buttons = [...can.map((x) => LABEL.stack[x]), USE_DEFAULTS];
+      return make(state, "settings", "ChoiceButtons", "Which stack?", { settingKey: key, lines: [WHY_STACK, ...laters], buttons, primary: buttons[0] });
+    }
+    return make(state, "settings", "ChoiceButtons", "Where should it be hosted?", {
+      settingKey: key, lines: [...(note ? [WEB_NOTE] : []), later(LABEL.hosting["rented-box"])], buttons: [LABEL.hosting.ours], primary: LABEL.hosting.ours,
+    });
+  }
+  /** Unpicked settings the runner cannot build fall back to the first stack it can. */
+  function resolved(st: Settings): Settings | null {
+    const can = stacksFor(st.output, capabilities);
+    if (can.includes(st.stack)) return st;
+    const first = can[0];
+    return first ? { ...st, stack: first } : null;
+  }
+  async function settingsTap(state: FlowState, d: Draft, cur: Card, label: string): Promise<FlowState> {
+    const key = cur.settingKey;
+    const st = d.settings;
+    if (!key || !st) return state;
+    if (label === USE_DEFAULTS) return runWithSettings(state, d, st);
+    const table: Record<SettingKey, Record<string, string>> = {
+      output: { [LABEL.output["full-app"]]: "full-app", [LABEL.output["web-prototype"]]: "web-prototype" },
+      stack: Object.fromEntries(STACKS.map((x) => [LABEL.stack[x], x])),
+      hosting: { [LABEL.hosting.ours]: "ours" },
+    };
+    const value = table[key][label];
+    const r = value === undefined ? null : applyChoice(st, key, value, { capabilities });
+    if (!r || !r.ok) return state;
+    const next = r.settings;
+    if (key === "hosting") return runWithSettings(state, d, next);
+    const nextKey: SettingKey = key === "output" ? "stack" : "hosting";
+    if (nextKey === "stack" && stacksFor(next.output, capabilities).length === 0) return push(state, () => [refusedCard(state, NO_STACK)], { draft: { ...d, settings: next } });
+    const note = nextKey === "hosting" && next.output === "full-app" && next.stack !== "expo";
+    return push(state, () => [settingsCard(state, nextKey, next, note)], { draft: { ...d, settings: next } });
+  }
+  async function runWithSettings(state: FlowState, d: Draft, st: Settings): Promise<FlowState> {
+    const key = `${state.turn}:run`;
+    if (sentTurns.has(key)) return state;
+    sentTurns.add(key); // before the first await: a second tap in the same moment finds it
+    const fin = resolved(st);
+    if (!fin) { sentTurns.delete(key); return push(state, () => [refusedCard(state, NO_STACK)]); }
+    const applied = applyOf(d.restated, d.answers);
+    if (!applied.ok) { sentTurns.delete(key); return push(state, () => [refusedCard(state, applied.reason ?? "Something went wrong.")]); }
+    return submitIdea(state, { ...d, settings: fin }, fileOf(applied), key);
+  }
   async function submitIdea(state: FlowState, d: Draft, ideaFile: string, key: string): Promise<FlowState> {
-    const sent = await submit(sender, ideaFile);
+    const sent = await submit(sender, d.settings ? `${ideaFile.replace(/\n*$/, "\n")}${settingsSection(d.settings)}` : ideaFile);
     if (!sent.ok || !sent.id) {
       sentTurns.delete(key);
       return push(state, () => [refusedCard(state, sent.reason ?? "Something went wrong sending it.", [RUN_NOW, START_OVER])]);
     }
-    return push(state, () => [make(state, "running", "InfoCard", "Working on it", { states: [], lines: [] })], {
+    return push(state, () => [make(state, "running", "InfoCard", "Working on it", { states: [], lines: preLines(d) })], {
       queued: state.queued + 1, draft: { ...d, runId: sent.id, labels: [] },
     });
   }
@@ -273,8 +350,12 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     };
     const applied = applyOf(smaller, d.answers);
     if (!applied.ok) { sentTurns.delete(key); return push(state, () => [refusedCard(state, applied.reason ?? "Something went wrong.")]); }
-    return submitIdea(state, { ...d, restated: smaller }, fileOf(applied), key);
+    const withSettings = settingsOn ? resolved(defaultSettings()) : null;
+    return submitIdea(state, { ...d, restated: smaller, ...(withSettings ? { settings: withSettings } : {}) }, fileOf(applied), key);
   }
+
+  /** The settings line leads the running card's lines (and the result's), only when settings were part of the run. */
+  const preLines = (d: Draft | undefined): string[] => (d?.settings ? [settingsLine(d.settings)] : []);
 
   // ---- settle: poll a running state until a final card ----
   async function settle(state: FlowState, opts: SettleOptions = {}): Promise<FlowState> {
@@ -287,7 +368,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     const labels = [...d.labels];
     const show = (note?: string): FlowState => {
       const stalled = note !== undefined;
-      return replaceLast(state, { states, lines: note ? [...labels, note] : labels, buttons: stalled ? ["Check again", START_OVER] : [] }, { ...d, labels });
+      return replaceLast(state, { states, lines: [...preLines(d), ...(note ? [...labels, note] : labels)], buttons: stalled ? ["Check again", START_OVER] : [] }, { ...d, labels });
     };
     for (let n = 0; n < polls; n++) {
       const p = await progressOf(runner, id);
@@ -299,7 +380,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
         let card: ResultLike | null = null;
         try { card = (await runner.result(id)) as ResultLike | null; } catch { card = null; }
         if (!card || typeof card !== "object") return show("I can't see the result yet.");
-        const done = replaceLast(state, { states, lines: labels, buttons: [] }, { ...d, labels });
+        const done = replaceLast(state, { states, lines: [...preLines(d), ...labels], buttons: [] }, { ...d, labels });
         return finalCards(done, card);
       }
       await opts.pause?.();
@@ -349,7 +430,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
     const applied = d ? applyOf(d.restated, d.answers) : null;
     if (!applied || !applied.ok) return [];
     const t = timelineCard(null, fileOf(applied));
-    return [t.leftOut[0] === NOTHING_LEFT_OUT ? NOTHING_LEFT_OUT : `Left out: ${t.leftOut.join(", ")}`, ...t.assumed];
+    return [t.leftOut[0] === NOTHING_LEFT_OUT ? NOTHING_LEFT_OUT : `Left out: ${t.leftOut.join(", ")}`, ...t.assumed, ...preLines(d)];
   }
   function finalCards(state: FlowState, c: ResultLike): FlowState {
     const isReceipt = typeof c.headline !== "string" && typeof (c as { totals?: unknown }).totals === "object";
@@ -384,8 +465,9 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
       return replaceLast(state, { lines: [...cur.lines, NO_APP] });
     }
     if (cur.step === "no-choice") return label === "Try the smaller version" ? trySmaller(state) : state;
-    if (cur.step === "running") return label === "Check again" ? replaceLast(state, { buttons: [], lines: cur.lines.slice(0, d?.labels.length ?? cur.lines.length) }) : state;
+    if (cur.step === "running") return label === "Check again" ? replaceLast(state, { buttons: [], lines: cur.lines.slice(0, (d?.labels.length ?? cur.lines.length) + preLines(d).length) }) : state;
     if (!d) return state;
+    if (cur.step === "settings") return settingsTap(state, d, cur, label);
     if (label === RUN_NOW) return runNow(state);
     if (cur.step === "restate" || cur.step === "fix") {
       if (label === "Fix it") return push(state, () => [fixCard(state, d.restated)]);
