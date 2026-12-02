@@ -4,3 +4,6 @@
 # Format: commit:file:rule:line. Nothing else is allowed: the check stays on for every other file and rule.
 bc8bec68551367178102f0689092ee5e66200039:studio-inbox/test/scan.test.ts:private-key:17
 bc8bec68551367178102f0689092ee5e66200039:studio-inbox/test/scan.test.ts:private-key:19
+# Dec 2: a fake, made-up `api_key=` value in the RCM-10 test (receipt must refuse secret-shaped model ids). Fixed to be built at runtime in the next commit; the old commit stays in history.
+9a8d301840519db1dea6a2e394805bac252be1c7:tests/run-receipt-models.test.mjs:generic-api-key:181
+2d17170b96e4fb8a95cb195160651d208a46af3b:tests/run-receipt-models.test.mjs:generic-api-key:181

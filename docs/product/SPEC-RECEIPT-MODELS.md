@@ -1,0 +1,33 @@
+# Spec: run receipt shows stages from any provider (RCM)
+
+Code: `RCM`. Follow-up QA-R7 of PR 213 (`tools/run-receipt.mjs` accepted only `sonnet`, `opus` and `haiku` as a stage's `model`, so a Qwen or Llama stage made the whole receipt unusable). Builds on `docs/product/SPEC-RUNNER-CONFORMANCE.md` (receipt row `{stage, provider, model, weights, tokens, cost_usd, retries, stop}`), `docs/product/SPEC-OPEN-WEIGHT-RUNNER.md` (`weights` is `open` or `closed-api`) and `docs/architecture/MVP-O-MATIC.md`. RECEIPT-1..58 stay as they are; nothing here repeats them. Status: tests written first and red (`tests/run-receipt-models.test.mjs`); nothing built yet.
+
+## What changes
+A ledger stage may carry four optional fields next to `state, model, tokens, rounds`: `provider` (one token, a name), `weights` (`open` or `closed-api`), `cost_usd` (a number, or `null` when the provider gave no price) and `tokens` may be `null` when the stage has a `provider` and the provider returned no usage. `model` becomes any model id that passes the safety rule below, not only the three Claude names.
+
+## Decisions the tests pin (engineer may rename a field, then changes the test)
+- Additive only. A ledger with none of the new fields produces byte-identical `--json` and card output to today, so RECEIPT-3 and the rest stay green untouched.
+- The new keys appear on a stage row (`provider`, `weights`, `cost_usd`) only when the ledger supplied them. Totals gain `cost_usd` and the top level gains `by_provider` only when at least one stage supplied a provider or a cost.
+- Safety rule for `model` and `provider`: refused with exit 2 (one line naming the stage and the field, never the value) when the value looks like a path (starts with `/`, `~`, `.`; contains `..`, a backslash, `://`, a drive letter or two or more `/`), carries whitespace or control characters, is longer than 100 characters, or matches a secret pattern in `tools/secret-patterns.mjs`. One `/` is allowed (`Qwen/Qwen3-32B`), and `:` (`llama3.1:70b`). A provider is also refused when it is not one plain token (so a URL cannot get in).
+- `weights` outside `open` / `closed-api` is refused (exit 2).
+- A stage with a model that is not sonnet, opus or haiku, or with a provider, and no `weights`, shows `weights: not stated` on the card; JSON leaves `weights` out. An unknown id is never rejected for being unknown.
+- `--blind` removes provider, model, weights, cost and the per-provider split, as it already removes models.
+
+## Acceptance criteria
+- RCM-1 (auto): Given a ledger whose build stage is `{model: "Qwen/Qwen3-32B", provider: "host-b", weights: "open"}`, when the receipt runs, then it exits 0, `--json` stage `build` has that provider, model and weights verbatim, and the card's build line shows the model, `provider host-b` and `weights: open`.
+- RCM-2 (auto): Given Llama ids `meta-llama/Llama-3.3-70B-Instruct` and `llama3.1:70b` (a colon), then both are accepted and shown verbatim; the three Claude names still work.
+- RCM-3 (auto): Given an unknown id `acme-frontier-9000.1_Beta` with no provider and no weights, then it exits 0, the id is shown verbatim (case kept) and the card says `weights: not stated`; JSON has no `weights` key for that stage.
+- RCM-4 (auto): Given a stage with `weights: "closed-api"`, then the card says `weights: closed-api` and never `not stated` for it; given `weights: "mostly-open"` or `weights: ""` or a number, then exit 2.
+- RCM-5 (auto): Given `--blind` on a mixed-provider ledger (card, `--json`, and `--out`), then no model id, provider name, weights value, dollar amount or provider split appears, there are no `provider`, `weights`, `cost_usd` or `by_provider` keys, and two ledgers that differ only in providers, models, weights and costs give byte-identical blind output.
+- RCM-6 (auto): Given five stages on three providers with tokens and costs, then `totals.tokens` and `totals.cost_usd` are the exact sums, each stage keeps its own `tokens` and `cost_usd`, and `by_provider` has one entry per provider with its own token and cost sums; a stage with no provider counts under `not stated`.
+- RCM-7 (auto): Given a provider stage whose `tokens` is `null` (no usage returned), then the card says `tokens not measured` for that stage, JSON stage `tokens` is `null`, the total adds only the measured stages and names the unmeasured stage, and it is never counted as 0 tokens. Given all stages unmeasured, `totals.tokens` is `null` and `tokens_measured` is false. Given `cost_usd: null`, the stage says `cost not measured` and the total never counts it as $0.
+- RCM-8 (auto): Given a stage `tokens: null` with no `provider`, then it still exits 2 as today (only a provider stage may report no usage); a `cost_usd` that is negative, text, `NaN`, beyond the number range (`1e999`), an object, a boolean or an array exits 2, while `0` and `null` are valid.
+- RCM-9 (auto): Given a model id shaped like a path (`/home/someone/models/q.gguf`, `../../etc/passwd`, `~/m/x`, `C:\models\llama.bin`, `file:///m/x`, `a/b/c`), then exit 2, one line, no stack, nothing on stdout, and the value is not echoed on stderr.
+- RCM-10 (auto): Given a model id or provider shaped like a secret (an `sk-...` key, an `hf_...` token, a `Bearer ...` value, `api_key=...`, a JWT), then exit 2 as RCM-9 and the value is never printed anywhere.
+- RCM-11 (auto): Given a provider that is a URL (`https://host-b.example/v1`) or has spaces, then exit 2; and given extra stage fields `base_url`, `api_key_env`, `headers` or a literal key, then none is printed in the card, `--json` or `--blind`.
+- RCM-12 (auto): Given a model id with a newline or control codes, then exit 2; given a 101-character id, exit 2; a 100-character id is accepted; an empty string model is refused.
+- RCM-13 (auto): Given a ledger with none of the new fields, then `--json` top-level keys, `totals` and each stage row equal today's exactly (no new keys, no `null` placeholders) and the stage card line is unchanged.
+- RCM-14 (auto): Given a mixed ledger, then every key `--json` has today is still present with the same type and value, the stage order is unchanged, outcome and test-first are unaffected by the new fields, and the exit code is 0, never 1.
+- RCM-15 (auto): Given a stopped mixed-provider run, then the outcome is partial with the stop reason as before and the full card still names the stage models.
+## Not covered, filed as QA-R1
+`retries` and `stop` from the runner's receipt row (`SPEC-RUNNER-CONFORMANCE.md`, RC-10) are not carried into the ledger or the card by this change, so the morning card cannot show a stage that retried or stopped on a cost cap. Needs a product call on the ledger shape; no test written.
