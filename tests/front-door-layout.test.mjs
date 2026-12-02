@@ -1,5 +1,9 @@
 // FDT-10 (docs/product/SPEC-FRONT-DOOR-TOPBAR.md 3.3): at 360 by 640 with default text, every new card's top edge is at or
 // below the header bottom and its height is at most 480 px. FDT-11 on screen: one timeline card with Left out.
+// UX-R1 (ux-reviewer round 1) adds: after the run is done the result headline and its first button are fully inside the 360x640
+// viewport with no scroll, the timeline is the one line "All 5 steps done" and Left out is on the result card. UX-R6 adds the
+// first screen: slim top bar with the title "Turn an idea into an app", a back link and a one-line description, the first card
+// "Tell me your idea in a few sentences." with the word demo once, and the composer placeholder "Describe your idea".
 // Written by qa-tdd before the build (M4.3). Exports the web build to a temp folder, serves it, drives it in headless chromium.
 // Skips with a printed reason when no browser can start (never a silent pass); with CI=true a missing browser fails (HARD-4 rule).
 import { test } from "node:test";
@@ -58,7 +62,7 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     await bubbles.first().waitFor({ timeout: 30000 });
 
     const headerBottom = await page.evaluate(() => {
-      const title = [...document.querySelectorAll("*")].find((el) => el.children.length === 0 && /^Front door · demo$/.test((el.textContent ?? "").trim()));
+      const title = [...document.querySelectorAll("*")].find((el) => el.children.length === 0 && /^(Turn an idea into an app|Front door · demo)$/.test((el.textContent ?? "").trim()));
       let el = title, best = title;
       while (el && el.parentElement && el.parentElement !== document.body) {
         const r = el.parentElement.getBoundingClientRect();
@@ -68,6 +72,28 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
       return best.getBoundingClientRect().bottom;
     });
     assert.ok(headerBottom > 0 && headerBottom < 160, `found the header (bottom ${headerBottom})`);
+    const early = []; // UX-R6 first-screen findings, reported with the rest at the end
+    // The finder above also accepts the old title so a red run still measures the rest of the screen.
+    if ((await page.getByText("Turn an idea into an app", { exact: true }).count()) < 1) early.push('UX-R6: the top bar title is not "Turn an idea into an app"');
+    // UX-R6: a slim top bar (a choice pinned here: at most 120 px of the 640), the back link and a one-line description.
+    if (headerBottom > 120) early.push(`UX-R6: the top bar is ${Math.round(headerBottom)} px tall (slim means at most 120)`);
+    const back = page.getByRole("link", { name: "Back to chaseholroyd.com" });
+    if ((await back.count()) !== 1) early.push(`UX-R6: expected one link named "Back to chaseholroyd.com", found ${await back.count()}`);
+    else {
+      const href = await back.first().getAttribute("href");
+      if (!/^https:\/\/(www\.)?chaseholroyd\.com\/?$/.test(href ?? "")) early.push(`UX-R6: the back link goes to ${href}`);
+      const bb = await back.first().boundingBox();
+      if (!bb || bb.y + bb.height > headerBottom + 0.5) early.push("UX-R6: the back link is not inside the top bar");
+    }
+    const bar = await page.evaluate((hb) => [...document.querySelectorAll("*")].filter((el) => el.children.length === 0 && el.getBoundingClientRect().bottom <= hb + 0.5 && el.getBoundingClientRect().height > 0).map((el) => ({ t: (el.textContent ?? "").trim(), h: el.getBoundingClientRect().height })), headerBottom);
+    const desc = bar.filter((b) => b.t.length >= 15 && !/^Turn an idea into an app$/.test(b.t) && !/Back to chaseholroyd/.test(b.t));
+    if (!desc.length) early.push("UX-R6: no one-line description in the top bar");
+    else if (desc.some((d) => d.h > 30)) early.push(`UX-R6: the description is more than one line (${Math.round(desc[0].h)} px tall)`);
+    if ((await page.getByPlaceholder("Describe your idea").count()) !== 1) early.push('UX-R6: the composer placeholder is not "Describe your idea"');
+    const firstText = await bubbles.first().innerText();
+    if (!firstText.includes("Tell me your idea in a few sentences.")) early.push(`UX-R6: the first card does not read "Tell me your idea in a few sentences.": ${JSON.stringify(firstText.slice(0, 80))}`);
+    const demos = (firstText.match(/demo/gi) ?? []).length;
+    if (demos !== 1) early.push(`UX-R6: the word demo appears ${demos} times on the first card (want once)`);
 
     // The chat port puts every card of one stream in ONE bubble, so FDT-10 is measured per card: each direct child of the
     // bubble that is taller than the 1 px screen-reader-only "Assistant" label is one part (card) of the stream.
@@ -175,10 +201,35 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     const timeline = allCards.filter((c) => /Run timeline/.test(c.text));
     if (timeline.length !== 1) fails.push(`FDT-11: one timeline card on screen, found ${timeline.length} in ${allCards.length} cards`);
     else {
-      if (!/Left out/.test(timeline[0].text)) fails.push("FDT-11: the timeline card has no Left out section");
-      for (const l of ["Queued", "Specifying", "Building", "Checking", "Done"]) if (!timeline[0].text.includes(l)) fails.push(`FDT-11: timeline row ${l} missing`);
+      // UX-R1 replaces "the timeline card has Left out and five rows": the finished timeline is one line, Left out is on the result card.
+      if (!/All 5 steps done/.test(timeline[0].text)) fails.push("UX-R1: the finished timeline does not say 'All 5 steps done'");
+      if (/Left out|I assumed|Queued|Specifying|Checking/.test(timeline[0].text)) fails.push(`UX-R1: the finished timeline still lists rows or Left out: ${label(timeline[0].text)}`);
+      if (timeline[0].h > 140) fails.push(`UX-R1: the collapsed timeline card is ${Math.round(timeline[0].h)} px tall (one line plus its title is well under 140)`);
     }
-    assert.deepEqual(fails, [], "FDT-10 / FDT-11 on screen at 360x640");
+    const resultCard = allCards.find((c) => /^\s*Built\./.test(c.text) || /Built\./.test(c.text.split("\n")[0] ?? ""));
+    if (!resultCard) fails.push("UX-R1: no result card found");
+    else if (!/Left out/.test(resultCard.text)) fails.push("UX-R1: the result card has no Left out line");
+    // UX-R1: the settled screen, nothing scrolled by the test: the result headline and its first button are inside the 360x640 viewport.
+    const settled = await page.evaluate(() => {
+      const leaf = (re) => [...document.querySelectorAll("*")].filter((el) => el.children.length === 0 && re.test((el.textContent ?? "").trim()));
+      const head = leaf(/^Built\./).at(-1);
+      const r = head?.getBoundingClientRect();
+      return { found: !!head, top: r?.top, bottom: r?.bottom, scrollY: window.scrollY, vh: window.innerHeight };
+    });
+    if (!settled.found) fails.push("UX-R1: could not find the result headline (it starts 'Built.')");
+    else {
+      if (settled.top < headerBottom - 0.5) fails.push(`UX-R1: the result headline top is ${Math.round(settled.top)} px, above the header bottom ${Math.round(headerBottom)} px`);
+      if (settled.bottom > 640) fails.push(`UX-R1: the result headline bottom is ${Math.round(settled.bottom)} px, below the 640 px viewport`);
+      if (settled.scrollY !== 0) fails.push(`UX-R1: the page was scrolled (${settled.scrollY} px)`);
+    }
+    const lastBubble = bubbles.nth((await bubbles.count()) - 1);
+    const firstButton = lastBubble.getByRole("button").first();
+    if (!(await firstButton.count())) fails.push("UX-R1: the result bubble has no button");
+    else {
+      const bb = await firstButton.boundingBox();
+      if (!bb || bb.y < headerBottom - 0.5 || bb.y + bb.height > 640) fails.push(`UX-R1: the first result button is at ${bb ? Math.round(bb.y) : "?"} to ${bb ? Math.round(bb.y + bb.height) : "?"} px, outside the 360x640 viewport below the header`);
+    }
+    assert.deepEqual([...early, ...fails], [], "FDT-10 / FDT-11 / UX-R1 / UX-R6 on screen at 360x640");
   } finally {
     await browser.close();
     server?.close();

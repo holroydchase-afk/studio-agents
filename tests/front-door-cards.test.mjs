@@ -12,7 +12,7 @@
 //                duration_min (raw minutes or null), duration_reason } } }. Any other value (null, a string, {}) is "no ledger yet".
 //     ideaFile = the text of ideas/<id>/README.md as toIdeaFile writes it, or any non-string (then nothing is left out).
 //     opts     = { stopped?: boolean, stopReason?: string } overrides the ledger's own stopped and stop_reason (the runner's word wins).
-//     card = { kind: "timeline", rows, leftOut, whyStopped }
+//     card = { kind: "timeline", rows, leftOut, assumed, whyStopped }   (UX-R3: assumed is its own list, see below)
 //       rows: always 5, in order, one per ledger stage in ledger order (row i is the i-th stage; QA-R2 asks staff-pm to confirm
 //             this mapping against STAGE_MAP): [{ label, status, duration }]
 //         label    = Queued, Specifying, Building, Checking, Done
@@ -21,10 +21,12 @@
 //                    four, or duration_min that is neither null nor a finite number >= 0)
 //         duration = "time not recorded" when duration_min is null or the row is unreadable-or-missing; "under a minute" below 0.5 min
 //                    (30 seconds); otherwise `about ${Math.round(min)} min`. Each row rounds on its own; there is no total and no sum.
-//       leftOut: string[]. The "Not in v1" items first (inline `Not in v1: a, b, c` split on commas, or a `## Not in v1` heading
-//                with `- ` bullets), then each `- ` line under `## I assumed` except the "Nothing: ..." placeholder. At most 5
-//                lines, each at most 120 characters, then `and ${total - 5} more` when there are more than 5. None at all is
-//                exactly ["Nothing left out."].
+//       leftOut: string[]. UX-R3 (replaces the older "Not in v1 first, then I assumed" mix): ONLY the "Not in v1" items (inline
+//                `Not in v1: a, b, c` split on commas, or a `## Not in v1` heading with `- ` bullets). At most 5 lines, each at
+//                most 120 characters, then `and ${total - 5} more` when there are more than 5. None at all is exactly
+//                ["Nothing left out."]. An "I assumed" line is never in leftOut.
+//       assumed: string[]. UX-R3: each `- ` line under `## I assumed` except the "Nothing: ..." placeholder, in file order, same
+//                caps as leftOut (5 lines, 120 characters, then `and ${total - 5} more`). None at all is [] (no placeholder).
 //       whyStopped: null when the run is not stopped. Otherwise plan-limit -> "The plan's usage limit was reached. It will resume when
 //                the plan allows.", kill-switch -> "Runs are switched off.", anything else the reason clipped to 200 characters and
 //                never a key-shaped value (sk- plus 24 letters); a missing reason still gives a non-empty sentence.
@@ -261,14 +263,44 @@ test("FDT-7 the inline 'Not in v1: a, b, c' line that toIdeaFile writes is read,
   assert.equal(c.leftOut[5], "and 2 more");
 });
 
-test("FDT-7 'I assumed' lines count too, and the toIdeaFile 'Nothing' placeholder does not (3 assumed + 7 not-in is 10 lines: 5 and 'and 5 more')", async () => {
+test("UX-R3 (replaces FDT-7 'I assumed lines count too') assumed lines are their own list: 7 not-in + 3 assumed gives leftOut 5 + 'and 2 more' and assumed of 3", async () => {
   const { timelineCard } = await load();
   const file = ideaWithNotIn(7).replace("- Nothing: every part is in your words.", "- It is for one person\n- Lists are plain text\n- No sign-in");
   const c = timelineCard(allDone(1), file);
   assert.equal(c.leftOut.length, 6);
-  assert.equal(c.leftOut[5], "and 5 more", "QA-R1: the spec criterion says 'and 2 more' for this input; the arithmetic of section 3.1 says 5");
+  assert.deepEqual(c.leftOut.slice(0, 5), ["skip1", "skip2", "skip3", "skip4", "skip5"]);
+  assert.equal(c.leftOut[5], "and 2 more", "the spec criterion's own arithmetic: 7 not-in items, 5 shown (this closes the old QA-R1)");
+  assert.deepEqual(c.assumed, ["It is for one person", "Lists are plain text", "No sign-in"]);
+  for (const line of c.assumed) assert.ok(!c.leftOut.includes(line), `an assumed line leaked into leftOut: ${line}`);
   const only = timelineCard(allDone(1), ideaWithNotIn(0).replace("- Nothing: every part is in your words.", "- It is for one person"));
-  assert.deepEqual(only.leftOut, ["It is for one person"]);
+  assert.deepEqual(only.leftOut, ["Nothing left out."], "only assumed lines: nothing is left out");
+  assert.deepEqual(only.assumed, ["It is for one person"]);
+});
+
+test("UX-R3 the 'Nothing' placeholder is not an assumed line: assumed is [] when nothing was assumed, never a placeholder string", async () => {
+  const { timelineCard } = await load();
+  assert.deepEqual(timelineCard(allDone(1), ideaWithNotIn(2)).assumed, []);
+  assert.deepEqual(timelineCard(allDone(1), "Not in v1: a\n\n## I assumed\n- Nothing: every part is in your words.\n").assumed, []);
+});
+
+test("UX-R3 assumed boundaries 1, 5, 6 lines: 'and N more' only from the 6th, each line at most 120 characters", async () => {
+  const { timelineCard } = await load();
+  const withAssumed = (n) => ideaWithNotIn(0).replace("- Nothing: every part is in your words.", bullets(n, "assume"));
+  assert.equal(timelineCard(allDone(1), withAssumed(1)).assumed.length, 1);
+  const five = timelineCard(allDone(1), withAssumed(5)).assumed;
+  assert.equal(five.length, 5);
+  assert.ok(!five.some((l) => /^and \d+ more$/.test(l)));
+  const six = timelineCard(allDone(1), withAssumed(6)).assumed;
+  assert.equal(six.length, 6);
+  assert.equal(six[5], "and 1 more");
+  const long = timelineCard(allDone(1), ideaWithNotIn(0).replace("- Nothing: every part is in your words.", `- ${"z".repeat(500)}`)).assumed;
+  assert.ok(long[0].length <= 120, `line was ${long[0].length} long`);
+});
+
+test("UX-R3 a missing or non-string idea file leaves assumed empty too, and the card has the keys kind, rows, leftOut, assumed, whyStopped", async () => {
+  const { timelineCard } = await load();
+  for (const f of [undefined, null, 42, {}, []]) assert.deepEqual(timelineCard(allDone(1), f).assumed, []);
+  assert.deepEqual(Object.keys(timelineCard(allDone(1), "")), ["kind", "rows", "leftOut", "assumed", "whyStopped"]);
 });
 
 test("FDT-7 each line is short (at most 120 characters) and a missing or non-string idea file leaves nothing out", async () => {

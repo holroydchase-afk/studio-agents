@@ -66,6 +66,10 @@ const timelines = (events) => info(events).filter((c) => c.title === TITLE);
 const timelineEvents = (events) => events.filter((e) => isInfo(e) && e.payload.title === TITLE);
 const statusWords = (body) => LABELS.map((l) => { const t = (body.split("\n").find((x) => x.startsWith(l)) ?? "").slice(l.length); return /Done/.test(t) ? "Done" : /Stopped here/.test(t) ? "Stopped" : /Working/.test(t) ? "Working" : /Waiting/.test(t) ? "Waiting" : "?"; });
 const rowLine = (body, label) => body.split("\n").find((l) => l.startsWith(label));
+const COLLAPSED = "All 5 steps done"; // UX-R1: a finished run's timeline is this one line
+const isCollapsed = (body) => body.trim() === COLLAPSED;
+const rowBodies = (events) => timelineEvents(events).map((e) => e.payload.body).filter((b) => !isCollapsed(b));
+const resultInfo = (events) => info(events).find((c) => /^Built\./.test(c.title) || (c.title !== TITLE && c.tone === "warning"));
 const doneRun = (script = ["queued", "specifying", "building", "checking", "done"]) => {
   const rec = recording(fakeRunner({ script, card: CARD }));
   return { rec, run: () => runWith(rec) };
@@ -84,20 +88,50 @@ test("FDT-11 a repeated state does not add a card or a row", async () => {
   assert.equal(card.body.split("\n").filter((l) => LABELS.some((x) => l.startsWith(x))).length, 5, card.body);
 });
 
-test("FDT-11 the five rows appear in order Queued, Specifying, Building, Checking, Done", async () => {
-  const [card] = timelines(await runWith(doneRun().rec));
-  assert.ok(card, "a timeline card");
-  const at = LABELS.map((l) => card.body.split("\n").findIndex((x) => x.startsWith(l)));
-  assert.ok(at.every((i) => i >= 0), `every row has a line: ${JSON.stringify(at)}\n${card.body}`);
-  assert.deepEqual([...at].sort((a, b) => a - b), at, "rows are in order");
+test("FDT-11 the five rows appear in order Queued, Specifying, Building, Checking, Done while the run is going", async () => {
+  const events = await runWith(doneRun().rec);
+  const bodies = rowBodies(events);
+  assert.ok(bodies.length >= 2, "the timeline shows rows before it collapses");
+  for (const body of bodies) {
+    const at = LABELS.map((l) => body.split("\n").findIndex((x) => x.startsWith(l)));
+    assert.ok(at.every((i) => i >= 0), `every row has a line: ${JSON.stringify(at)}\n${body}`);
+    assert.deepEqual([...at].sort((a, b) => a - b), at, "rows are in order");
+  }
 });
 
-test("FDT-11 on a finished run every row says Done, and the Done row comes only after the Checking row", async () => {
-  const [card] = timelines(await runWith(doneRun().rec));
-  assert.ok(card, "a timeline card");
-  for (const l of LABELS) assert.match(rowLine(card.body, l) ?? "", /Done/, `${l}: ${rowLine(card.body, l)}`);
-  assert.ok(card.body.indexOf("Checking") < card.body.lastIndexOf("Done"), "Checking is listed before the Done row");
-  assert.doesNotMatch(card.body, /Waiting|Working|Stopped here/);
+test("UX-R1 on a finished run the timeline collapses to ONE line 'All 5 steps done': no rows, no Left out, no I assumed", async () => {
+  // Replaces 'on a finished run every row says Done': the old five Done rows cost the fold on a 360x640 screen.
+  const events = await runWith(doneRun().rec);
+  const [card, ...rest] = timelines(events);
+  assert.ok(card && rest.length === 0, "still one timeline card");
+  assert.equal(card.body.trim(), COLLAPSED);
+  assert.equal(card.body.split("\n").filter((l) => l.trim()).length, 1);
+  assert.doesNotMatch(card.body, /Waiting|Working|Stopped here|Left out|I assumed|Queued|Specifying/);
+  const last = timelineEvents(events).at(-1);
+  assert.equal(last.type, "component-update", "the collapse is an update of the same card, not a second card");
+});
+
+test("UX-R3 a repeated polled state adds neither a card nor a row, and no row line stutters like 'Done: Done'", async () => {
+  const events = await runWith(doneRun(["queued", "queued", "specifying", "building", "building", "checking", "done"]).rec);
+  assert.equal(timelines(events).length, 1, "one timeline card");
+  for (const body of rowBodies(events)) {
+    assert.equal(body.split("\n").filter((l) => LABELS.some((x) => l.startsWith(x))).length, 5, body);
+    assert.ok(!body.split("\n").some((l) => /^(\w+):? [-:]? ?\1\b/.test(l)), `a row repeats its own word: ${body}`);
+    assert.doesNotMatch(body, /Done: Done/);
+  }
+});
+
+test("UX-R3 while running each row reads its label and then the status word (Waiting, Working or Done), never 'Done: Done'", async () => {
+  const bodies = rowBodies(await runWith(doneRun().rec));
+  assert.ok(bodies.some((b) => /Working/.test(b)), "some update shows a Working row");
+  for (const body of bodies) {
+    for (const l of LABELS) {
+      const line = rowLine(body, l);
+      assert.ok(line, `${l} row`);
+      assert.match(line.slice(l.length), /\b(Waiting|Working|Done|Stopped here)\b/, `status word on "${line}"`);
+    }
+    assert.doesNotMatch(body, /Done: Done/);
+  }
 });
 
 test("FDT-11 rows never step backwards: on a stopped run no row is Done after a row that is not Done", async () => {
@@ -119,15 +153,19 @@ test("FDT-11 the timeline card comes before the result card and the stream still
   assert.equal(events.at(-1).type, "done");
 });
 
-test("FDT-6 the timeline card shows what timelineCard() builds: the Left out lines of the idea file that was sent", async () => {
+test("UX-R1 (replaces FDT-6 'the timeline shows Left out') Left out is on the RESULT card, built from timelineCard().leftOut, and not on the timeline", async () => {
   const { timelineCard } = await import("../src/cards.ts");
   const d = doneRun();
-  const [card] = timelines(await d.run());
+  const events = await d.run();
+  const [card] = timelines(events);
   assert.ok(card, "a timeline card");
+  assert.doesNotMatch(card.body, /Left out/);
   const expected = timelineCard({ stages: Object.fromEntries(["staff-pm", "tests-pre", "build", "verify", "pr"].map((s) => [s, { state: "done", duration_min: null }])), stopped: false }, d.rec.sent.at(-1));
   assert.ok(expected.leftOut.length > 0 && !expected.leftOut.includes("Nothing left out."), "the fixture idea leaves something out");
-  assert.match(card.body, /Left out/);
-  for (const line of expected.leftOut) assert.ok(card.body.includes(line), `missing Left out line "${line}"\n${card.body}`);
+  const result = resultInfo(events);
+  assert.ok(result, `a result card: ${info(events).map((c) => c.title).join(" | ")}`);
+  assert.match(result.body, /^Left out:/m);
+  for (const line of expected.leftOut) assert.ok(result.body.includes(line), `missing Left out line "${line}"\n${result.body}`);
 });
 
 test("FDT-6 a finished run has no Why it stopped line", async () => {
@@ -136,14 +174,23 @@ test("FDT-6 a finished run has no Why it stopped line", async () => {
   assert.doesNotMatch(card.body, /Why it stopped|Stopped here/);
 });
 
-test("FDT-5 a run stopped by the plan limit shows Stopped here once, Why it stopped with the plan-limit words, and still Left out", async () => {
-  const [card] = timelines(await runWith(stoppingRunner()));
+test("FDT-5 a run stopped by the plan limit shows Stopped here once and Why it stopped with the plan-limit words; UX-R1 moves Left out to the result card", async () => {
+  const events = await runWith(stoppingRunner());
+  const [card] = timelines(events);
   assert.ok(card, "a timeline card");
   assert.equal(card.body.split("Stopped here").length - 1, 1, card.body);
   assert.match(card.body, /Why it stopped/);
   assert.ok(card.body.includes(PLAN), card.body);
-  assert.match(card.body, /Left out/);
+  assert.doesNotMatch(card.body, /Left out|I assumed/, "UX-R1: Left out and I assumed are not on the timeline");
+  const result = info(events).filter((c) => c.title !== TITLE).at(-1);
+  assert.match(result?.body ?? "", /Left out/, "a stopped run's result card still says what was left out");
   assert.match(rowLine(card.body, "Queued") ?? "", /Done/);
+});
+
+test("UX-R1 a stopped run does NOT collapse: its rows stay so Stopped here has a place", async () => {
+  const [card] = timelines(await runWith(stoppingRunner()));
+  assert.ok(card && !isCollapsed(card.body));
+  for (const l of LABELS) assert.ok(rowLine(card.body, l), `${l} row stays`);
 });
 
 test("FDT-7 the card fits the InfoCard limits (title 80, body 600) with 5 Left out lines and a stop reason", async () => {
@@ -180,17 +227,21 @@ test("FDT-11 live: the card starts all Waiting, then rows move Waiting, Working,
   const evs = timelineEvents(await runWith(doneRun().rec));
   const seq = evs.map((e) => statusWords(e.payload.body));
   assert.deepEqual(seq[0], ["Waiting", "Waiting", "Waiting", "Waiting", "Waiting"], `first: ${seq[0]}`);
-  assert.deepEqual(seq.at(-1), ["Done", "Done", "Done", "Done", "Done"]);
+  // UX-R1 replaces 'the last update shows five Done rows': the last update is the one-line collapse.
+  assert.equal(evs.at(-1).payload.body.trim(), COLLAPSED);
   assert.ok(seq.some((w) => w.includes("Working")), "some update shows a Working row");
 });
 
 test("FDT-11 live: no update steps backwards (row rank never drops) and Done is shown only after Checking was Working", async () => {
   const evs = timelineEvents(await runWith(doneRun().rec));
   const rank = { "?": -1, Waiting: 0, Working: 1, Done: 2, Stopped: 2 };
-  const seq = evs.map((e) => statusWords(e.payload.body));
+  const collapsedAt = evs.findIndex((e) => isCollapsed(e.payload.body));
+  assert.equal(collapsedAt, evs.length - 1, "the collapse is the last update, and the only one");
+  const seq = evs.filter((e) => !isCollapsed(e.payload.body)).map((e) => statusWords(e.payload.body));
   for (let i = 1; i < seq.length; i++) seq[i].forEach((w, r) => assert.ok(rank[w] >= rank[seq[i - 1][r]], `row ${r} went ${seq[i - 1][r]} -> ${w}`));
-  const firstDone = seq.findIndex((w) => w[4] === "Done");
-  assert.ok(firstDone > 0 && seq.slice(0, firstDone).some((w) => w[3] === "Working"), "the Done row appears only after Checking was Working");
+  // UX-R1: the Done row is never shown as its own Done row any more; the collapse comes only after Checking was Working.
+  assert.ok(seq.some((w) => w[3] === "Working"), "Checking was shown as Working before the collapse");
+  assert.ok(seq.every((w) => w[4] !== "Done"), "no update shows the Done row as Done before the collapse");
   for (const w of seq) { const d = w.findIndex((x) => x !== "Done"); assert.ok(d < 0 || w.slice(d).every((x) => x !== "Done"), `Done after a non-Done row: ${w}`); }
 });
 

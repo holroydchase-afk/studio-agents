@@ -63,9 +63,10 @@ test("FDS-21 no token or backend URL anywhere in apps/front-door sources", () =>
     for (const line of text.split("\n")) {
       if (SECRET_LINE.some((re) => re.test(line))) bad.push(`${relative(root, f)}: secret-looking line`);
       if (/\b(?:ghp_|github_pat_|sk-ant-)/.test(line)) bad.push(`${relative(root, f)}: token prefix`);
-      // Backend URL: any absolute http(s) URL except well-known doc/schema hosts.
+      // Backend URL: any absolute http(s) URL except well-known doc/schema hosts. UX-R6 adds chaseholroyd.com (the public portfolio
+      // site the "Back to chaseholroyd.com" link points at; a plain link, not a backend).
       for (const m of line.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) {
-        if (!/^(?:localhost|127\.0\.0\.1|www\.w3\.org|reactnative\.dev|docs\.expo\.dev|expo\.dev|github\.com|registry\.npmjs\.org)$/i.test(m[1]))
+        if (!/^(?:localhost|127\.0\.0\.1|www\.w3\.org|reactnative\.dev|docs\.expo\.dev|expo\.dev|github\.com|registry\.npmjs\.org|(?:www\.)?chaseholroyd\.com)$/i.test(m[1]))
           bad.push(`${relative(root, f)}: backend URL ${m[0]}`);
       }
     }
@@ -82,10 +83,11 @@ test("FDS-24 the production adapter file exists and never imports the fake chat 
   }
 });
 
-test("FDS-24 first screen source contains the exact words 'Demo: this runs a pretend pipeline.'", () => {
-  // UX-R1: the words live in the first card (src/flow.ts), not in a Banner; App.tsx may also carry them but a Banner is gone.
-  const hits = appSources().filter((p) => /[\\/]src[\\/](flow\.ts|App\.tsx)$/.test(p) && read(p).includes("Demo: this runs a pretend pipeline."));
-  assert.ok(hits.some((p) => /flow\.ts$/.test(p)), "the demo words are not in the first card source (src/flow.ts)");
+test("FDS-24 first screen source holds the first card's prompt 'Tell me your idea in a few sentences.' (UX-R6 replaces the 'Demo: this runs a pretend pipeline.' sentence)", () => {
+  // UX-R6: the first card reads the new prompt plus one short demo line (tested at run time in ux.test.mjs and flow.test.mjs).
+  const hits = appSources().filter((p) => /[\\/]src[\\/]flow\.ts$/.test(p) && read(p).includes("Tell me your idea in a few sentences."));
+  assert.ok(hits.length === 1, "the new prompt is not in the first card source (src/flow.ts)");
+  assert.ok(!read(hits[0]).includes("Demo: this runs a pretend pipeline."), "the old demo sentence is still in src/flow.ts");
 });
 
 test("FDS-21 metro.config.js uses watchFolders with ../../tools", () => {
