@@ -310,7 +310,7 @@ export function createFlow({ runner, sender, allowedSenders, now }: FlowOptions)
   const DEMO_HEADLINE = "Pretend run finished. No app was built.";
   const DEMO_NOTE = "Demo: these steps are acted out, so there are no real timings, tokens or checks.";
   function morningCards(state: FlowState, receipt: Record<string, unknown>): FlowState {
-    const m = morningCard(receipt, "Claude");
+    const m = morningCard(receipt);
     const r = m.receipt;
     const MAX_DEPS = 3;
     const deps = r.dependencies.slice(0, MAX_DEPS).map((d) => `${d.name}: ${d.reason}`);

@@ -234,3 +234,20 @@ test("boundary: kind queue is an accepted kind", async () => {
   assert.equal(c.ok, true);
   assert.equal(c.kind, "queue");
 });
+
+// ---- FDT-22 (screen wiring, browser-free source check): the bad-config screen exists and gates the chat ----
+// Added by qa-tdd after the M4.6 build. The rendered screen is covered in tests/front-door-runner-screen.test.mjs.
+test("FDT-22 App.tsx wires runner-config: imports it, renders NOT_SET_UP in an alert, mounts ChatScreen only when the made runner is ok", () => {
+  const src = readFileSync(new URL("App.tsx", SRC), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  assert.match(src, /from ['"]\.\/runner-config['"]/, "App.tsx imports runner-config");
+  assert.match(src, /import\s*\{[^}]*\bloadRunnerConfig\b[^}]*\bmakeRunner\b[^}]*\bNOT_SET_UP\b[^}]*\}\s*from ['"]\.\/runner-config['"]/s, "loadRunnerConfig, makeRunner and NOT_SET_UP are all used");
+  assert.match(src, /runner\.config\.json/, "the config file is read");
+  assert.match(src, /makeRunner\(\s*loadRunnerConfig\(/, "the made runner comes from the loaded config");
+  assert.match(src, /accessibilityRole=["']alert["']/, "the notice has an alert role");
+  assert.match(src, /\{\s*NOT_SET_UP\s*\}/, "the notice prints NOT_SET_UP");
+  // ChatScreen appears once as JSX, only on the truthy side of a made.ok-derived condition, with the notice on the other side.
+  assert.equal((src.match(/<ChatScreen\b/g) ?? []).length, 1, "ChatScreen is mounted in exactly one place");
+  assert.match(src, /!made\.ok\)\s*return null/, "no chat is built when the made runner is not ok");
+  assert.match(src, /\{\s*chat\s*\?\s*<ChatScreen\b[\s\S]*?:\s*<NotSetUpNotice\s*\/>\s*\}/, "ChatScreen only when chat exists, else the notice");
+  assert.doesNotMatch(src, /createFrontDoorAdapter\([^)]*\)[\s\S]{0,0}fakeRunner\(\)\s*\)/, "no runner is built outside the factories");
+});

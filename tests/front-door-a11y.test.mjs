@@ -335,19 +335,13 @@ test("FDT-18 axe reports 0 violations at levels A and AA on every screen", { tim
   const e = await env(t); if (!e) return;
   const r = await run(e, { axe });
   const fails = [];
-  // KNOWN LIMIT allow-list: ONE rule + ONE selector, not ours. Building Blocks SimpleForm renders a submit button whose visible
-  // word is "Sent" but whose accessible name is "Save" (label-content-name-mismatch). Owner: the Building Blocks thread (reported
-  // there). Remove this entry and FDT-18 goes red again on exactly this node. Every other rule and every other node stays strict.
-  const KNOWN = [{ rule: "label-content-name-mismatch", node: 'button[aria-label="Save"]', owner: "Building Blocks SimpleForm (reported to that thread)" }];
-  const known = [];
+  // Fully strict (zero known limits): the Building Blocks pin 3068424 fixed the old SimpleForm Save/Sent mismatch, so the allow-list is gone.
+  // Any axe violation on any node fails, and each one is printed loudly with its rule, impact and node.
   for (const s of r.snaps) for (const v of s.axe ?? []) {
-    const bad = v.nodes.filter((n) => !KNOWN.some((k) => k.rule === v.id && k.node === n));
-    const allowed = v.nodes.filter((n) => KNOWN.some((k) => k.rule === v.id && k.node === n));
-    for (const n of allowed) known.push(`${s.label}: ${v.id} (${v.impact}) at ${n}`);
-    if (bad.length || !allowed.length) fails.push(`FDT-18: ${s.label}: ${v.id} (${v.impact}) at ${(bad.length ? bad : v.nodes).join("; ")}`);
+    fails.push(`FDT-18: ${s.label}: ${v.id} (${v.impact}) at ${v.nodes.join("; ")}`);
+    console.error(`!!! FDT-18 VIOLATION: ${s.label}: ${v.id} (${v.impact}) at ${v.nodes.join("; ")} !!!`);
   }
-  for (const k of [...new Set(known)]) console.error(`!!! FDT-18 KNOWN LIMIT: ${k}; owner: ${KNOWN[0].owner}. Not fixed here; remove the KNOWN entry to turn this red !!!`);
-  console.log(`FDT-18 axe ran on ${r.snaps.length} screens${reachNote(r)}; ${new Set(known).size} known-limit sighting(s)`);
+  console.log(`FDT-18 axe ran on ${r.snaps.length} screens${reachNote(r)}; 0 known limits allowed`);
   assert.deepEqual([...new Set(fails)], [], "FDT-18 axe A and AA");
 });
 
