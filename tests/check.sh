@@ -285,6 +285,8 @@ check "QAFD-1..6 mvp-front-door post-build probes: concurrent submit, whole-answ
 check "SPLIT-1..8 mvp split secrets: sandbox and eval refuse secrets split across lines, clean look-alikes pass, one shared joinStep in secret-patterns" node --test "$root/tests/mvp-split-secrets.test.mjs"
 check "FDS-22 mvp-front-door is browser-safe (pure secret patterns, no Buffer, no process) and createFile treats only false as already-exists" node --test "$root/tests/mvp-front-door-web.test.mjs"
 check "WLH-1..14 mvp-gates web-load over loopback HTTP: Expo absolute asset paths, loader gets {file,url}, traversal, symlinks, methods, listing, loopback only, closed after the run" env NODE_PATH="${NODE_PATH:-}" node --test "$root/tests/mvp-web-load-http.test.mjs"
+check "GP2-1..8 mvp gates P2s: pid re-check before SIGKILL, verified dist copy under TMPDIR with sha256, secrets gate fails on a changed dist, canary reaches no child or chromium (GP2-9 manual)" env NODE_PATH="${NODE_PATH:-}" node --test "$root/tests/mvp-gates-p2.test.mjs"
+check "TBR-1..12 top-bar grader: rubric parse, blind prompt builder, score record, family rule, noise, caps, sealed held-out, agreement interval" node --test "$root/tests/top-bar-grade.test.mjs"
 check "HARD-22..38 mvp gates privacy review (PS-R1 long-line regex cost, PS-R2 path echo, PS-R3 MVP_GATES_PROC seam, PS-R6 Host check, token guard)" env NODE_PATH="${NODE_PATH:-}" node --test "$root/tests/mvp-gates-privsec.test.mjs"
 check "FDS-21/24 front-door app wiring (M2.2): package, 40-hex pin, no token or backend URL, adapter never imports the fake, demo banner words, metro watchFolders, ignores, workflow" node --test "$root/tests/front-door-app.test.mjs"
 check "FIRSTRUN-1..34 MVP first-run fixes: blind dependency count, loader browser path, tokens not measured, gates JSON, deps parsing, sandbox init creates root" node --test "$root/tests/first-run-fixes.test.mjs"
@@ -309,6 +311,7 @@ check "FBK-16..22 feedback issue form, workflow, docs page, README and agent-har
 check "OWR-1..21 agent-runner tests (OWR-22 is manual; fails until tools/agent-runner.mjs and evals/runner examples exist)" node --test "$root/tests/agent-runner.test.mjs"
 check "OWR-23..29 agent-runner hardening tests (QA-R1, QA-R4..R6)" node --test "$root/tests/agent-runner-hardening.test.mjs"
 check "PS-R1..R4, R6, R7 agent-runner privacy tests" node --test "$root/tests/agent-runner-privacy.test.mjs"
+check "RC-1..19 runner conformance (two provider styles, config-only model swap, per-stage receipt; RC-20 is manual)" node --test "$root/tests/runner-conformance.test.mjs"
 check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
 check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
 

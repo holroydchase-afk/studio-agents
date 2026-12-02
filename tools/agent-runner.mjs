@@ -21,6 +21,9 @@
 //   times these prices, so it is not independent: stamp it (follow-up) before any cost claim.
 // --tools FILE.mjs has a default export {toolName: async (args) => string}.
 //
+// Stages (loadStageConfig, runStage, runPipeline): one stages file assigns each pipeline stage its provider and model; a stage's
+//   final text becomes the next stage's task; every stage leaves a receipt row. Spec: docs/product/SPEC-RUNNER-CONFORMANCE.md.
+//
 // Stop reasons: done, step-limit, cost-cap, no-usage, invalid-args, failed. Secrets: the key is read from the env at
 // request time and goes only into the request header; error bodies and transport errors are never written anywhere.
 import { readFileSync, writeFileSync, mkdirSync, lstatSync, existsSync, constants as fsc } from "node:fs";
@@ -38,6 +41,10 @@ const CLIP = 2000;
 
 export class ConfigError extends Error {}
 const bad = (msg) => { throw new ConfigError(msg); };
+
+// A connection that never got an answer (refused, reset, host not found, timed out) is worth retrying; any other thrown error is not.
+const CONNECT_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
+const connectFailed = (e) => [e, e && e.cause, ...((e && e.errors) || [])].some((x) => x && CONNECT_CODES.has(x.code));
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A thin wrapper over global fetch; the key only ever travels in req.headers.
@@ -110,7 +117,8 @@ function checkValue(schema, v, name) {
 }
 function parseArgs(def, raw) {
   let v;
-  try { v = JSON.parse(raw || "{}"); } catch { return { error: "the arguments were not valid JSON" }; }
+  if (raw !== null && typeof raw === "object") v = raw; // some providers send the arguments as an object, not a string
+  else { try { v = JSON.parse(raw || "{}"); } catch { return { error: "the arguments were not valid JSON" }; } }
   if (!TYPES.object(v)) return { error: "the arguments must be a JSON object" };
   const e = checkValue(def.parameters || { type: "object" }, v, "arguments");
   return e ? { error: e } : { value: v };
@@ -121,6 +129,45 @@ const safeError = (e) => {
   const first = String((e && e.message) || e).split("\n")[0];
   return first.replace(/(^|\s)(?:~?\/|[A-Za-z]:\\)\S*/g, "$1[path]").slice(0, 300) || "tool failed";
 };
+
+// ---- house-style differences between providers, normalized here ----
+// Reasoning text some providers put inline is never kept: not in the history, the transcript or `final`.
+const stripThink = (s) => {
+  const out = s.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/i, "");
+  return out === s ? s : out.trim();
+};
+const textOf = (c) => (c == null ? null : typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p && typeof p.text === "string" ? p.text : "")).join("") : String(c));
+// A tool call written inside the reply text: a tagged block, or the whole reply (or one fenced block) as {name, arguments}.
+// Only a configured tool name with an arguments field counts; anything else stays a plain answer.
+function embeddedCall(raw, defs) {
+  let v;
+  try { v = JSON.parse(raw.trim()); } catch { return null; }
+  if (!TYPES.object(v) || typeof v.name !== "string" || !defs.has(v.name) || !("arguments" in v)) return null;
+  const a = v.arguments;
+  if (!TYPES.object(a) && typeof a !== "string") return null;
+  return { type: "function", function: { name: v.name, arguments: typeof a === "string" ? a : JSON.stringify(a) } };
+}
+function embeddedCalls(text, defs) {
+  const calls = [];
+  const rest = text.replace(/<tool_call>([\s\S]*?)<\/tool_call>/g, (m, inner) => { const c = embeddedCall(inner, defs); if (c) { calls.push(c); return ""; } return m; });
+  if (calls.length) return { calls, text: rest.trim() };
+  const t = text.trim();
+  const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const c = embeddedCall(fence ? fence[1] : t, defs);
+  return c ? { calls: [c], text: "" } : { calls: [], text };
+}
+// Every call leaves here with a unique non-empty id and string arguments.
+function normalizeCalls(calls, step) {
+  const seen = new Set();
+  return calls.map((c, i) => {
+    let id = typeof c.id === "string" && c.id && !seen.has(c.id) ? c.id : `call_${step}_${i + 1}`;
+    while (seen.has(id)) id += "_";
+    seen.add(id);
+    const fn = c.function;
+    const args = fn && fn.arguments !== null && typeof fn.arguments === "object" ? JSON.stringify(fn.arguments) : fn && fn.arguments;
+    return { ...c, id, function: { ...fn, arguments: args } };
+  });
+}
 
 export async function runAgent({ config, prices, task, tools = {}, transport = defaultTransport, sleep = defaultSleep, now = () => new Date(), env = process.env }) {
   const price = checkConfig(config, prices);
@@ -137,7 +184,7 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
 
   const transcript = [];
   const usage = { input: 0, output: 0 };
-  let cost = 0, steps = 0, retries = 0, schemaRetried = false, stop = null;
+  let cost = 0, steps = 0, retries = 0, schemaRetried = false, stop = null, final = "";
   const log = (rec) => transcript.push(rec);
   const finish = (s) => { stop = s; log({ step: steps, kind: "stop", stop: s, cost_usd: cost }); };
   void now;
@@ -152,13 +199,15 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
 
     let res;
     for (let attempt = 0; ; attempt++) {
-      try { res = await transport(req); } catch { log({ step: steps, kind: "response", error: "transport error" }); res = null; break; }
-      const retryable = res && (res.status === 429 || res.status >= 500);
+      let thrown = false, again = false;
+      try { res = await transport(req); } catch (e) { res = null; thrown = true; again = connectFailed(e); }
+      const retryable = again || (res && (res.status === 429 || res.status >= 500));
       if (!retryable || attempt >= MAX_TRANSPORT_RETRIES) break;
       retries++;
-      log({ step: steps, kind: "retry", retry_kind: "transport", status: res.status });
+      log({ step: steps, kind: "retry", retry_kind: "transport", ...(thrown ? {} : { status: res.status }) });
       await sleep(500 * 2 ** attempt);
     }
+    if (!res) log({ step: steps, kind: "response", error: "transport error" });
     if (!res || res.status !== 200 || !res.body) {
       if (res) log({ step: steps, kind: "response", status: res.status, error: "http error" });
       finish("failed");
@@ -177,15 +226,22 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
 
     const msg = res.body.choices && res.body.choices[0] && res.body.choices[0].message;
     if (!msg) { log({ step: steps, kind: "response", usage: { input: u.prompt_tokens, output: u.completion_tokens }, cost_usd: cost, error: "no message" }); finish("failed"); break; }
-    const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    let calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (calls.some((c) => !c || typeof c !== "object")) { log({ step: steps, kind: "response", usage: { input: u.prompt_tokens, output: u.completion_tokens }, cost_usd: cost, error: "malformed tool call" }); finish("failed"); break; }
+    let text = textOf(msg.content);
+    if (text !== null) text = stripThink(text);
+    if (!calls.length && text && defs.size) { const e = embeddedCalls(text, defs); calls = e.calls; text = calls.length ? e.text : text; }
+    calls = normalizeCalls(calls, steps);
+    final = text || "";
+    const reason = res.body.choices[0].finish_reason;
     log({
       step: steps, kind: "response", usage: { input: u.prompt_tokens, output: u.completion_tokens }, cost_usd: cost,
-      content: msg.content == null ? null : redact(msg.content).slice(0, CLIP), tool_calls: calls.map((c) => label(c.function && c.function.name)),
+      content: text === null || (text === "" && calls.length) ? null : redact(text).slice(0, CLIP), tool_calls: calls.map((c) => label(c.function && c.function.name)),
     });
-    messages.push({ role: "assistant", content: msg.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });
+    messages.push({ role: "assistant", content: text === "" && calls.length ? null : text, ...(calls.length ? { tool_calls: calls } : {}) });
 
     if (cost > config.max_cost_usd) { finish("cost-cap"); break; }
+    if (!calls.length && (reason === "length" || reason === "content_filter")) { log({ step: steps, kind: "response", error: `reply cut off (truncated): finish_reason ${label(reason)}` }); finish("failed"); break; }
     if (!calls.length) { finish("done"); break; }
 
     // Validate every call first: if any is invalid none run, and every call id still gets a reply.
@@ -219,7 +275,104 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
       log({ step: steps, kind: "tool_result", tool: label(x.name), error: failed, content: out.slice(0, CLIP) });
     }
   }
-  return { stop, steps, usage, cost_usd: cost, retries, transcript };
+  return { stop, steps, usage, cost_usd: cost, retries, final, transcript };
+}
+
+// ---------- stages: one config file assigns every stage its provider and model ----------
+// Stages file (JSON): {product, providers: {name: {base_url, api_key_env, weights, prices_file, timeout_ms?}},
+//   stages: {stage: {agent, provider, model, max_steps, max_cost_usd, system_prompt_file?, tools?}}}. A stage run by
+//   another adapter is {agent, adapter, model, weights?} with no provider; the adapter function is injected by the caller
+//   (adapters[name]({stage, model, task}) -> {stop, steps, usage, cost_usd, retries, final}). The stage named "grader"
+//   must not share a model id with any other stage. Swapping a model is an edit to this file and nothing else.
+const GRADER = "grader";
+function flatConfig(sc, name) {
+  const st = sc.stages[name];
+  const pv = sc.providers[st.provider];
+  return {
+    agent: st.agent, product: sc.product, provider: st.provider, weights: pv.weights, base_url: pv.base_url, api_key_env: pv.api_key_env,
+    model: st.model, max_steps: st.max_steps, max_cost_usd: st.max_cost_usd, tools: st.tools,
+    ...(st.system_prompt !== undefined ? { system_prompt: st.system_prompt } : {}), ...(pv.timeout_ms !== undefined ? { timeout_ms: pv.timeout_ms } : {}),
+  };
+}
+function checkAdapterStage(name, st) {
+  if (typeof st.adapter !== "string" || !st.adapter.trim()) bad(`stage "${label(name)}" needs a non-empty adapter name`);
+  if ("provider" in st) bad(`stage "${label(name)}" names both an adapter and a provider`);
+  if (typeof st.model !== "string" || !st.model.trim()) bad(`stage "${label(name)}" needs a model`);
+  if (typeof st.agent !== "string" || !SLUG.test(st.agent) || Object.keys(VERDICTS).includes(st.agent)) bad(`stage "${label(name)}" needs a runner-style agent name (lowercase kebab-case, not one with a fixed verdict list)`);
+  if (st.weights !== undefined && !["open", "closed-api"].includes(st.weights)) bad(`stage "${label(name)}" weights must be open or closed-api`);
+}
+export function loadStageConfig(file) {
+  const path = resolve(file);
+  const sc = readJson(path, "the stages file");
+  const rel = (p) => (isAbsolute(p) ? p : resolve(dirname(path), p));
+  if (!TYPES.object(sc)) bad("the stages file must be a JSON object");
+  if ("api_key" in sc) bad("the stages file has an api_key field: put the NAME of an env var in api_key_env instead");
+  if (typeof sc.product !== "string" || !sc.product.trim()) bad("product is required (a non-empty string)");
+  if (!TYPES.object(sc.providers)) bad("providers must be an object");
+  if (!TYPES.object(sc.stages) || !Object.keys(sc.stages).length) bad("stages must be an object with at least one stage");
+  for (const [pn, pv] of Object.entries(sc.providers)) {
+    if (!TYPES.object(pv)) bad(`provider "${label(pn)}" must be an object`);
+    if ("api_key" in pv) bad(`provider "${label(pn)}" has an api_key field: put the NAME of an env var in api_key_env instead`);
+    if (typeof pv.prices_file !== "string" || !pv.prices_file) bad(`provider "${label(pn)}" needs a prices_file`);
+    pv.prices = readJson(rel(pv.prices_file), "a prices file");
+  }
+  for (const [name, st] of Object.entries(sc.stages)) {
+    if (!TYPES.object(st)) bad(`stage "${label(name)}" must be an object`);
+    if (st.adapter !== undefined) { checkAdapterStage(name, st); continue; }
+    if (typeof st.provider !== "string" || !TYPES.object(sc.providers[st.provider])) bad(`stage "${label(name)}" names a provider that is not in providers`);
+    if (st.system_prompt_file) {
+      try { st.system_prompt = readFileSync(rel(st.system_prompt_file), "utf8"); } catch { bad(`stage "${label(name)}": can't read the system prompt file`); }
+    }
+    checkConfig(flatConfig(sc, name), sc.providers[st.provider].prices); // agent name, key env name, https host, caps, price entry
+  }
+  if (sc.stages[GRADER]) {
+    for (const [name, st] of Object.entries(sc.stages)) {
+      if (name !== GRADER && st.model === sc.stages[GRADER].model) bad(`the ${GRADER} stage shares its model with stage "${label(name)}": a grader must be a different model`);
+    }
+  }
+  return sc;
+}
+
+const receiptRow = (stage, provider, model, weights, r) => ({ stage, provider, model, weights, tokens: r.usage.input + r.usage.output, cost_usd: r.cost_usd, retries: r.retries, stop: r.stop });
+
+export async function runStage({ stagesConfig: sc, stage, task, tools = {}, transport, sleep, now, env = process.env, adapters = {} }) {
+  const st = sc && sc.stages && sc.stages[stage];
+  if (!st) bad(`no stage named "${label(stage)}"`);
+  if (st.adapter !== undefined) {
+    checkAdapterStage(stage, st);
+    const fn = adapters && adapters[st.adapter];
+    if (typeof fn !== "function") bad(`no adapter named "${label(st.adapter)}" was provided for stage "${label(stage)}"`);
+    const o = (await fn({ stage, model: st.model, task })) || {};
+    const r = {
+      stop: typeof o.stop === "string" ? o.stop : "failed", steps: Number.isInteger(o.steps) ? o.steps : 0,
+      usage: { input: (o.usage && o.usage.input) || 0, output: (o.usage && o.usage.output) || 0 },
+      cost_usd: typeof o.cost_usd === "number" ? o.cost_usd : 0, retries: Number.isInteger(o.retries) ? o.retries : 0,
+      final: typeof o.final === "string" ? o.final : "", transcript: [],
+    };
+    return { ...r, receipt: receiptRow(stage, st.adapter, st.model, st.weights || "closed-api", r) };
+  }
+  const pv = TYPES.object(sc.providers) ? sc.providers[st.provider] : null;
+  if (!pv) bad(`stage "${label(stage)}" names a provider that is not in providers`);
+  const r = await runAgent({ config: flatConfig(sc, stage), prices: pv.prices, task, tools, transport, sleep, now, env });
+  return { ...r, receipt: receiptRow(stage, st.provider, st.model, pv.weights, r) };
+}
+
+export async function runPipeline({ stagesConfig: sc, order, task, env = process.env, adapters = {}, ...rest }) {
+  if (!Array.isArray(order) || !order.length) bad("order must be a non-empty list of stage names");
+  for (const name of order) {
+    const st = sc && sc.stages && sc.stages[name];
+    if (!st) bad(`no stage named "${label(name)}"`);
+    if (st.adapter === undefined && !env[sc.providers[st.provider].api_key_env]) bad(`environment variable ${sc.providers[st.provider].api_key_env} is not set`);
+  }
+  const stages = [];
+  let current = task;
+  for (const name of order) {
+    const r = await runStage({ ...rest, stagesConfig: sc, stage: name, task: current, env, adapters });
+    stages.push({ stage: name, ...r });
+    if (r.stop !== "done") return { stop: r.stop, failed_stage: name, final: r.final, stages, receipt: { stages: stages.map((x) => x.receipt) } };
+    current = r.final;
+  }
+  return { stop: "done", failed_stage: null, final: current, stages, receipt: { stages: stages.map((x) => x.receipt) } };
 }
 
 // ---------- CLI ----------
