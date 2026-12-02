@@ -5,6 +5,11 @@ on:
       - "apps/front-door/**"
       - "tools/mvp-front-door.mjs"
       - "tools/secret-patterns.mjs"
+      - "tests/front-door-layout.test.mjs"
+      - "tests/front-door-a11y.test.mjs"
+      - "tests/front-door-shots.test.mjs"
+      - "tests/front-door-title.test.mjs"
+      - "tests/front-door-runner-screen.test.mjs"
       - ".github/workflows/front-door.yml"
   push:
     branches: [main]
@@ -12,6 +17,11 @@ on:
       - "apps/front-door/**"
       - "tools/mvp-front-door.mjs"
       - "tools/secret-patterns.mjs"
+      - "tests/front-door-layout.test.mjs"
+      - "tests/front-door-a11y.test.mjs"
+      - "tests/front-door-shots.test.mjs"
+      - "tests/front-door-title.test.mjs"
+      - "tests/front-door-runner-screen.test.mjs"
       - ".github/workflows/front-door.yml"
 permissions:
   contents: read
@@ -30,3 +40,15 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run export:web
+      - name: Playwright for the root browser tests
+        # Installed outside the checkout, same pin as checks.yml, so no repo-wide scan sees node_modules.
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm i playwright@1.63.0 && npx playwright install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+      - name: Root browser tests (layout, a11y, shots, title, runner screen)
+        working-directory: .
+        env:
+          CI: "true"
+        run: node --test tests/front-door-layout.test.mjs tests/front-door-a11y.test.mjs tests/front-door-shots.test.mjs tests/front-door-title.test.mjs tests/front-door-runner-screen.test.mjs
