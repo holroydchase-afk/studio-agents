@@ -61,7 +61,7 @@ export function fakeGithub({ owner = "sandbox-owner", repo = "sandbox-repo", def
     const auth = /^(?:Bearer|token) (.+)$/.exec(req.headers.authorization || "");
     if (!auth) return json(401, { message: "Requires authentication" });
     const login = tokens[auth[1]];
-    if (!login) return json(401, { message: "Bad credentials" });
+    if (typeof login !== "string") return json(401, { message: "Bad credentials" });
     if (req.path === "/user") return json(200, { login });
     const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(req.path);
     if (!m || m[1].toLowerCase() !== owner.toLowerCase() || m[2].toLowerCase() !== repo.toLowerCase()) return json(404, { message: "Not Found" });
