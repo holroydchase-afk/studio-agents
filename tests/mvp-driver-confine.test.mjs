@@ -376,7 +376,10 @@ test("DRV-PR4b-1 the prefix reaches npm ci, the web export, mvp-gates and the te
   writeFileSync(join(bin, MARK), `#!/bin/sh\n[ "$1" = "--" ] && shift\nprintf '%s\\n' "$*" >> '${log}'\nexec "$@"\n`);
   chmodSync(join(bin, MARK), 0o755);
   const PREFIX = [MARK, "--"];
-  const r = rig();
+  // QA-R6 (engineer): the default happy build writes no package.json, so the driver (rightly) never runs npm ci; give this build a lockfile so npm ci is reached.
+  const w = (path, content) => ({ name: "write_file", arguments: { path, content } });
+  const build = [{ tool_calls: [w("app/index.html", "<!doctype html><title>Example counter</title><p id=\"n\">0</p>\n"), w("app/package.json", JSON.stringify({ name: "x", version: "1.0.0" })), w("app/package-lock.json", "{}")] }, { content: "Built the app." }];
+  const r = rig({ scripts: { build } });
   r.env.PATH = `${bin}:${process.env.PATH}`;
   const inner = r.exec;
   const seen = [];
