@@ -99,7 +99,9 @@ test("FDX-11 a partial section is recorded as given, with no defaults filled in;
   assert.equal("settings" in none.receipt(), false);
 });
 test("FDX-12 the driver refuses an idea whose Settings holds a bad value (exit 1) before any request", async () => {
-  const r = rig({ text: IDEA("Pocket Counter", SETTINGS({ output: "banana" })) });
+  // Queued valid, then edited: `queue add` now refuses a bad Settings value itself (FDX-12, same parser as `check`), so the rig cannot add one.
+  const r = rig();
+  writeFileSync(join(r.root, "ideas", r.slug, "README.md"), IDEA("Pocket Counter", SETTINGS({ output: "banana" })));
   await assert.rejects(r.run(), (e) => e.exitCode === 1 && !/\n\s+at /.test(e.message));
   assert.equal(r.transport.total(), 0);
 });

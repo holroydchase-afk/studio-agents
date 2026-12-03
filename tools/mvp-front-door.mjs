@@ -6,6 +6,7 @@
 // Plain Node, no network, no model, no files and no processes: pure functions plus injected I/O (the runner's io).
 // The secret patterns are imported from secret-patterns.mjs (pure, browser-safe), never copied. Idea text is never logged or echoed.
 import { SECRET_LINE } from "./secret-patterns.mjs";
+import { checkSettingsObject, settingsSection } from "./idea-settings.mjs";
 
 export const STATES = ["queued", "specifying", "building", "checking", "done", "partial", "no"];
 const TERMINAL = new Set(["done", "partial", "no"]);
@@ -346,9 +347,14 @@ export function githubQueueRunner({ io } = {}) {
   let queue = Promise.resolve();
   // io contract: writeFile(path, text), readFile(path) -> text or null, exists(path) -> boolean, and optionally
   // createFile(path, text) -> false only if the file already existed; true or undefined means created (exclusive create, like fs "wx").
-  const submitOne = async (ideaText) => {
-    if (typeof ideaText !== "string" || !ideaText.trim() || new TextEncoder().encode(ideaText).length > MAX_BYTES) throw new Error("submit needs the idea text");
-    if (secretIn(ideaText)) throw new Error("the idea looks like it holds a key or password");
+  const submitOne = async (given, options) => {
+    if (typeof given !== "string" || !given.trim() || new TextEncoder().encode(given).length > MAX_BYTES) throw new Error("submit needs the idea text");
+    if (secretIn(given)) throw new Error("the idea looks like it holds a key or password");
+    // submit(text, { settings }): the picked settings (codes, see tools/idea-settings.mjs) become a "## Settings" section after the idea.
+    // Without settings the file is the text byte for byte. A bad value is refused before anything is written.
+    const picked = checkSettingsObject(options && typeof options === "object" ? options.settings : undefined);
+    if (picked.error) throw new Error(picked.error);
+    const ideaText = picked.settings ? `${given.trimEnd()}\n\n${settingsSection(picked.settings)}\n` : given;
     const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [undefined, ""])[1];
     let base = slugOf(title);
     if (base.length < 3 || RESERVED.has(base)) base = `idea-${hash(title).toString(16).padStart(8, "0")}`;
@@ -401,9 +407,9 @@ export function githubQueueRunner({ io } = {}) {
     return { state: idx >= 0 ? STAGE_MAP[STAGES[idx]] : "queued" };
   };
   return {
-    submit(ideaText) {
+    submit(ideaText, options) {
       // One submit at a time in this process; createFile (when io has it) makes it safe across processes too.
-      const run = queue.then(() => submitOne(ideaText));
+      const run = queue.then(() => submitOne(ideaText, options));
       queue = run.catch(() => {});
       return run;
     },
