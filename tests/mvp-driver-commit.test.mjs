@@ -33,7 +33,8 @@
 //     run/) and fails badPathName(); stopped true, commit [], the scan found it BEFORE the next model request, CLI exit 1 (like secret-in-output),
 //     and no commit list. A bad name under node_modules/ or dist/ is NOT a stop (they are never listed).
 //   tools/mvp-driver.mjs export  badPathName(rel) -> boolean   rel is a "/"-separated relative path. true (bad) when: not a non-empty string;
-//     any character outside [A-Za-z0-9._/-]; an empty component (a//b, a leading or trailing "/"); a component that is "." or ".."; a component
+//     any character outside [A-Za-z0-9._()[]@+~/-] (widened from [A-Za-z0-9._/-] by decision 20, QA-R3: real Expo names; the host runs git with
+//     literal pathspecs, GIT_LITERAL_PATHSPECS=1, so ( ) [ ] are never a glob); an empty component (a//b, a leading or trailing "/"); a component that is "." or ".."; a component
 //     that starts with ":" or "-" (so a git pathspec magic word or an option can never be a path). Every other path is fine.
 //     QA-R extension (the spec is silent; the two tests labeled "QA-R" pin it): a component that is ".git" is bad too, in a run (a nested repo
 //     makes git add record a gitlink or fail) and in verify-list. It is NOT in the badPathName table below, so an engineer who prefers to
@@ -43,7 +44,9 @@
 //   token the host's checkout left there. Either the driver refuses the run before request 1 (reject, exitCode 1, a one-line message that names the
 //   git credential or .git/config, 0 requests, nothing written) OR it closes the file to the code user (and then the child's read fails with
 //   EACCES or ENOENT). Never both open and unrefused.
-//   tests/fixtures/host-rules.mjs hostRuleViolations(text) is the DRV-54 checker (a fixture, so DRV-PR6 imports it).
+//   tests/fixtures/host-rules.mjs hostRuleViolations(text) is the DRV-54 checker (a fixture, so DRV-PR6 imports it). Host commit rule (decision 19,
+//     QA-R1): after `git add --pathspec-from-file` the staged set must be a SUBSET of the list and every listed file must be staged or already
+//     tracked and unchanged (`git ls-files --error-unmatch`), not equal to it; the host also sets GIT_LITERAL_PATHSPECS=1 (decision 20).
 //
 // Which tests are red for which reason, and which already pass, is in the run log.
 import { test, after } from "node:test";
@@ -377,7 +380,7 @@ test("DRV-52 verify-list usage errors exit 2 with one line: no FILE, no --root, 
 });
 
 // ---------- DRV-52 the stub host: real git, `git add --pathspec-from-file` with the list, `git diff --cached --name-only` must equal it ----------
-const GIT_ENV = { PATH: process.env.PATH, HOME: work, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+const GIT_ENV = { PATH: process.env.PATH, HOME: work, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" }; // QA-R3 (decision 20): the host runs git with literal pathspecs
 const git = (cwd, ...args) => { const x = spawnSync("git", ["-c", "user.name=stub-host", "-c", "user.email=stub@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: GIT_ENV }); return { code: x.status, out: (x.stdout || "").trim(), err: (x.stderr || "").trim() }; };
 const commits = (root) => Number(git(root, "rev-list", "--count", "HEAD").out);
 function repoOf(c, tracked = []) {
@@ -385,8 +388,9 @@ function repoOf(c, tracked = []) {
   git(c.root, "add", ".mvp-sandbox.json", ...tracked);
   assert.equal(git(c.root, "commit", "-q", "-m", "baseline").code, 0);
 }
-// The stub host (the rules of 13.3 PS-R4 in about 20 lines): verify the list, add exactly the list, assert the staged set equals the list,
-// commit; any failure resets the index and commits nothing.
+// The stub host (the rules of 13.3 PS-R4 and decision 19, about 20 lines): verify the list, add the list, assert the staged set is a SUBSET of the
+// list and that every listed file is staged or already tracked and unchanged (QA-R1: not equality, so an unchanged tracked file such as INTAKE.json
+// does not make a real host commit nothing), commit; any failure resets the index and commits nothing.
 function stubHost(c, { verifyFirst = true, beforeAssert } = {}) {
   const list = linesOf(c.list);
   const bail = (reason, extra = {}) => { git(c.root, "reset", "-q"); return { committed: false, reason, ...extra }; };
@@ -395,8 +399,10 @@ function stubHost(c, { verifyFirst = true, beforeAssert } = {}) {
   if (add.code !== 0) return bail("git-add", { detail: add.err });
   if (beforeAssert) beforeAssert();
   const staged = git(c.root, "diff", "--cached", "--name-only").out.split("\n").filter(Boolean);
-  const extra = staged.filter((p) => !list.includes(p)); const missing = list.filter((p) => !staged.includes(p));
-  if (extra.length || missing.length || staged.length !== list.length) return bail("staged-mismatch", { extra, missing });
+  const extra = staged.filter((p) => !list.includes(p));
+  const unchanged = (p) => git(c.root, "ls-files", "--error-unmatch", "--", p).code === 0 && git(c.root, "diff", "--quiet", "--", p).code === 0;
+  const missing = list.filter((p) => !staged.includes(p) && !unchanged(p));
+  if (extra.length || missing.length) return bail("staged-mismatch", { extra, missing });
   const cm = git(c.root, "commit", "-q", "-m", "idea run");
   return cm.code === 0 ? { committed: true, staged } : bail("git-commit");
 }
@@ -406,7 +412,7 @@ test("DRV-52 stub host: git add --pathspec-from-file with the list stages exactl
   repoOf(c);
   const r = stubHost(c);
   assert.equal(r.committed, true, JSON.stringify(r));
-  assert.deepEqual(r.staged.slice().sort(), linesOf(c.list), "git diff --cached --name-only equals the list");
+  assert.deepEqual(r.staged.slice().sort(), linesOf(c.list), "on a fresh repo git diff --cached --name-only equals the list");
   assert.equal(commits(c.root), 2);
   const inCommit = git(c.root, "show", "--name-only", "--pretty=format:", "HEAD").out.split("\n").filter(Boolean).sort();
   assert.deepEqual(inCommit, linesOf(c.list));
@@ -422,15 +428,52 @@ test("DRV-52 stub host: ONE EXTRA staged file fails the assert, nothing is commi
   assert.equal(commits(c.root), 1, "0 commits");
   assert.equal(git(c.root, "diff", "--cached", "--name-only").out, "", "the index is clean again");
 });
-test("DRV-52 stub host: a MISSING path (listed but not staged because git already has it unchanged) fails the assert and commits 0", async () => {
+test("DRV-52 stub host (QA-R1, decision 19): a listed file git already tracks UNCHANGED (INTAKE.json, README.md) is not staged and the host still commits the rest", async () => {
   const c = clone(await base());
   const kept = `ideas/${c.slug}/app/src/main.js`;
   repoOf(c, [kept]);
   const r = stubHost(c);
+  assert.equal(r.committed, true, JSON.stringify(r));
+  assert.ok(!r.staged.includes(kept), "premise: the unchanged tracked file is not in the staged diff");
+  assert.equal(commits(c.root), 2);
+  const rest = linesOf(c.list).filter((p) => p !== kept);
+  assert.deepEqual(r.staged.slice().sort(), rest, "the commit holds the list minus the unchanged file");
+});
+test("DRV-52 stub host: a listed file that is CHANGED but not staged (tracked with other bytes, the add undone) fails the assert and commits 0", async () => {
+  const c = clone(await base());
+  const kept = `ideas/${c.slug}/app/src/main.js`;
+  const now = readFileSync(join(c.root, kept));
+  writeFileSync(join(c.root, kept), "// the older bytes\n");
+  repoOf(c, [kept]);
+  writeFileSync(join(c.root, kept), now); // the list (and its hash) are for the newer bytes
+  const r = stubHost(c, { beforeAssert: () => { assert.equal(git(c.root, "reset", "-q", "--", kept).code, 0); } });
   assert.equal(r.committed, false);
   assert.equal(r.reason, "staged-mismatch");
   assert.deepEqual(r.missing, [kept]);
   assert.equal(commits(c.root), 1);
+});
+test("DRV-52 stub host: a listed NEW file that is not staged (the add undone) fails the assert and commits 0", async () => {
+  const c = clone(await base());
+  repoOf(c);
+  const gone1 = `ideas/${c.slug}/app/src/main.js`;
+  const r = stubHost(c, { beforeAssert: () => { assert.equal(git(c.root, "reset", "-q", "--", gone1).code, 0); } });
+  assert.equal(r.committed, false);
+  assert.equal(r.reason, "staged-mismatch");
+  assert.deepEqual(r.missing, [gone1]);
+  assert.equal(commits(c.root), 1);
+});
+test("DRV-52 (QA-R3, decision 20) literal pathspecs: a listed `app/[id].tsx` that is not on disk makes git add FAIL with GIT_LITERAL_PATHSPECS=1, where without it the glob class stages the unlisted `app/d.tsx`", () => {
+  const dir = mkdtempSync(join(work, "lit-")); roots.push(dir);
+  assert.equal(git(dir, "init", "-q").code, 0);
+  mkdirSync(join(dir, "app"));
+  writeFileSync(join(dir, "app", "d.tsx"), "x");
+  writeFileSync(join(dir, "list.txt"), "app/[id].tsx\n");
+  const add = (literal) => spawnSync("git", ["add", "--pathspec-from-file=list.txt"], { cwd: dir, encoding: "utf8", env: { ...GIT_ENV, GIT_LITERAL_PATHSPECS: literal } });
+  const staged = () => git(dir, "diff", "--cached", "--name-only").out;
+  assert.notEqual(add("1").status, 0, "literal: the listed path is not a file, so git add fails and the host commits 0");
+  assert.equal(staged(), "", "literal: nothing staged");
+  assert.equal(add("0").status, 0, "premise: without literal pathspecs the same add succeeds");
+  assert.equal(staged(), "app/d.tsx", "premise: ... and stages a file the list never named (the extra the assert would then have to catch)");
 });
 test("DRV-52 stub host: a file edited after the list makes verify-list exit 1 and the host commits 0", async () => {
   const c = clone(await base());
@@ -464,17 +507,19 @@ test("PS-R4 defence in depth: even a host that runs a plain `git add ideas/SLUG`
 });
 
 // ---------- DRV-53 path rules ----------
-const GOOD = ["ideas/pocket-counter/app/index.html", ".gitignore", "a", "a_b.c-d/E9", "app/.well-known/x", "app/..a/b..c", "a-", "app/a.b.c", "Z/9/_x", "x".repeat(255)];
+const GOOD = ["ideas/pocket-counter/app/index.html", ".gitignore", "a", "a_b.c-d/E9", "app/.well-known/x", "app/..a/b..c", "a-", "app/a.b.c", "Z/9/_x", "x".repeat(255),
+  "app/(tabs)/index.tsx", "app/[id].tsx", "app/+not-found.tsx", "app/@scope/pkg/a~b.js", "a[1]"]; // QA-R3 (decision 20): the Expo and npm names, literal pathspecs make ( ) [ ] safe
 const BAD = [
   [":(glob)*", "pathspec magic"], ["ideas/s/app/:(glob)*", "pathspec magic below a folder"], [":x", "leading colon"], ["app/:dir/f.txt", "colon starting a folder"],
   ["-rf", "option-looking"], ["app/-rf", "option-looking below a folder"], ["--exec=x", "long option"], ["a/-/b", "a lone dash component"],
   ["a\nb", "newline"], ["a\tb", "tab"], ["a b", "space"], ["a\\b", "backslash"], ["a\0b", "NUL"], ["a‮b", "bidi override"], ["é.txt", "non-ASCII letter"],
-  ["a*b", "glob star"], ["a?b", "glob question"], ["a[1]", "glob class"], ["(tabs)/index.tsx", "expo-router group folder (QA-R: real Expo names are refused, fail closed)"], ["[id].tsx", "expo-router dynamic route"],
-  ["@scope/pkg", "npm scope"], ["a;b", "semicolon"], ["a$b", "dollar"], ["a`b", "backtick"], ["a'b", "quote"], ["a\"b", "double quote"], ["a|b", "pipe"], ["a&b", "ampersand"], ["a#b", "hash"], ["a!b", "bang"], ["a%20b", "percent"], ["a~b", "tilde"], ["a:b", "colon in the middle"],
+  ["a*b", "glob star"], ["a?b", "glob question"],
+  ["a;b", "semicolon"], ["a$b", "dollar"], ["a`b", "backtick"], ["a'b", "quote"], ["a\"b", "double quote"], ["a|b", "pipe"], ["a&b", "ampersand"], ["a#b", "hash"], ["a!b", "bang"], ["a%20b", "percent"], ["a:b", "colon in the middle"],
+  [".git", "a nested repo (QA-R)"], ["app/.git/config", "a nested repo below a folder (QA-R)"], ["app/.GIT/x", "a nested repo, any case"],
   ["..", "dot dot"], ["../x", "parent first"], ["a/../b", "parent inside"], ["a/..", "parent last"], [".", "dot"], ["./a", "dot first"], ["a/./b", "dot inside"],
   ["", "empty"], ["a//b", "empty component"], ["/abs", "absolute"], ["a/", "trailing slash"],
 ];
-test("DRV-53 badPathName: the allowed characters are exactly [A-Za-z0-9._/-] and a '..', '.', empty, ':'-led or '-'-led component is bad", () => {
+test("DRV-53 badPathName: the allowed characters are exactly [A-Za-z0-9._()[]@+~/-] (QA-R3, decision 20) and a '..', '.', '.git', empty, ':'-led or '-'-led component is bad", () => {
   assert.equal(typeof driverModule.badPathName, "function", `tools/mvp-driver.mjs must export badPathName() (${driverModule.__missing ?? "not exported yet"})`);
   for (const p of GOOD) assert.equal(driverModule.badPathName(p), false, `fine: ${JSON.stringify(p.slice(0, 40))}`);
   for (const [p, why] of BAD) assert.equal(driverModule.badPathName(p), true, `bad (${why}): ${JSON.stringify(p)}`);
@@ -483,7 +528,7 @@ test("DRV-53 badPathName: the allowed characters are exactly [A-Za-z0-9._/-] and
   for (let code = 0; code < 128; code++) {
     const ch = String.fromCharCode(code);
     if (ch === "/") continue; // the separator: "a/b" is two components, covered by the tables above
-    const ok = /[A-Za-z0-9._-]/.test(ch);
+    const ok = /[A-Za-z0-9._()[\]@+~-]/.test(ch);
     assert.equal(driverModule.badPathName(`a${ch}b`), !ok, `character U+${code.toString(16).padStart(4, "0")} inside a name`);
   }
 });
@@ -502,11 +547,17 @@ test("DRV-53 files named \":(glob)*\", \"-rf\" and \"a\\nb\" written by a REAL g
   const x = await runBad('put(":(glob)*", "x"); put("-rf", "x"); put("a\\nb", "x"); put("app/ok.js", "1");');
   stopsBadPath(x, "the three names of the criterion");
 });
-for (const [name, body] of [[":(glob)*", 'put(":(glob)*", "x");'], ["-rf", 'put("-rf", "x");'], ["a\\nb", 'put("a\\nb", "x");'], ["app/-rf (below a folder)", 'put("app/-rf", "x");'], ["a folder named :dir", 'put(":dir/f.txt", "x");'], ["a name with a space", 'put("app/a b.js", "x");'], ["a name with a dollar and a semicolon", 'put("app/a$(id);b.js", "x");'], ["non-ASCII", 'put("app/caf\\u00e9.js", "x");'], ["(tabs)/index.tsx", 'put("app/(tabs)/index.tsx", "x");']]) {
+for (const [name, body] of [[":(glob)*", 'put(":(glob)*", "x");'], ["-rf", 'put("-rf", "x");'], ["a\\nb", 'put("a\\nb", "x");'], ["app/-rf (below a folder)", 'put("app/-rf", "x");'], ["a folder named :dir", 'put(":dir/f.txt", "x");'], ["a name with a space", 'put("app/a b.js", "x");'], ["a name with a dollar and a semicolon", 'put("app/a$(id);b.js", "x");'], ["non-ASCII", 'put("app/caf\\u00e9.js", "x");']]) {
   test(`DRV-53 a generated file named ${name}: bad-path-name, commit []`, async () => {
     stopsBadPath(await runBad(body), name);
   });
 }
+test("DRV-53 (QA-R3, decision 20) real Expo and npm names written by a generated test are NOT a stop: (tabs)/index.tsx, [id].tsx, +not-found.tsx, @scope/x are listed", async () => {
+  const { r, res } = await runBad('put("app/(tabs)/index.tsx", "x"); put("app/[id].tsx", "x"); put("app/+not-found.tsx", "x"); put("app/@scope/x.js", "x");');
+  assert.equal(res.stop_reason ?? null, null, `no stop (got ${res.stop_reason})`);
+  assert.equal(res.outcome, "complete");
+  for (const n of ["app/(tabs)/index.tsx", "app/[id].tsx", "app/+not-found.tsx", "app/@scope/x.js"]) assert.ok(res.commit.includes(`ideas/${r.slug}/${n}`), `${n} is listed`);
+});
 test("DRV-53 bad names under node_modules/ and dist/ are NOT a stop (they are never listed): the run completes and none of them is in the commit list", async () => {
   const { r, res } = await runBad('put("app/node_modules/@sc/-rf/a b.js", "n"); put("app/node_modules/:x", "n"); put("app/dist/-rf", "d"); put("app/dist/a\\nb", "d"); put("app/ok.js", "1");');
   assert.equal(res.stop_reason ?? null, null, `no stop (got ${res.stop_reason})`);
@@ -534,6 +585,8 @@ test("DRV-54 the checker accepts the reference host: persist-credentials false o
   const tokenLines = GOOD_HOST.split("\n").filter((l) => /SANDBOX_REPO_TOKEN|REPO_TOKEN/.test(l));
   assert.ok(tokenLines.length >= 1 && tokenLines.every((l) => GOOD_HOST.indexOf(l) > GOOD_HOST.indexOf("name: Push")), "premise: the token is mentioned only after the Push step starts");
 });
+const STAGED_ASSERT = '          test -z "$(git diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$RUNNER_TEMP/commit.txt")"\n';
+const LISTED_ASSERT = `          xargs -r -d '\\n' -n 1 sh -c 'git ls-files --error-unmatch -- "$1" >/dev/null && git diff --quiet -- "$1"' sh < "$RUNNER_TEMP/commit.txt"\n`;
 const MUTATIONS = {
   "the checkout without persist-credentials": [(t) => t.replace("        with:\n          persist-credentials: false\n", ""), "persist-credentials"],
   "persist-credentials: true": [(t) => t.replace("persist-credentials: false", "persist-credentials: true"), "persist-credentials"],
@@ -548,8 +601,12 @@ const MUTATIONS = {
   "git add -A": [(t) => t.replace('git add --pathspec-from-file="$RUNNER_TEMP/commit.txt"', "git add -A"), "add-not-pathspec-file"],
   "git add of the idea folder": [(t) => t.replace('git add --pathspec-from-file="$RUNNER_TEMP/commit.txt"', "git add ideas/$SLUG"), "add-not-pathspec-file"],
   "a second, plain git add after the good one": [(t) => t.replace('git commit -m "idea run"', 'git add .\n          git commit -m "idea run"'), "add-not-pathspec-file"],
-  "no staged-set assert": [(t) => t.replace('          git diff --cached --name-only | diff - "$RUNNER_TEMP/commit.txt"\n', ""), "no-diff-cached-assert"],
-  "the staged-set assert after the commit": [(t) => t.replace('          git diff --cached --name-only | diff - "$RUNNER_TEMP/commit.txt"\n          git commit -m "idea run"', '          git commit -m "idea run"\n          git diff --cached --name-only | diff - "$RUNNER_TEMP/commit.txt"'), "no-diff-cached-assert"],
+  "no staged-set assert": [(t) => t.replace(STAGED_ASSERT, ""), "no-diff-cached-assert"],
+  "the staged-set assert after the commit": [(t) => t.replace(`${STAGED_ASSERT}${LISTED_ASSERT}          git commit -m "idea run"`, `${LISTED_ASSERT}          git commit -m "idea run"\n${STAGED_ASSERT}`), "no-diff-cached-assert"],
+  "no listed-files-tracked assert (QA-R1, decision 19)": [(t) => t.replace(LISTED_ASSERT, ""), "no-listed-tracked-assert"],
+  "the listed-files-tracked assert after the commit": [(t) => t.replace(`${LISTED_ASSERT}          git commit -m "idea run"`, `          git commit -m "idea run"\n${LISTED_ASSERT}`), "no-listed-tracked-assert"],
+  "no literal pathspecs (QA-R3, decision 20)": [(t) => t.replace('        env:\n          GIT_LITERAL_PATHSPECS: "1"\n', ""), "no-literal-pathspecs"],
+  "GIT_LITERAL_PATHSPECS: 0": [(t) => t.replace('GIT_LITERAL_PATHSPECS: "1"', 'GIT_LITERAL_PATHSPECS: "0"'), "no-literal-pathspecs"],
   "no verify-list": [(t) => t.replace('          node tools/mvp-driver.mjs verify-list "$RUNNER_TEMP/commit.txt" --root .\n', ""), "no-verify-list"],
   "verify-list after the add": [(t) => t.replace('          node tools/mvp-driver.mjs verify-list "$RUNNER_TEMP/commit.txt" --root .\n', "").replace('git commit -m "idea run"', 'node tools/mvp-driver.mjs verify-list "$RUNNER_TEMP/commit.txt" --root .\n          git commit -m "idea run"'), "no-verify-list"],
   "the commit step if: always()": [(t) => t.replace("      - name: Verify the list and commit exactly it\n", "      - name: Verify the list and commit exactly it\n        if: always()\n"), "commit-not-gated"],

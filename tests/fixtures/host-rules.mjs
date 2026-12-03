@@ -15,7 +15,12 @@
 //   no-commit-list         the driver step does not pass `--commit-list`
 //   no-verify-list         no `verify-list` before the first `git add`
 //   add-not-pathspec-file  a `git add` that is not `git add --pathspec-from-file=...` (so `git add -A`, `.`, `ideas/` are all violations)
-//   no-diff-cached-assert  no `git diff --cached --name-only` between the last `git add` and the first `git commit`
+//   no-diff-cached-assert  no `git diff --cached --name-only` between the last `git add` and the first `git commit` (the staged set must be a subset
+//                          of the list, QA-R1 / decision 19: not equality, so a tracked file the run left unchanged does not block the commit)
+//   no-listed-tracked-assert  no `git ls-files --error-unmatch` between the last `git add` and the first `git commit` (every listed file is staged
+//                          or already tracked; decision 19)
+//   no-literal-pathspecs   the step with `git add` (or the workflow header) does not set `GIT_LITERAL_PATHSPECS: "1"` (QA-R3 / decision 20: the
+//                          names may hold ( ) [ ] and must never be read as a glob)
 //   commit-not-gated       the driver step has continue-on-error: true, or a step with git add, commit or push has `if:` always(), failure()
 //                          or cancelled() or continue-on-error: true (any non-zero exit of the driver must commit nothing)
 const TOKEN_ENV = /github\.token|\bGITHUB_TOKEN\b/;
@@ -65,6 +70,11 @@ export function hostRuleViolations(text) {
   const firstCommit = flat.search(/\bgit\s+commit\b/);
   const diffAt = flat.indexOf("git diff --cached --name-only", Math.max(lastAdd, 0));
   if (lastAdd < 0 || diffAt < 0 || (firstCommit >= 0 && diffAt > firstCommit)) v.push("no-diff-cached-assert");
+  const lsAt = flat.indexOf("git ls-files --error-unmatch", Math.max(lastAdd, 0));
+  if (lastAdd < 0 || lsAt < 0 || (firstCommit >= 0 && lsAt > firstCommit)) v.push("no-listed-tracked-assert");
+  const literal = /^\s*GIT_LITERAL_PATHSPECS:\s*["']?1["']?\s*(#.*)?$/m;
+  const addStep = steps.find((s) => /\bgit\s+add\b/.test(s));
+  if (!addStep || !(literal.test(addStep) || literal.test(header))) v.push("no-literal-pathspecs");
 
   const risky = steps.filter((s) => /\bgit\s+(add|commit|push)\b/.test(s));
   if ((driverIdx >= 0 && /^\s*(?:-\s*)?continue-on-error:\s*true\b/m.test(steps[driverIdx])) || risky.some((s) => gate.test(s) || /^\s*(?:-\s*)?continue-on-error:\s*true\b/m.test(s))) v.push("commit-not-gated");
@@ -90,10 +100,13 @@ jobs:
           MODEL_API_KEY: \${{ secrets.MODEL_API_KEY }}
         run: node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --confine-prefix-file prefix.json --commit-list "$RUNNER_TEMP/commit.txt"
       - name: Verify the list and commit exactly it
+        env:
+          GIT_LITERAL_PATHSPECS: "1"
         run: |
           node tools/mvp-driver.mjs verify-list "$RUNNER_TEMP/commit.txt" --root .
           git add --pathspec-from-file="$RUNNER_TEMP/commit.txt"
-          git diff --cached --name-only | diff - "$RUNNER_TEMP/commit.txt"
+          test -z "$(git diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$RUNNER_TEMP/commit.txt")"
+          xargs -r -d '\\n' -n 1 sh -c 'git ls-files --error-unmatch -- "$1" >/dev/null && git diff --quiet -- "$1"' sh < "$RUNNER_TEMP/commit.txt"
           git commit -m "idea run"
       - name: Push
         env:
