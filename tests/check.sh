@@ -319,6 +319,7 @@ check "DRV-2,3,4,24 mvp-confined-tools (read_file, write_file, list_dir confined
 check "DRV-6..15 mvp-driver core (stage loop through pipeline-run, stop rules, resume, kill switch, limits, refusals, CLI exit codes; DRV-PR2; fails until tools/mvp-driver.mjs exists)" node --test "$root/tests/mvp-driver.test.mjs"
 check "DRV-34..36 + FDX-11..13 mvp-driver settings and target seam (## Settings in the idea file and receipt, queue add adopts a submitted folder, build table web|native stub; DRV-PR2; fails until built)" node --test "$root/tests/mvp-driver-settings.test.mjs"
 check "DRV-16..19 mvp-driver gates, receipt, write order (gates, receipt, INTAKE finished), the no outcome, receipt dependencies and the githubQueueRunner contract over a directory io (DRV-PR3; fails until built)" node --test "$root/tests/mvp-driver-receipt.test.mjs"
+check "DRV-20..28 mvp-driver security (canary env, print-env, output scan, egress allow-list, tools, injection and path escape, grader model, one-run lock, one-line failures; DRV-PR4; red until the scan, lock and egressGuard are built)" node --test "$root/tests/mvp-driver-security.test.mjs"
 check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
 check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
 
