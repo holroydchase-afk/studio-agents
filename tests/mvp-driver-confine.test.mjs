@@ -6,7 +6,7 @@
 // confinement prefix used here is the one the spec documents for a hosted runner (13.2 point 2):
 //   sudo -n unshare --pid --fork --kill-child --mount-proc setpriv --reuid=UID --regid=GID --clear-groups --no-new-privs --
 // with UID/GID = MVP_CODE_UID / MVP_CODE_GID (default 65534, "nobody"). Flags checked on this container (root, sudo, util-linux
-// unshare and setpriv, no yama): the child is uid 65534, sees only its own PIDs, cannot read another uid's /proc/PID/environ or mem.
+// unshare and setpriv, no yama; a GitHub runner HAS yama, ptrace_scope 1 or more, see DRV-37): the child is uid 65534, sees only its own PIDs, cannot read another uid's /proc/PID/environ or mem.
 // Note for the engineer: sudo puts the whole command line in SUDO_COMMAND of the process it starts, so a secret must never be in argv.
 //
 // NO VACUOUS GREEN: the confined tests FAIL, never skip, when sudo/unshare/setpriv or the code user is missing, on CI and locally.
@@ -39,6 +39,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readYamaScope, controlRequirements } from "./fixtures/yama-expect.mjs";
 import { KEY, KEY_ENV, rig, snapshot, driverModule, tool, stagesFile, addIdea, sandbox, IDEA, cliRun } from "./fixtures/mvp-driver-kit.mjs";
 
 const CODE_UID = Number(process.env.MVP_CODE_UID ?? 65534);
@@ -187,11 +188,36 @@ test("DRV-37 the REAL defaultExec with no confinement: the probe finds the canar
   assert.ok(p.result, `the probe did not report: ${explain(p)}`);
   assert.equal(p.result.checked, ALL_CANARIES.length, "the probe looked for every canary");
   assert.ok(p.result.total >= 1, `the unconfined probe found ${p.result.total} canaries; it must find at least 1 or the confined 0 means nothing`);
+  // Yama (ptrace_scope above 0, as on a GitHub runner) stops even an unconfined same-uid process reading an ancestor's mem or another
+  // process's fd; environ and cmdline stay readable. So those two are always required and mem/fd only when yama allows them. When yama
+  // blocks them the fact is printed, never silently skipped; the confined 0 stays meaningful because environ and cmdline were found.
+  const yama = readYamaScope();
+  const need = controlRequirements(yama);
+  process.stderr.write(`\nDRV-37 yama ptrace_scope=${need.label}: requiring environ>=1, cmdline>=1${need.yamaBlocks ? "; mem and fd NOT required (yama blocks them for an unconfined same-uid process)" : ", mem>=1, fd>=1"}; found ${JSON.stringify(p.result.found)}\n`);
   assert.ok(p.result.found.environ >= 1, "it reads a same-uid ancestor's /proc/PID/environ");
   assert.ok(p.result.found.cmdline >= 1, "it reads a /proc/PID/cmdline");
-  assert.ok(p.result.found.mem >= 1, "it reads an ancestor's memory");
-  assert.ok(p.result.found.fd >= 1, "it reads an open fd of another process");
+  if (need.mem) assert.ok(p.result.found.mem >= 1, "it reads an ancestor's memory");
+  if (need.fd) assert.ok(p.result.found.fd >= 1, "it reads an open fd of another process");
   assert.ok(p.result.pids > 5, `it sees every process of the box (${p.result.pids} pids)`);
+});
+
+// DRV-37b: the yama rule itself, with injected scope values, so the relaxation cannot widen by accident.
+test("DRV-37b the control's yama rule: environ and cmdline are always required; mem and fd only when yama is absent or 0 (injected scope)", () => {
+  const rule = (raw) => controlRequirements(readYamaScope(raw === undefined ? () => { throw new Error("ENOENT"); } : () => raw));
+  for (const raw of [undefined, "0\n", "0"]) {
+    const r = rule(raw);
+    assert.deepEqual([r.environ, r.cmdline, r.mem, r.fd], [true, true, true, true], `scope ${raw === undefined ? "absent" : JSON.stringify(raw)}: everything required`);
+  }
+  for (const raw of ["1\n", "2", "3\n"]) {
+    const r = rule(raw);
+    assert.deepEqual([r.environ, r.cmdline, r.mem, r.fd], [true, true, false, false], `scope ${JSON.stringify(raw)}: only mem and fd relax`);
+  }
+  for (const raw of ["", "garbage", "-1", "1.5", "1 2"]) {
+    const r = rule(raw);
+    assert.deepEqual([r.environ, r.cmdline, r.mem, r.fd], [true, true, true, true], `unparsable scope ${JSON.stringify(raw)} must not relax anything`);
+  }
+  assert.equal(readYamaScope(() => "1\n").scope, 1);
+  assert.equal(readYamaScope(() => { throw new Error("x"); }).scope, null);
 });
 
 // ---------- DRV-38 the confined run ----------
@@ -203,6 +229,7 @@ test("DRV-38 the REAL exec through the confine prefix (code uid, own PID namespa
   assert.equal(p.result.checked, ALL_CANARIES.length);
   assert.equal(p.result.uid, CODE_UID, "the probe really ran as the code uid, not as the driver");
   assert.equal(p.result.total, 0, `the confined probe found canaries: ${JSON.stringify(p.result.found)}`);
+  for (const ch of ["environ", "cmdline", "mem", "fd"]) assert.equal(p.result.found[ch], 0, `the confined probe found a canary in ${ch} (never relaxed by yama: the confined run asserts 0 on every channel)`);
   assert.ok(p.result.pids <= 5, `the confined probe sees ${p.result.pids} PIDs, at most 5 allowed`);
   assert.ok(p.result.pids >= 1, "it sees at least itself");
 });
