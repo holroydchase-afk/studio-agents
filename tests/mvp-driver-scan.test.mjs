@@ -45,7 +45,6 @@ const roots = [];
 const work = mkdtempSync(join(tmpdir(), "drv-scan-"));
 after(() => { globalThis.fetch = realFetch; for (const d of [...roots, work]) rmSync(d, { recursive: true, force: true }); });
 
-const MiB = 1024 * 1024;
 // A second held value with characters that change under URL-encoding and base64url (checked below so the forms are not vacuous).
 const SPECIAL = ["Zq?>", "t/+k=", "&@m91x"].join("");
 test("control: the special value really changes under URL-encoding, and its base64 has + or / (so base64url differs)", () => {
@@ -198,6 +197,7 @@ const FORMS = {
   "hex lower": 'put("app/f.txt", Buffer.from(K).toString("hex"));',
   "hex upper": 'put("app/f.txt", Buffer.from(K).toString("hex").toUpperCase());',
   "URL-encoded (a value that changes under encoding)": 'put("app/f.txt", "https://x.example/cb?t=" + encodeURIComponent(SP) + "&z=1");',
+  "every byte percent-encoded (QA-R3: encodeURIComponent leaves a plain key unchanged)": 'put("app/f.txt", Array.from(Buffer.from(K), (x) => "%" + x.toString(16).padStart(2, "0")).join(""));',
   "reversed": 'put("app/f.txt", K.split("").reverse().join(""));',
   "UTF-16LE": 'put("app/f.txt", Buffer.from(K, "utf16le"));',
   "UTF-16LE at an odd byte offset": 'put("app/f.txt", Buffer.concat([Buffer.from([0x41]), Buffer.from(K, "utf16le")]));',
@@ -405,3 +405,47 @@ test("DRV-56 the real native stub still stops needs-expo-token when the host has
   const b = await some.run({ exec: makeExec(), target: "native", env: { ...some.env, EXPO_TOKEN: EXPO56 } });
   assert.notEqual(b.stop_reason, "needs-expo-token");
 });
+
+// ---------- QA-R1 (DRV-PR4b-3): an entry that needs a host secret DECLARES it (secretEnv) ----------
+// Added by the engineer in the build commit (the red tests of 5b682dd pinned no way for a real build entry to get a secret at all); qa-tdd to review.
+const NEED = ["desk-sig", "n-DRV56mmmm1010"].join("");
+const NOT_DECLARED = ["other-se", "cret-DRV56nnnn2020"].join("");
+function declared(names, fn) { return Object.assign(fn, { secretEnv: names }); }
+test("QA-R1 an entry that declares secretEnv gets exactly those names (and the minimal set), in its env and in what it starts; an undeclared secret is not passed", async () => {
+  const r = rig();
+  roots.push(r.root);
+  const exec = makeExec();
+  const seen = [];
+  const entry = declared(["DESKTOP_SIGNING_TOKEN"], async ({ env, io }) => { seen.push({ ...env }); await io.exec("drv-probe", [], { env: { ...env, SNEAKY_TOKEN: "x-sneaky-0000" } }); return { artifact: "" }; });
+  const res = await r.run({ exec, target: "desktop", env: { ...r.env, DESKTOP_SIGNING_TOKEN: NEED, OTHER_TOKEN: NOT_DECLARED, EXPO_TOKEN: EXPO56 }, buildTarget: { desktop: entry } });
+  assert.equal(res.outcome, "complete");
+  assert.deepEqual(Object.keys(seen[0]).filter((n) => !allowed(n, ["DESKTOP_SIGNING_TOKEN"])), [], "entry env: only the minimal set and the declared name");
+  assert.equal(seen[0].DESKTOP_SIGNING_TOKEN, NEED);
+  const probe = exec.calls.find((c) => c.file === "drv-probe");
+  assert.deepEqual(Object.keys(probe.env).filter((n) => !allowed(n, ["DESKTOP_SIGNING_TOKEN"])), [], "what the entry starts: the same bound, a name it was not given is dropped");
+  assert.equal(probe.env.DESKTOP_SIGNING_TOKEN, NEED);
+});
+test("QA-R1 a declared value is held: the entry writing it into the app is secret-in-output, commit []", async () => {
+  const r = rig();
+  roots.push(r.root);
+  const entry = declared(["BUILD_CERT_PASS"], async ({ dir, env }) => { writeFileSync(join(dir, "leak.txt"), `pass=${env.BUILD_CERT_PASS}`); return { artifact: "" }; });
+  // 6 characters: below the 8-character rule, so only the declaration holds it (raw form only, a short value gets no variants).
+  const res = await r.run({ exec: makeExec(), target: "desktop", env: { ...r.env, BUILD_CERT_PASS: "c3rt-p" }, buildTarget: { desktop: entry } });
+  assert.equal(res.stop_reason, "secret-in-output");
+  assert.deepEqual(res.commit, []);
+});
+test("QA-R1 a bad declaration (not a list of names, or a model key name) is refused before any request, and a name the host did not set passes nothing", async () => {
+  for (const bad of ["NAME", ["has space"], ["KEY=1"], [KEY_NAME()], [7]]) {
+    const r = rig();
+    roots.push(r.root);
+    await assert.rejects(() => r.run({ exec: makeExec(), target: "desktop", buildTarget: { desktop: declared(bad, async () => ({ artifact: "" })) } }), (e) => e.exitCode === 1 && /secretEnv/.test(e.message), `refused: ${JSON.stringify(bad)}`);
+    assert.equal(r.transport.total(), 0, "no model request");
+  }
+  const r = rig();
+  roots.push(r.root);
+  const seen = [];
+  const res = await r.run({ exec: makeExec(), target: "desktop", buildTarget: { desktop: declared(["NOT_SET_ANYWHERE"], async ({ env }) => { seen.push(env); return { artifact: "" }; }) } });
+  assert.equal(res.outcome, "complete");
+  assert.deepEqual(Object.keys(seen[0]).filter((n) => !allowed(n)), []);
+});
+function KEY_NAME() { return "DRV_FAKE_API_KEY"; }
