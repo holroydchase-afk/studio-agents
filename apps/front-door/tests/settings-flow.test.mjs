@@ -32,7 +32,7 @@ const RECEIPT = { idea: "demo", outcome: "complete", stopped: false, stop_reason
 const GATES = { gates: ["typecheck", "tests"].map((name) => ({ name, status: "pass", detail: "demo" })).concat([{ name: "phone-proof", status: "pending", detail: "" }]) };
 const CARD = resultCard(RECEIPT, GATES);
 const FULL = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap."; // 0 gaps
-const BARE = "A pantry list."; // 5 gaps, 3 asked
+const BARE = "A pantry list for my wife."; // FDP-7: "A pantry list." is now the vague card; with a user it is 4 gaps, 3 asked
 const RUN_NOW = "Run it now";
 // FDX-UX-R3: the label says it runs; the hosting card has no such button (see settings-ux.test.mjs).
 const USE_DEFAULTS = "Use defaults and run";
@@ -183,11 +183,13 @@ test("FDX-9 on the chat adapter, Use defaults is the one quiet choice and the ot
     const choices = parts[0].payload.choices;
     assert.ok(choices.length <= 4);
     const hosting = last(s).settingKey === "hosting"; // FDX-UX-R3: no Use defaults button there
+    // FDP-6: on the output card Use defaults and run is the primary, not quiet; on the stack card it stays the one quiet choice.
+    const output = last(s).settingKey === "output";
     if (!hosting) {
       assert.equal(choices.at(-1).label, USE_DEFAULTS);
-      assert.equal(choices.at(-1).variant, "quiet");
+      assert.equal(choices.at(-1).variant, output ? undefined : "quiet");
     }
-    for (const c of hosting ? choices : choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
+    for (const c of hosting || output ? choices : choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
     for (const c of choices) assert.ok(c.label.length >= 1 && c.label.length <= 40, `label length ${c.label}`);
     s = await tp.go(s, last(s).buttons[0]);
   }

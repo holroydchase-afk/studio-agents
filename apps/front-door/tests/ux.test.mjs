@@ -46,8 +46,8 @@ test("UX-R6 App.tsx has a back link 'Back to chaseholroyd.com' that goes to http
   assert.match(app, /https:\/\/chaseholroyd\.com\/?["'`]/);
   assert.match(app, /accessibilityRole=["'{]+\s*["'`]?link/, "the back link is a link for a screen reader");
   // The one-line description: a string literal on its own that says what the page does and is short enough for one line at 360 px.
-  const lines = [...app.matchAll(/["'`>]\s*([A-Z][^"'`<>{}\n]{15,80}\.)\s*["'`<]/g)].map((m) => m[1]);
-  assert.ok(lines.length >= 1, "a one-line description (a sentence of 15 to 80 characters) is in the top bar markup");
+  const lines = [...app.matchAll(/["'`>]\s*([A-Z][^"'`<>{}\n]{15,90}\.)\s*["'`<]/g)].map((m) => m[1]);
+  assert.ok(lines.length >= 1, "a one-line description (a sentence of 15 to 90 characters; FDP-3 COPY-1 is 83) is in the top bar markup");
 });
 
 test("UX-R6 the first card text is 'Tell me your idea in a few sentences.' and its lines hold one short demo line, the word demo once", async () => {
@@ -77,7 +77,7 @@ async function restateBody(text) {
 }
 
 test("UX-R5 the restate InfoCard in the chat has no '(you did not say)', no line ending in '...', and one 'Not said:' line", async () => {
-  for (const text of [RESTATE_TEXT, "A pantry list.", "A tide chart. Not in v1: sign-in. It is hard to find tide times."]) {
+  for (const text of [RESTATE_TEXT, "A pantry list for my wife.", "A tide chart for my crew. Not in v1: sign-in. It is hard to find tide times."]) {
     const { info } = await restateBody(text);
     assert.equal(info.title, "Here is what I heard");
     assert.doesNotMatch(info.body, /you did not say/i);
