@@ -21,9 +21,11 @@
 //     tools       optional ({ dir }) => { read_file, write_file, list_dir }; default the confined tools over ideas/SLUG, with the
 //                 files the driver owns (INTAKE.json, ledger.json, gates.json, receipt.json, spec.md, qa.md, README.md, run/...) read-only.
 //     target      "web" (default), "native" or any key of buildTarget; anything else is refused before a stage starts.
-//     buildTarget { name: async ({ dir, env, io, rel }) -> { artifact } }, merged over { web, native }. env is the host's env without the
-//                 model keys (an entry reads its own host secret there); io.exec(file, args, { cwd, env }) starts a child with the
-//                 scrubbed env plus the extras given. An entry that throws stops the run (stop = its `stop` word, else build-target-failed).
+//     buildTarget { name: async ({ dir, env, io, rel }) -> { artifact } }, merged over { web, native }. env is MINIMAL (PS-R8): PATH, HOME,
+//                 TMPDIR and the locale, plus EXPO_TOKEN for `native` only, plus the host values of the names the entry DECLARES with a
+//                 `secretEnv: ["NAME", ...]` property on the entry function (QA-R1; each declared value is also held by the scan).
+//                 io.exec(file, args, { cwd, env }) starts a child with the scrubbed env plus extras, bounded to those same names.
+//                 An entry that throws stops the run (stop = its `stop` word, else build-target-failed).
 //
 // Files, all inside ideas/SLUG/: INTAKE.json (queue record), ledger.json (only through pipeline-run), gates.json, receipt.json
 // (run-receipt --json plus { target, artifact, settings? }), spec.md, qa.md, app/, run/ (transcripts and work files; ideas/SLUG/.gitignore
@@ -34,10 +36,18 @@
 // A staff-pm spec with `verdict: cut` ends the run as outcome "no" (receipt outcome_reason and INTAKE reason hold the cut's WHY). The build
 // lists each dependency in app/DEPENDENCIES.md as `name | reason` (run-receipt's --deps format); one in package.json with no line stops the run
 // (stop "dependencies-unexplained") before npm ci. mvp-gates must list exactly the eight gates; phone-proof is always written pending.
-// Output scan (PR4): after every stage, after the web export and before the final write, every file under ideas/SLUG (but the idea's own
-// README.md and node_modules; dist/ by exact key only) and every stage reply and transcript is scanned with secret-patterns plus the exact
-// value of each held key. A hit deletes the file (a transcript or reply is never written), stops the run "secret-in-output" (partial
-// receipt, INTAKE finished partial) and the result's `commit` list is []. The CLI exits 1 for it (fail closed: a host must not commit).
+// Output scan v2 (PR4, PR4b-3, SPEC 13.3 PS-R2 and PS-R8): a backstop, not the control (the confinement is). The held set is every model key
+// plus every env value of 8+ characters that is not on the child allow-list, not a path, not on the reviewed benign-name list (a secret-looking
+// name is always held), plus the values a build entry declares. Each held value gets a variant set (raw, whitespace-stripped, base64 at 3
+// alignments, base64url, hex, URL-encoded, reversed, UTF-16). Every file under ideas/SLUG (README.md too; not node_modules) is streamed in 1 MiB
+// chunks that overlap by the longest variant, as one stream in sorted path order (a key split across two files is seen), gzip members are
+// decompressed (64 MiB cap), and every file and folder NAME is matched. Over 32 MiB a file, over 256 MiB the tree, or a gzip that expands past
+// the cap stops the run "scan-too-large" (never "unscanned"). dist/ gets the variant scan but not the line patterns (minified code trips them).
+// A hit deletes the file (a transcript or reply is never written), stops the run "secret-in-output" (partial receipt, INTAKE finished
+// partial) and `commit` is []. README.md is kept byte-identical to what it was at the start (restored; a held value in the change is
+// "secret-in-output", else "escape-detected"). Scans run after every stage, after prove (red and green), after npm ci, after the web export,
+// after the gates, before the receipt, and last of all after the receipt and the queue record, right before the commit list. The CLI exits
+// 1 for each of these stops (fail closed: a host must not commit).
 // One run per idea (PR4, PR4b-2): a lock directory in the OS temp dir keyed by the REAL path of the idea folder (never in the sandbox, so it
 // cannot be committed) holds the pid; a second run refuses "already running" (exit 1). A lock is stale, and is cleared by an atomic
 // rename claim, when its holder is dead or when it has no readable pid record and is older than 60 s; a live holder's lock is never broken.
@@ -58,6 +68,7 @@
 // Not here (later PRs, see HANDOFF): real GitHub io (PR5).
 import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync, readSync, readlinkSync, realpathSync, constants as fsc } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, sep } from "node:path";
@@ -278,6 +289,12 @@ export async function runDriver(opts = {}) {
   const table = { web: webBuild, native: nativeBuild, ...(isObj(buildTarget) ? buildTarget : {}) };
   const target = opts.target === undefined ? "web" : opts.target;
   if (typeof target !== "string" || !Object.hasOwn(table, target) || typeof table[target] !== "function") throw refuse("unknown --target: use web, native or a target the host provides");
+  // QA-R1: an entry may declare the host secrets it needs, by NAME. Only those names are handed to it (and to what it starts), and each value
+  // is held by the scan. A bad declaration is refused before a stage starts; a name the host did not set passes nothing.
+  const declared = table[target].secretEnv === undefined ? [] : table[target].secretEnv;
+  if (!Array.isArray(declared) || declared.length > 20 || !declared.every((n) => typeof n === "string" && ENV_NAME.test(n) && !keyNames.has(n))) throw refuse("a build entry's secretEnv must be a short list of environment variable names (never a model key)");
+  const declaredValues = declared.map((n) => env[n]).filter((v) => typeof v === "string" && v.length > 0);
+  const matcher = buildMatcher([...modelKeys, ...heldFromEnv(env, keyNames), ...declaredValues]);
   const slug = opts.slug;
   if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug)) throw refuse("that is not an idea name in this sandbox");
   const ideasDir = join(root, "ideas");
@@ -388,8 +405,16 @@ export async function runDriver(opts = {}) {
     const testCommand = () => (confined ? confinedCommand(confinePrefix, TEST_COMMAND[0], TEST_COMMAND.slice(1), childEnv()) : TEST_COMMAND);
     const pr = (args) => tool("pipeline-run.mjs", args);
     const firstLine = (r, fallback) => oneLine(r.stderr.split("\n").find((l) => l.trim()) || fallback);
-    const hostEnv = Object.fromEntries(Object.entries(env).filter(([k, v]) => !keyNames.has(k) && typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))));
-    const entryIo = { ...(isObj(io) ? io : {}), exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd, extra: o.env, behind: true }) };
+    // PS-R8: a build entry gets PATH, HOME, TMPDIR and the locale; the native entry also EXPO_TOKEN; plus what it declared in secretEnv. What it
+    // passes on through io.exec is bounded to those same names (a name it was not given is dropped).
+    const entryExtras = {};
+    if (target === "native" && typeof env.EXPO_TOKEN === "string" && env.EXPO_TOKEN) entryExtras.EXPO_TOKEN = env.EXPO_TOKEN;
+    for (const n of declared) if (typeof env[n] === "string" && env[n]) entryExtras[n] = env[n];
+    const entryEnv = () => childEnv(entryExtras);
+    const entryNames = new Set(Object.keys(entryEnv()));
+    const bounded = (x) => Object.fromEntries(Object.entries(isObj(x) ? x : {}).filter(([k]) => entryNames.has(k)));
+    const entryExec = (dflt) => (file, args, o = {}) => run(file, args, { cwd: o.cwd ?? dflt, extra: bounded(o.env), behind: true });
+    const entryIo = { ...(isObj(io) ? io : {}), exec: entryExec(undefined) };
 
     // ---- the self-test: before any other child, any request and any write (SPEC 13.2 points 4 and 5) ----
     if (confined) {
@@ -408,6 +433,8 @@ export async function runDriver(opts = {}) {
 
     // ---- the idea ----
     const readme = join(ideaDir, "README.md");
+    // PS-R2: the idea file is kept byte-identical to what it is now; the scan restores it from these bytes if a child changed it.
+    const readmeStart = (() => { const st = lst(readme); try { return st && st.isFile() && st.size <= FILE_CAP ? { bytes: readFileSync(readme) } : null; } catch { return null; } })();
     const chk = await tool("mvp-intake.mjs", ["check", "--idea-file", readme]);
     if (chk.status !== 0) throw refuse(firstLine(chk, "the idea file was refused"));
     let settings = null;
@@ -458,25 +485,18 @@ export async function runDriver(opts = {}) {
       stop = stop ?? reason;
       await pr(["stop", "--ledger", ledgerPath, "--reason", reason]);
     };
-    // The output scan. scanTree deletes every file that holds a secret and says whether it found one.
-    const scanTree = () => {
-      let hit = false;
-      const walk = (dir, rel, exactOnly) => {
-        let names = [];
-        try { names = readdirSync(dir); } catch { return; }
-        for (const n of names) {
-          const p = join(dir, n);
-          const st = lst(p);
-          if (!st || st.isSymbolicLink()) continue;
-          if (st.isDirectory()) { if (n !== "node_modules") walk(p, `${rel}${n}/`, exactOnly || n === "dist"); continue; }
-          if (!st.isFile() || (rel === "" && n === "README.md")) continue;
-          let text = "";
-          try { text = readFileSync(p).subarray(0, SCAN_BYTES).toString("utf8"); } catch { continue; }
-          if (leaks(text, modelKeys, exactOnly)) { hit = true; try { rmSync(p, { force: true }); } catch { /* best effort */ } }
-        }
-      };
-      walk(ideaDir, "", false);
-      return hit;
+    // The output scan v2 (scanIdea below). It deletes every file that holds a held value; README.md is restored instead.
+    const scanNow = () => {
+      const r = scanIdea(ideaDir, matcher, readmeStart);
+      if (r.escape && !escaped) throw escape();
+      return r;
+    };
+    // Scan, and stop the run on a hit or on a tree it cannot scan. Resolves to the stop reason, or null when the tree is clean.
+    const scanStop = async () => {
+      const r = scanNow();
+      if (r.leaked) return leakedStop();
+      if (r.tooLarge) { await stopRun("scan-too-large"); return stop; }
+      return null;
     };
     const leakedStop = async () => { await stopRun("secret-in-output"); return stop; };
     let started = rec.status === "started";
@@ -551,6 +571,8 @@ export async function runDriver(opts = {}) {
           // QA-R6: a tests-pre that wrote no test file has not done test-first; do not call the card built.
           if (!hasTests(ideaDir)) { await stopRun("no-tests"); return stop; }
           const p = await pr(["prove", "red", "--ledger", ledgerPath, "--root", ideaDir, "--", ...testCommand()]);
+          const sr = await scanStop(); // the generated test ran: nothing it wrote is looked at by the model or the build entry before this
+          if (sr) return sr;
           if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
         }
         const s = await pr(["start", name, "--ledger", ledgerPath]);
@@ -563,11 +585,13 @@ export async function runDriver(opts = {}) {
       } catch { await stopRun(`${name}-error`); return stop; }
       // Scan before anything of the model's reply is written: a leaking reply or transcript is never put on disk.
       const replyText = strs([res.transcript, res.final, res.receipt]).join("\n");
-      let replyLeak = leaks(replyText, modelKeys, false);
+      let replyLeak = leaks(replyText, matcher, false);
       // DRV-18: a staff-pm "cut" whose WHY holds the held key is still a "no" (the key is redacted out of every file, the card shows the
       // standard reason). Only that case, and only when nothing is left that looks like a secret once the key is taken out.
-      if (replyLeak && name === "staff-pm" && isCut(res.final) && !leaks(redact(replyText), modelKeys, false)) replyLeak = false;
-      if (scanTree() || replyLeak) return leakedStop();
+      if (replyLeak && name === "staff-pm" && isCut(res.final) && !leaks(redact(replyText), matcher, false)) replyLeak = false;
+      const tree = scanNow();
+      if (tree.leaked || replyLeak) return leakedStop();
+      if (tree.tooLarge) { await stopRun("scan-too-large"); return stop; }
       put(`run/${name}.jsonl`, redact(`${res.transcript.map((x) => JSON.stringify(x)).join("\n")}\n`));
       if (tripped) { await stopRun(tripped); return stop; }
       const block = redact(res.final).trim() ? redact(res.final) : `(no final text: the ${name} stage ended with ${res.stop})`;
@@ -632,6 +656,8 @@ export async function runDriver(opts = {}) {
       if (g) { await stopRun(g); return g; }
       if (!rj(ledgerPath)?.evidence?.green) {
         const p = await pr(["prove", "green", "--ledger", ledgerPath, "--root", ideaDir, "--", ...testCommand()]);
+        const sr = await scanStop();
+        if (sr) return sr;
         if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
       }
       const appDir = join(ideaDir, "app");
@@ -641,17 +667,22 @@ export async function runDriver(opts = {}) {
       if (deps.bad) { await stopRun("dependencies-unexplained"); return stop; }
       put("run/dependencies.txt", deps.list.map((d) => `${d.name} | ${d.reason}`).join("\n") + (deps.list.length ? "\n" : ""));
       const bad = await installDeps(appDir);
+      const afterInstall = await scanStop(); // before the build entry and the gates run anything
+      if (afterInstall) return afterInstall;
       if (bad) { await stopRun(bad); return stop; }
       try {
-        const out = await table[target]({ dir: appDir, env: hostEnv, io: { ...entryIo, exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd ?? appDir, extra: o.env, behind: true }) }, rel: `ideas/${slug}/app` });
+        const out = await table[target]({ dir: appDir, env: entryEnv(), io: { ...entryIo, exec: entryExec(appDir) }, rel: `ideas/${slug}/app` });
         const a = isObj(out) ? out.artifact : "";
         artifact = typeof a === "string" && a.length <= 300 && !/[\r\n]/.test(a) ? redact(a) : "";
       } catch (e) { await stopRun(stopWord(e)); return stop; }
-      if (scanTree()) return leakedStop();
+      const afterEntry = await scanStop();
+      if (afterEntry) return afterEntry;
       // mvp-gates runs the generated app, so it runs behind the prefix; the code user cannot write ideas/SLUG, so it writes to the scratch
       // dir and the driver copies the result in (gates.json is only ever written by the driver).
       const gateOut = confined ? join(scratch, "gates.json") : join(ideaDir, "gates.json");
       const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", gateOut], { behind: true });
+      const afterGates = await scanStop();
+      if (afterGates) return afterGates;
       const gj = readJson(gateOut);
       if (confined && isObj(gj)) putJson("gates.json", gj);
       const shaped = isObj(gj) && Array.isArray(gj.gates) && gj.gates.length === GATE_NAMES.length
@@ -701,9 +732,12 @@ export async function runDriver(opts = {}) {
 
     // ---- the end: gates.json, then receipt.json, then INTAKE.json finished ----
     async function finalize() {
-      // The last scan, before gates, receipt or INTAKE are written.
-      let leaked = scanTree() || stop === "secret-in-output";
+      // The first of two final scans: before gates, receipt or INTAKE are written. The last one comes after them (below).
+      const first = scanNow();
+      let leaked = first.leaked || stop === "secret-in-output";
+      let tooLarge = first.tooLarge || stop === "scan-too-large";
       if (leaked && stop !== "secret-in-output") { stop = "secret-in-output"; await pr(["stop", "--ledger", ledgerPath, "--reason", "secret-in-output"]); }
+      else if (!leaked && tooLarge && stop === null) { stop = "scan-too-large"; await pr(["stop", "--ledger", ledgerPath, "--reason", "scan-too-large"]); }
       linkCheck();
       if (!lst(join(ideaDir, "gates.json"))) putJson("gates.json", pendingGates("not run: the run stopped before the checks"));
       const depsFile = join(runDir, "dependencies.txt");
@@ -724,7 +758,7 @@ export async function runDriver(opts = {}) {
         outcomeReason = oneLine(safe !== why || !safe.trim() ? "the staff PM cut this idea" : safe, 200);
       }
       let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
-      if (leaks(JSON.stringify(receipt, null, 2), modelKeys, false)) {
+      if (leaks(JSON.stringify(receipt, null, 2), matcher, false)) {
         leaked = true;
         stop = "secret-in-output";
         receipt = { outcome: "partial", outcome_reason: "a secret was found in the output", stopped: true, stop_reason: "secret-in-output", target, artifact: "" };
@@ -736,9 +770,24 @@ export async function runDriver(opts = {}) {
         const f = await tool("mvp-intake.mjs", ["queue", "finish", slug, "--root", root, "--outcome", outcome, ...(outcome === "complete" ? [] : ["--reason", oneLine(outcome === "no" ? outcomeReason : reason ?? outcomeReason, 200)])], { trusted: true });
         if (f.status !== 0) throw new DriverError(`the queue record could not be finished: ${firstLine(f, "mvp-intake failed")}`, 1);
       }
-      const finalStopped = leaked ? true : stopped;
-      const finalReason = leaked ? "secret-in-output" : reason;
-      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || escaped ? [] : commitList() };
+      // The last scan of all, after the receipt and the queue record and right before the commit list: whatever a child that outlived the
+      // group kill (a setsid daemon: only the confine prefix's PID namespace ends it) wrote since the scans above is looked at once more.
+      // If it finds something the receipt is rewritten as partial (the queue record was finished before and keeps its earlier outcome).
+      sweepGroups();
+      const last = scanNow();
+      let lateReason = null;
+      if (last.leaked && !leaked) lateReason = "secret-in-output";
+      else if (last.tooLarge && !leaked && !tooLarge && !stopped) lateReason = "scan-too-large";
+      if (last.leaked) leaked = true;
+      if (last.tooLarge) tooLarge = true;
+      if (lateReason) {
+        stop = lateReason;
+        outcome = "partial";
+        putJson("receipt.json", { outcome: "partial", outcome_reason: lateReason === "secret-in-output" ? "a secret was found in the output" : "the output is too large to scan", stopped: true, stop_reason: lateReason, target, artifact: "" });
+      }
+      const finalStopped = leaked || lateReason ? true : stopped;
+      const finalReason = leaked ? "secret-in-output" : lateReason ?? reason;
+      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || tooLarge || escaped ? [] : commitList() };
     }
     function commitList() {
       const out = [];
@@ -749,7 +798,7 @@ export async function runDriver(opts = {}) {
           const p = join(dir, n);
           const st = lst(p);
           if (!st || st.isSymbolicLink()) continue;
-          if (st.isDirectory()) { if (!(rel === "" && n === "run") && n !== "node_modules") walk(p, `${rel}${n}/`); continue; }
+          if (st.isDirectory()) { if (!(rel === "" && n === "run") && n !== "node_modules" && n !== "dist") walk(p, `${rel}${n}/`); continue; }
           if (st.isFile() && !/\.(tmp|lock|pid)$/.test(n)) out.push(`ideas/${slug}/${rel}${n}`);
         }
       };
@@ -760,26 +809,224 @@ export async function runDriver(opts = {}) {
 }
 
 const isCut = (text) => { try { const sp = checkSpec(String(text)).spec; return !!sp && sp.verdict === "cut"; } catch { return false; } };
-const SCAN_BYTES = 4 * 1024 * 1024;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 const strs = (v, out = []) => {
   if (typeof v === "string") out.push(v);
   else if (Array.isArray(v)) for (const x of v) strs(x, out);
   else if (isObj(v)) for (const x of Object.values(v)) strs(x, out);
   return out;
 };
-// True when the text holds a held key (exact, or with its whitespace taken out) or matches a secret pattern, one line or joined lines.
-// exactOnly: a generated bundle (dist/) is only checked for the held keys, since minified code trips the line patterns.
-function leaks(text, keys, exactOnly) {
-  const t = String(text);
-  if (keys.some((k) => t.includes(k))) return true;
-  if (keys.some((k) => k.length >= 8 && t.replace(/\s+/g, "").includes(k))) return true;
-  if (exactOnly) return false;
-  const lines = t.split(/\r?\n/);
+
+// ---------- the output scan v2 (PS-R2, PS-R8; DRV-45 to DRV-50, DRV-55) ----------
+const FILE_CAP = 32 * 1024 * 1024; // a file over this, or a tree over TREE_CAP, stops the run "scan-too-large": never an unscanned pass
+const TREE_CAP = 256 * 1024 * 1024;
+const GZIP_CAP = 64 * 1024 * 1024; // what one gzip file may expand to (and what all of them together may)
+const CHUNK = 1024 * 1024;
+const PATTERN_BYTES = 4 * 1024 * 1024; // the line patterns (not the held values) look at the first 4 MiB of a file, as in v1
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i;
+const childName = (n) => n === "PATH" || n === "HOME" || n === "TMPDIR" || n === "LANG" || n.startsWith("LC_");
+// The reviewed benign list: values that are not secrets however long they are.
+const benignName = (n) => childName(n) || n === "PWD" || n === "SHELL" || n === "USER" || n.startsWith("RUNNER_") || (n.startsWith("GITHUB_") && n !== "GITHUB_TOKEN");
+
+// The held set from the host env (model keys are held separately): 8 or more characters, not on the child allow-list, not a path (starts
+// with "/"), not benign; a name that looks like a secret is always held. Default is include: a false positive stops the run (fail closed).
+export function heldFromEnv(env, skip = new Set()) {
+  const out = [];
+  for (const [n, v] of Object.entries(env)) {
+    if (typeof v !== "string" || v.length < 8 || skip.has(n) || childName(n)) continue;
+    if (SECRET_NAME.test(n) || (!benignName(n) && !v.startsWith("/"))) out.push(v);
+  }
+  return out;
+}
+
+const b64Parts = (b) => {
+  // The base64 text of the value at each of the three byte alignments: only the characters made of the value's own bits (none of the padding's).
+  const out = [];
+  for (let k = 0; k < 3; k++) {
+    const enc = Buffer.concat([Buffer.alloc(k), b]).toString("base64");
+    const from = Math.ceil((8 * k) / 6);
+    const to = Math.floor((8 * (k + b.length)) / 6);
+    if (to > from) out.push(enc.slice(from, to));
+  }
+  return out;
+};
+// Every form of one held value that is looked for. A value under 8 characters (a short model key) gets only its raw form.
+function variantsOf(value) {
+  const b = Buffer.from(value, "utf8");
+  const set = new Map();
+  const add = (x) => { const buf = Buffer.isBuffer(x) ? x : Buffer.from(String(x)); if (buf.length > 0) set.set(buf.toString("hex"), buf); };
+  add(b);
+  if (value.length < 8) return [...set.values()];
+  for (const p of b64Parts(b)) { add(p); add(p.replace(/\+/g, "-").replace(/\//g, "_")); }
+  add(b.toString("hex"));
+  add(b.toString("hex").toUpperCase());
+  const url = encodeURIComponent(value);
+  add(url);
+  add(url.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));
+  add(encodeURI(value));
+  const pct = Array.from(b, (x) => `%${x.toString(16).padStart(2, "0")}`).join(""); // every byte percent-encoded (QA-R3: a plain value is unchanged by encodeURIComponent)
+  add(pct);
+  add(pct.toUpperCase());
+  add(Buffer.from(b).reverse());
+  add(Array.from(value).reverse().join(""));
+  const le = Buffer.from(value, "utf16le");
+  add(le);
+  add(Buffer.from(le).swap16());
+  return [...set.values()];
+}
+const WS = /[\t-\r ]+/g;
+// The bytes of buf without ASCII whitespace (a plain loop: 4 times faster than a regex over a latin1 string).
+function stripWs(buf) {
+  const out = Buffer.allocUnsafe(buf.length);
+  let o = 0;
+  for (let i = 0; i < buf.length; i++) { const c = buf[i]; if (c !== 32 && (c < 9 || c > 13)) out[o++] = c; }
+  return out.subarray(0, o);
+}
+// The matcher: the variant lists for the raw stream and for the whitespace-stripped stream, and the overlap the chunks need.
+export function buildMatcher(values) {
+  const raw = new Map();
+  const stripped = new Map();
+  for (const v of new Set(values.filter((x) => typeof x === "string" && x.length > 0))) {
+    for (const x of variantsOf(v)) raw.set(x.toString("hex"), x);
+    const sv = v.replace(WS, "");
+    if (sv) for (const x of variantsOf(sv)) stripped.set(x.toString("hex"), x);
+  }
+  const rawList = [...raw.values()];
+  const stripList = [...stripped.values()];
+  const keep = Math.max(0, ...rawList.map((x) => x.length), ...stripList.map((x) => x.length)) - 1;
+  return { rawList, stripList, keep };
+}
+// A buffer (or a name) that holds any variant, in the raw or in the whitespace-stripped form.
+const holdsIn = (m, buf) => m.rawList.some((v) => buf.includes(v)) || (m.stripList.length > 0 && (() => { const t = stripWs(buf); return m.stripList.some((v) => t.includes(v)); })());
+
+// One stream of bytes that arrives in pieces (chunks of a file, then the next file in sorted order). It keeps the last `keep` bytes so a
+// variant that straddles two pieces is seen, and remembers which files those bytes came from so every file in a hit can be deleted.
+class Stream {
+  constructor(list, keep) { this.list = list; this.keep = keep; this.tail = Buffer.alloc(0); this.segs = []; }
+  feed(buf, path) {
+    if (this.list.length === 0 || buf.length === 0) return null;
+    const data = this.tail.length > 0 ? Buffer.concat([this.tail, buf]) : buf;
+    if (this.list.some((v) => data.includes(v))) {
+      const paths = new Set([...this.segs.map((x) => x.path), path]);
+      this.tail = Buffer.alloc(0);
+      this.segs = [];
+      return paths;
+    }
+    const n = Math.min(this.keep, data.length);
+    this.tail = n > 0 ? Buffer.from(data.subarray(data.length - n)) : Buffer.alloc(0);
+    this.segs.push({ path, len: buf.length });
+    let total = this.segs.reduce((t, x) => t + x.len, 0);
+    while (this.segs.length > 0 && total - this.segs[0].len >= n) total -= this.segs.shift().len;
+    return null;
+  }
+}
+
+function patternLeak(text) {
+  const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     if (SECRET_LINE.some((re) => re.test(lines[i]))) return true;
     for (const [v] of joinedViews(lines, i)) if (SECRET_LINE.some((re) => re.test(v))) return true;
   }
   return false;
+}
+// True when the text holds a held value (any form) or matches a secret pattern, one line or joined lines.
+// exactOnly: a generated bundle (dist/) is only checked for the held values, since minified code trips the line patterns.
+function leaks(text, matcher, exactOnly) {
+  const t = String(text);
+  if (holdsIn(matcher, Buffer.from(t))) return true;
+  return exactOnly ? false : patternLeak(t);
+}
+
+// Scans everything under ideaDir except node_modules. Deletes each file (or folder) with a hit, restores README.md from `readme.bytes`.
+// -> { leaked, tooLarge, escape }: leaked = a held value or a secret pattern was found; tooLarge = a size cap was hit (never "unscanned");
+// escape = README.md was changed by a child to something that holds no secret (it is restored either way).
+export function scanIdea(ideaDir, matcher, readme) {
+  const res = { leaked: false, tooLarge: false, escape: false };
+  const readmePath = join(ideaDir, "README.md");
+  if (readme) {
+    const st = lst(readmePath);
+    let cur = null;
+    if (st && st.isFile() && st.size <= FILE_CAP) { try { cur = readFileSync(readmePath); } catch { cur = null; } }
+    if (!cur || !cur.equals(readme.bytes)) {
+      if (cur && leaks(cur.toString("utf8"), matcher, false)) res.leaked = true;
+      else res.escape = true;
+      try { safeWrite(ideaDir, "README.md", readme.bytes); } catch { res.escape = true; }
+    }
+  }
+  const files = [];
+  const names = [];
+  let total = 0;
+  const walk = (dir, rel) => {
+    let list = [];
+    try { list = readdirSync(dir); } catch { return; }
+    for (const n of list) {
+      if (n === "node_modules") continue;
+      const p = join(dir, n);
+      const st = lst(p);
+      if (!st) continue;
+      const r = rel ? `${rel}/${n}` : n;
+      names.push({ rel: r, abs: p });
+      if (st.isDirectory()) walk(p, r);
+      else if (st.isFile()) { files.push({ rel: r, abs: p, size: st.size }); total += st.size; }
+    }
+  };
+  walk(ideaDir, "");
+  const doomed = new Set();
+  for (const { rel, abs } of names) if (holdsIn(matcher, Buffer.from(rel))) doomed.add(abs);
+  const mark = (paths) => { if (paths) for (const x of paths) doomed.add(x); };
+  if (total > TREE_CAP) res.tooLarge = true; // over the tree cap nothing is read: the run stops and commits nothing
+  else {
+    const raw = new Stream(matcher.rawList, matcher.keep);
+    const stripped = new Stream(matcher.stripList, matcher.keep);
+    let gzTotal = 0;
+    files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    const buf = Buffer.allocUnsafe(CHUNK);
+    for (const f of files) {
+      if (f.size > FILE_CAP) { res.tooLarge = true; continue; }
+      const exactOnly = f.rel.split("/").slice(0, -1).includes("dist");
+      let fd;
+      try { fd = openSync(f.abs, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) | (fsc.O_NONBLOCK || 0)); } catch { continue; }
+      try {
+        if (!fstatSync(fd).isFile()) continue;
+        let read = 0;
+        let gz = false;
+        let over = false;
+        const parts = [];
+        const head = [];
+        let headLen = 0;
+        for (;;) {
+          const n = readSyncChunk(fd, buf);
+          if (n <= 0) break;
+          read += n;
+          if (read > FILE_CAP) { res.tooLarge = true; over = true; break; }
+          const c = buf.subarray(0, n);
+          if (read === n) gz = n >= 2 && c[0] === 0x1f && c[1] === 0x8b;
+          if (gz) parts.push(Buffer.from(c));
+          if (!exactOnly && headLen < PATTERN_BYTES) { const h = Buffer.from(c.subarray(0, Math.min(n, PATTERN_BYTES - headLen))); head.push(h); headLen += h.length; }
+          mark(raw.feed(c, f.abs));
+          mark(stripped.feed(stripWs(c), f.abs));
+        }
+        if (!exactOnly && headLen > 0 && patternLeak(Buffer.concat(head).toString("utf8"))) doomed.add(f.abs);
+        if (gz && !over) {
+          let data = Buffer.concat(parts);
+          let depth = 0;
+          for (; depth < 4 && data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b; depth++) {
+            let out;
+            try { out = gunzipSync(data, { maxOutputLength: GZIP_CAP }); } catch (e) { if (e && e.code === "ERR_BUFFER_TOO_LARGE") res.tooLarge = true; break; }
+            gzTotal += out.length;
+            if (gzTotal > TREE_CAP) { res.tooLarge = true; break; }
+            if (holdsIn(matcher, out)) doomed.add(f.abs);
+            data = out;
+          }
+          if (depth === 4 && data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) res.tooLarge = true; // gzip inside gzip inside gzip...: not scanned to the bottom
+        }
+      } finally { closeSync(fd); }
+    }
+  }
+  if (doomed.size > 0) res.leaked = true;
+  doomed.delete(readmePath); // the idea file is restored, never deleted
+  for (const abs of doomed) { try { rmSync(abs, { recursive: true, force: true }); } catch { /* best effort */ } }
+  return res;
 }
 
 function hasTests(ideaDir) {
@@ -1023,6 +1270,7 @@ export async function main(argv, deps = {}) {
       target: flags.target, ...deps,
     });
     if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);
+    if (r.stop_reason === "scan-too-large") return fail("the output is too large to scan: nothing may be committed", 1);
     if (r.stop_reason === "escape-detected") return fail("the run wrote or linked outside its folder: nothing may be committed", 1);
     process.stdout.write(r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})\n` : `${r.outcome}\n`);
     return 0;
