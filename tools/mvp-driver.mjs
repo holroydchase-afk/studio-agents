@@ -1,0 +1,451 @@
+#!/usr/bin/env node
+// mvp-driver: takes one queued idea in a private MVP-o-matic sandbox through the pipeline to a receipt
+// (docs/product/SPEC-MVP-DRIVER.md sections 2, 3 and 12; DRV-PR2). It only orchestrates what already exists: pipeline-run (ledger,
+// stop rules, test-first evidence), agent-runner (one model call loop per stage), mvp-intake (queue), mvp-gates, run-receipt,
+// mvp-confined-tools and mvp-fake-model (the offline test double). It has no model, network or process code of its own.
+//
+//   node tools/mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target T]
+//   Exit 0 the run reached a receipt (any outcome; a kill switch is a partial receipt, not a refusal), 1 refused (unknown or
+//   finished slug, bad idea, a secret in the idea, not a private sandbox, a stopped or running ledger), 2 usage error (bad option or
+//   stages file, a missing key variable). One line on stderr, never a stack, never idea text, never a key.
+//
+//   runDriver({ root, slug, stages, exec, transport, adapters, now, env, tools, io, resume, maxTotalUsd, maxMinutes, target, buildTarget })
+//     -> Promise<{ outcome, stopped, stop_reason }>; a refusal rejects with an Error whose message is one line and `exitCode`.
+//     stages      PATH of the stages file (providers by env var NAME, one model per stage, caps; the five stages are required)
+//     exec        async ({ file, args, cwd, env }) -> { status, stdout, stderr }. The ONLY way any child process starts (pipeline-run,
+//                 mvp-intake, run-receipt, mvp-gates, the test command, npm ci, the web export): argv array, no shell, a scrubbed env
+//                 (PATH, a scratch HOME, locale, TMPDIR and nothing else, never the model key). Default: a spawn with no shell.
+//     transport   agent-runner's transport for every model request (default: the runner's fetch). Wrapped: a host that is not a
+//                 provider host of the stages file is refused before sending, and the kill switch and the clock are read before every call.
+//     tools       optional ({ dir }) => { read_file, write_file, list_dir }; default the confined tools over ideas/SLUG, with the
+//                 files the driver owns (INTAKE.json, ledger.json, gates.json, receipt.json, spec.md, qa.md, README.md, run/...) read-only.
+//     target      "web" (default), "native" or any key of buildTarget; anything else is refused before a stage starts.
+//     buildTarget { name: async ({ dir, env, io, rel }) -> { artifact } }, merged over { web, native }. env is the host's env without the
+//                 model keys (an entry reads its own host secret there); io.exec(file, args, { cwd, env }) starts a child with the
+//                 scrubbed env plus the extras given. An entry that throws stops the run (stop = its `stop` word, else build-target-failed).
+//
+// Files, all inside ideas/SLUG/: INTAKE.json (queue record), ledger.json (only through pipeline-run), gates.json, receipt.json
+// (run-receipt --json plus { target, artifact, settings? }), spec.md, qa.md, app/, run/ (transcripts and work files; ideas/SLUG/.gitignore
+// holds "run/"). Order at the end: gates.json, then receipt.json, then INTAKE.json finished. Nothing else is written; git and gh are never run.
+// Limits: per-stage caps from the stages file, --max-total-usd (default the sum of the stage caps), --max-minutes (default 300). Stop reasons
+// the driver itself sets: kill-switch, time-cap, cost-cap, needs-expo-token, build-target-failed, no-app, no-lockfile, gates-did-not-run, and
+// "<stage> block failed validation"; a stage's own stop (step-limit, cost-cap, no-usage, invalid-args, failed) is used as is.
+// Not here (later PRs, see HANDOFF): the output scan and "already running" lock (PR4), the card-facing "no" outcome (PR3).
+import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadStageConfig, runStage, defaultTransport } from "./agent-runner.mjs";
+import { confinedTools, TOOL_DEFS } from "./mvp-confined-tools.mjs";
+import { settingsOf } from "./mvp-intake.mjs";
+import { STAGES } from "./pipeline-run.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MARKER = ".mvp-sandbox.json";
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const DEFAULT_MAX_MINUTES = 300;
+const CHILD_TIMEOUT_MS = 40 * 60 * 1000;
+const TOOL_NAMES = TOOL_DEFS.map((t) => t.name);
+// The eight done-gates of ADR-004, in the order mvp-gates prints them. A stopped run lists them all as pending.
+export const GATE_NAMES = ["typecheck", "tests", "web-load", "expo-go", "privacy-secrets", "privacy-deps", "privacy-licences", "phone-proof"];
+// The generated test command: tests-pre writes test/*.test.mjs, run with the same command red (before build) and green (after).
+// Needs Node 21 or later (the runner expands the glob itself, there is no shell).
+const TEST_COMMAND = [process.execPath, "--test", "test/**/*.test.mjs"];
+// Files in ideas/SLUG a model must not write (the driver and pipeline-run own them); the model may still read all but run/.
+const OWNED = new Set(["intake.json", "status.md", "readme.md", "gates.json", "receipt.json", "spec.md", "qa.md", ".gitignore", "run"]);
+
+export class DriverError extends Error {
+  constructor(message, exitCode) {
+    super(oneLine(message));
+    this.exitCode = exitCode;
+    this.stack = this.message; // no frames, ever
+  }
+}
+const oneLine = (s, n = 240) => String(s ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n) || "the driver stopped";
+const refuse = (m) => new DriverError(m, 1);
+const usage = (m) => new DriverError(m, 2);
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const lst = (p) => { try { return lstatSync(p); } catch { return null; } };
+const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
+function writeJson(p, v) {
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(v, null, 2)}\n`);
+  renameSync(tmp, p);
+}
+
+function positive(v, what) {
+  if (v === undefined) return undefined;
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) throw usage(`${what} must be a number above 0`);
+  return n;
+}
+
+// A stop word an entry may name; anything else becomes build-target-failed. Never the text of the error.
+const stopWord = (e) => (e && typeof e.stop === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(e.stop) ? e.stop : "build-target-failed");
+const targetStop = (stop) => Object.assign(new Error(stop), { stop });
+
+async function webBuild({ io, rel }) {
+  const r = await io.exec("npx", ["expo", "export", "--platform", "web"]);
+  if (r.status !== 0) throw targetStop("web-export-failed");
+  return { artifact: `${rel}/dist` };
+}
+// The native stub (SPEC section 12): needs the host's Expo token, and even with it builds nothing until native is written.
+async function nativeBuild({ env }) {
+  if (typeof env.EXPO_TOKEN !== "string" || !env.EXPO_TOKEN) throw targetStop("needs-expo-token");
+  return { artifact: "" };
+}
+
+export function defaultExec({ file, args = [], cwd, env }) {
+  return new Promise((done) => {
+    let out = "";
+    let err = "";
+    let child;
+    const cap = 8 * 1024 * 1024;
+    let over = false;
+    const finish = (status) => { clearTimeout(timer); done({ status, stdout: out, stderr: err }); };
+    let timer = null;
+    try { child = spawn(file, args, { cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"] }); } catch { done({ status: 127, stdout: "", stderr: "could not start the program" }); return; }
+    timer = setTimeout(() => { over = true; child.kill("SIGKILL"); }, CHILD_TIMEOUT_MS);
+    child.stdout.on("data", (d) => { if (out.length < cap) out += d; });
+    child.stderr.on("data", (d) => { if (err.length < cap) err += d; });
+    child.on("error", () => { err = "could not start the program"; finish(127); });
+    child.on("close", (code) => finish(over ? 124 : code ?? 1));
+  });
+}
+
+export async function runDriver(opts = {}) {
+  const { exec = defaultExec, transport, adapters = {}, now = () => new Date(), env = process.env, tools, io, resume = false, buildTarget = {} } = opts;
+  if (typeof now !== "function") throw usage("now must be a function returning a Date");
+
+  // ---- 1. options and the stages file: usage errors (exit 2) before anything is read from the sandbox ----
+  const maxTotalOpt = positive(opts.maxTotalUsd, "--max-total-usd");
+  const maxMinutes = positive(opts.maxMinutes, "--max-minutes") ?? DEFAULT_MAX_MINUTES;
+  if (typeof opts.root !== "string" || !opts.root) throw usage("--root is required");
+  if (typeof opts.stages !== "string" || !opts.stages) throw usage("--stages is required");
+  let sc;
+  try { sc = loadStageConfig(opts.stages); } catch (e) { throw usage(e && e.name === "ConfigError" ? e.message : "the stages file could not be read"); }
+  const hosts = new Set();
+  const keyNames = new Set();
+  let stageCaps = 0;
+  for (const name of STAGES) {
+    const st = sc.stages[name];
+    if (!st) throw usage(`the stages file has no "${name}" stage`);
+    if (typeof st.max_cost_usd === "number") stageCaps += st.max_cost_usd;
+    if (st.adapter !== undefined) {
+      if (typeof adapters[st.adapter] !== "function") throw usage(`no adapter named "${String(st.adapter).slice(0, 40)}" was provided for stage "${name}"`);
+      continue;
+    }
+    for (const t of st.tools || []) if (!TOOL_NAMES.includes(t && t.name)) throw usage(`stage "${name}" lists a tool that is not one of ${TOOL_NAMES.join(", ")}`);
+    const pv = sc.providers[st.provider];
+    hosts.add(new URL(pv.base_url).hostname);
+    keyNames.add(pv.api_key_env);
+  }
+  for (const k of keyNames) if (typeof env[k] !== "string" || !env[k]) throw usage(`environment variable ${k} is not set`);
+  const modelKeys = [...keyNames].map((k) => env[k]);
+  const redact = (t) => modelKeys.reduce((a, k) => a.split(k).join("[redacted]"), String(t ?? ""));
+  const maxTotalUsd = maxTotalOpt ?? stageCaps;
+
+  // ---- 2. the sandbox, the target and the idea: refusals (exit 1), nothing written yet ----
+  const root = resolve(opts.root);
+  const marker = lst(join(root, MARKER));
+  const m = marker && marker.isFile() && marker.size < 4096 ? readJson(join(root, MARKER)) : null;
+  if (!m || m.version !== 1 || m.private !== true) throw refuse("no private sandbox here: run mvp-sandbox init with --private-confirmed first");
+  const table = { web: webBuild, native: nativeBuild, ...(isObj(buildTarget) ? buildTarget : {}) };
+  const target = opts.target === undefined ? "web" : opts.target;
+  if (typeof target !== "string" || !Object.hasOwn(table, target) || typeof table[target] !== "function") throw refuse("unknown --target: use web, native or a target the host provides");
+  const slug = opts.slug;
+  if (typeof slug !== "string" || slug.length < 3 || slug.length > 40 || !SLUG.test(slug)) throw refuse("that is not an idea name in this sandbox");
+  const ideasDir = join(root, "ideas");
+  const ideaDir = join(ideasDir, slug);
+  for (const d of [ideasDir, ideaDir]) { const s = lst(d); if (!s || s.isSymbolicLink() || !s.isDirectory()) throw refuse(`no idea named ${slug} in this sandbox's queue`); }
+  const intakeFile = join(ideaDir, "INTAKE.json");
+  const is = lst(intakeFile);
+  const rec = is && is.isFile() && is.size < 65536 ? readJson(intakeFile) : null;
+  if (!isObj(rec) || rec.version !== 1 || rec.slug !== slug || !["queued", "started", "finished", "aborted"].includes(rec.status)) throw refuse(`no idea named ${slug} in this sandbox's queue`);
+  if (rec.status === "finished" || rec.status === "aborted") throw refuse(`ideas/${slug} is already ${rec.status}`);
+  if (rec.status === "started" && !resume) throw refuse(`ideas/${slug} is already started: pass --resume to continue it`);
+  const ledgerPath = join(ideaDir, "ledger.json");
+  if (lst(ledgerPath) && !resume) throw refuse(`ideas/${slug} already has a run: pass --resume to continue it`);
+
+  const scratch = mkdtempSync(join(tmpdir(), "mvp-driver-"));
+  try {
+    mkdirSync(join(scratch, "tmp"));
+    return await drive();
+  } catch (e) {
+    if (e instanceof DriverError) throw e;
+    throw new DriverError(`the driver failed unexpectedly${e && e.code ? ` (${String(e.code).slice(0, 30)})` : ""}`, 1);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+
+  async function drive() {
+    // ---- children: every one through exec, argv only, a scrubbed env ----
+    const childEnv = (extra = {}) => {
+      const e = { PATH: typeof env.PATH === "string" && env.PATH ? env.PATH : "/usr/local/bin:/usr/bin:/bin", HOME: scratch, TMPDIR: join(scratch, "tmp") };
+      for (const k of Object.keys(env)) if (k === "LANG" || k.startsWith("LC_")) e[k] = String(env[k]);
+      for (const [k, v] of Object.entries(extra)) if (typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))) e[k] = v;
+      return e;
+    };
+    const run = async (file, args, { cwd = scratch, extra } = {}) => {
+      let r;
+      try { r = await exec({ file, args, cwd, env: childEnv(extra) }); } catch { r = null; }
+      return { status: r && Number.isInteger(r.status) ? r.status : 1, stdout: String((r && r.stdout) ?? ""), stderr: redact((r && r.stderr) ?? "") };
+    };
+    const tool = (name, args) => run(process.execPath, [join(HERE, name), ...args]);
+    const pr = (args) => tool("pipeline-run.mjs", args);
+    const firstLine = (r, fallback) => oneLine(r.stderr.split("\n").find((l) => l.trim()) || fallback);
+    const hostEnv = Object.fromEntries(Object.entries(env).filter(([k, v]) => !keyNames.has(k) && typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))));
+    const entryIo = { ...(isObj(io) ? io : {}), exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd, extra: o.env }) };
+
+    // ---- the idea ----
+    const readme = join(ideaDir, "README.md");
+    const chk = await tool("mvp-intake.mjs", ["check", "--idea-file", readme]);
+    if (chk.status !== 0) throw refuse(firstLine(chk, "the idea file was refused"));
+    let settings = null;
+    try { settings = settingsOf(readFileSync(readme, "utf8")); } catch (e) { throw refuse(e.message); }
+
+    const statusOf = async () => {
+      const r = await pr(["status", "--ledger", ledgerPath, "--json"]);
+      let j = null;
+      try { j = JSON.parse(r.stdout); } catch { j = null; }
+      if (r.status !== 0 || !isObj(j) || !isObj(j.stages)) throw refuse("the ledger of this idea cannot be read");
+      return j;
+    };
+    let led = null;
+    if (lst(ledgerPath)) {
+      led = await statusOf();
+      if (led.stopped) throw refuse(`the run of ${slug} is stopped (${oneLine(led.stop_reason, 60)}): ${led.stop_reason === "plan-limit" ? "clear it with pipeline-run resume" : "a stopped run is not restarted"}`);
+    }
+
+    // ---- from here the driver writes, only inside ideas/SLUG ----
+    const runDir = join(ideaDir, "run");
+    const rs = lst(runDir);
+    if (rs && (rs.isSymbolicLink() || !rs.isDirectory())) throw refuse("ideas/SLUG/run is not a folder");
+    mkdirSync(runDir, { recursive: true });
+    const gi = join(ideaDir, ".gitignore");
+    const gs = lst(gi);
+    if (gs && !gs.isFile()) throw refuse("ideas/SLUG/.gitignore is not a file");
+    const giText = gs ? readFileSync(gi, "utf8") : "";
+    if (!/^run\/\s*$/m.test(giText)) writeFileSync(gi, `${giText}${giText && !giText.endsWith("\n") ? "\n" : ""}run/\n`);
+
+    const t0 = now().getTime();
+    const elapsedMin = () => Math.max(0, (now().getTime() - t0) / 60000);
+    const killed = () => [root, process.cwd()].some((b) => lst(join(b, ".claude", "agents.off")) !== null);
+    const guard = () => (killed() ? "kill-switch" : elapsedMin() > maxMinutes ? "time-cap" : null);
+    const spent = (j) => STAGES.reduce((t, s) => t + (j.stages[s] && typeof j.stages[s].cost_usd === "number" ? j.stages[s].cost_usd : 0), 0);
+
+    let stop = null; // the machine reason the run ends on, or null
+    const stopRun = async (reason) => { stop = stop ?? reason; await pr(["stop", "--ledger", ledgerPath, "--reason", reason]); };
+    let started = rec.status === "started";
+    let artifact = "";
+    const post = readJson(join(runDir, "post-build.json"));
+    if (isObj(post) && typeof post.artifact === "string") artifact = post.artifact;
+
+    const initLedger = async () => {
+      if (lst(ledgerPath)) return;
+      const r = await pr(["init", "--ledger", ledgerPath, "--lane", "logic", "--touches", "non-live"]);
+      if (r.status !== 0) throw refuse(firstLine(r, "could not start the ledger"));
+    };
+
+    if (killed()) {
+      await initLedger();
+      await stopRun("kill-switch");
+      return finalize();
+    }
+    if (!started) {
+      const q = await tool("mvp-intake.mjs", ["queue", "next", "--root", root, "--slug", slug]);
+      if (q.status !== 0) throw refuse(firstLine(q, "the queue refused to start this idea"));
+      started = true;
+    }
+    await initLedger();
+    led = await statusOf();
+
+    const txt = (name) => { try { return readFileSync(join(ideaDir, name), "utf8"); } catch { return ""; } };
+    const taskFor = (name) => {
+      const spec = txt("spec.md");
+      const gates = readJson(join(ideaDir, "gates.json"));
+      const gateLines = isObj(gates) && Array.isArray(gates.gates) ? gates.gates.map((g) => `- ${g.name}: ${g.status}`).join("\n") : "- not run";
+      const intro = { "staff-pm": "You are the staff PM. Turn the idea below into a scoped spec. End your reply with one fenced block labelled spec in the studio spec format (verdict, bet, step, criterion, risk and handoff lines).",
+        "tests-pre": "Write the failing tests first. Use write_file to create test files under test/ named NAME.test.mjs that run with `node --test`. Do not write the app yet. Reply with one line saying what you wrote.",
+        build: "Build the app with write_file under app/ so the tests in test/ pass. Do not edit the tests. Reply with one line saying what you built.",
+        verify: "Check the work: read the files you need with read_file and list_dir. End your reply with one fenced block labelled qa: a verdict line (green, red, flaky or blocked) and suite lines.",
+        pr: "Write the pull request text for this work: a title line and a short plain body." }[name];
+      if (name === "staff-pm") return `${intro}\n\nIDEA\n${txt("README.md")}`;
+      if (name === "verify") return `${intro}\n\nGATES SO FAR\n${gateLines}\n\nSPEC\n${spec}`;
+      return `${intro}\n\nSPEC\n${spec}`;
+    };
+    const guardedTools = () => {
+      const base = typeof tools === "function" ? tools({ dir: ideaDir }) : confinedTools({ dir: ideaDir });
+      const first = (a) => String((a && a.path) ?? "").split(/[\\/]+/).filter((s) => s && s !== ".")[0]?.toLowerCase();
+      const owned = (a) => { const f = first(a); return f !== undefined && (OWNED.has(f) || f.startsWith("ledger.json")); };
+      return {
+        read_file: (a) => (first(a) === "run" ? Promise.reject(new Error("that folder is the driver's")) : base.read_file(a)),
+        write_file: (a) => (owned(a) ? Promise.reject(new Error("that file belongs to the driver")) : base.write_file(a)),
+        list_dir: (a) => base.list_dir(a),
+      };
+    };
+
+    let tripped = null;
+    const wrapped = async (req) => {
+      const g = guard();
+      if (g) { tripped = tripped ?? g; throw new Error("the run is stopping"); }
+      let host = null;
+      try { host = new URL(req.url).hostname; } catch { host = null; }
+      if (!host || !hosts.has(host)) throw new Error("that host is not a provider host in the stages file");
+      return (transport ?? defaultTransport)(req);
+    };
+
+    const oneStage = async (name) => {
+      const g = guard() || (spent(led) > maxTotalUsd ? "cost-cap" : null);
+      if (g) { await stopRun(g); return g; }
+      if (led.stages[name].state === "pending") {
+        if (name === "build" && !readJson(ledgerPath)?.evidence?.red) {
+          const p = await pr(["prove", "red", "--ledger", ledgerPath, "--root", ideaDir, "--", ...TEST_COMMAND]);
+          if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
+        }
+        const s = await pr(["start", name, "--ledger", ledgerPath]);
+        if (s.status !== 0) { const again = guard(); await stopRun(again || "pipeline-refused"); return stop; }
+      }
+      tripped = null;
+      let res;
+      try {
+        res = await runStage({ stagesConfig: sc, stage: name, task: taskFor(name), tools: guardedTools(), transport: wrapped, now, env, adapters });
+      } catch { await stopRun(`${name}-error`); return stop; }
+      writeFileSync(join(runDir, `${name}.jsonl`), `${res.transcript.map((x) => JSON.stringify(x)).join("\n")}\n`);
+      if (tripped) { await stopRun(tripped); return stop; }
+      const block = redact(res.final).trim() ? redact(res.final) : `(no final text: the ${name} stage ended with ${res.stop})`;
+      const blockFile = join(runDir, `${name}.block.md`);
+      const rowFile = join(runDir, `${name}.row.json`);
+      writeFileSync(blockFile, `${block}\n`);
+      writeJson(rowFile, res.receipt);
+      const d = await pr(["done", name, "--ledger", ledgerPath, "--block", blockFile, "--receipt", rowFile]);
+      if (d.status === 0) {
+        if (name === "staff-pm") writeFileSync(join(ideaDir, "spec.md"), `${block}\n`);
+        if (name === "verify") writeFileSync(join(ideaDir, "qa.md"), `${block}\n`);
+        led = await statusOf();
+        return null;
+      }
+      const after = await statusOf().catch(() => null);
+      let reason;
+      if (d.status !== 1) reason = `${name}-record-failed`;
+      else if (res.stop !== "done") reason = res.stop;
+      else if (after && after.stopped && /verdict/.test(String(after.stop_reason))) reason = oneLine(after.stop_reason, 80);
+      else reason = `${name} block failed validation`;
+      if (!after || !after.stopped) await stopRun(reason);
+      stop = reason;
+      return reason;
+    };
+
+    const installDeps = async (appDir) => {
+      if (!existsSync(join(appDir, "package.json"))) return null;
+      if (!existsSync(join(appDir, "package-lock.json"))) return "no-lockfile";
+      const r = await run("npm", ["ci", "--ignore-scripts"], { cwd: appDir });
+      return r.status === 0 ? null : "install-failed";
+    };
+
+    const postBuild = async () => {
+      const g = guard();
+      if (g) { await stopRun(g); return g; }
+      if (!readJson(ledgerPath)?.evidence?.green) {
+        const p = await pr(["prove", "green", "--ledger", ledgerPath, "--root", ideaDir, "--", ...TEST_COMMAND]);
+        if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
+      }
+      const appDir = join(ideaDir, "app");
+      const as = lst(appDir);
+      if (!as || as.isSymbolicLink() || !as.isDirectory()) { await stopRun("no-app"); return stop; }
+      const bad = await installDeps(appDir);
+      if (bad) { await stopRun(bad); return stop; }
+      try {
+        const out = await table[target]({ dir: appDir, env: hostEnv, io: { ...entryIo, exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd ?? appDir, extra: o.env }) }, rel: `ideas/${slug}/app` });
+        const a = isObj(out) ? out.artifact : "";
+        artifact = typeof a === "string" && a.length <= 300 && !/[\r\n]/.test(a) ? redact(a) : "";
+      } catch (e) { await stopRun(stopWord(e)); return stop; }
+      const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", join(ideaDir, "gates.json")]);
+      const gj = readJson(join(ideaDir, "gates.json"));
+      if (gr.status !== 0 || !isObj(gj) || !Array.isArray(gj.gates) || gj.gates.length !== GATE_NAMES.length) {
+        writeJson(join(ideaDir, "gates.json"), pendingGates("the gates did not run"));
+        await stopRun("gates-did-not-run");
+        return stop;
+      }
+      writeJson(join(runDir, "post-build.json"), { target, artifact });
+      return null;
+    };
+
+    // ---- the stage loop: pipeline-run's order, one model call loop per stage ----
+    for (const name of STAGES) {
+      const state = led.stages[name].state;
+      if (state !== "done" && state !== "skipped") {
+        const r = await oneStage(name);
+        if (r) return finalize();
+      }
+      if (name === "build" && !existsSync(join(runDir, "post-build.json"))) {
+        if (await postBuild()) return finalize();
+      }
+    }
+    return finalize();
+
+    // ---- the end: gates.json, then receipt.json, then INTAKE.json finished ----
+    async function finalize() {
+      if (!lst(join(ideaDir, "gates.json"))) writeJson(join(ideaDir, "gates.json"), pendingGates("not run: the run stopped before the checks"));
+      const r = await tool("run-receipt.mjs", ["--ledger", ledgerPath, "--elapsed-min", elapsedMin().toFixed(2), "--gates", join(ideaDir, "gates.json"), "--idea", slug, "--json"]);
+      let rc = null;
+      try { rc = JSON.parse(r.stdout); } catch { rc = null; }
+      if (r.status !== 0 || !isObj(rc)) throw new DriverError(`the receipt could not be written: ${firstLine(r, "run-receipt failed")}`, 1);
+      const stopped = rc.stopped === true;
+      const reason = stopped ? stop ?? (typeof rc.stop_reason === "string" ? rc.stop_reason : "stopped") : null;
+      const receipt = { ...rc, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
+      writeJson(join(ideaDir, "receipt.json"), receipt);
+      if (started) {
+        const f = await tool("mvp-intake.mjs", ["queue", "finish", slug, "--root", root, "--outcome", rc.outcome, ...(rc.outcome === "complete" ? [] : ["--reason", oneLine(reason ?? rc.outcome_reason, 200)])]);
+        if (f.status !== 0) throw new DriverError(`the queue record could not be finished: ${firstLine(f, "mvp-intake failed")}`, 1);
+      }
+      return { outcome: rc.outcome, stopped, stop_reason: reason };
+    }
+  }
+}
+
+function pendingGates(detail) {
+  return { runs: 0, gates: GATE_NAMES.map((name) => ({ name, status: "pending", detail })) };
+}
+
+// ---------- CLI ----------
+const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native]";
+const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target"]);
+
+export async function main(argv, deps = {}) {
+  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
+  const fail = (m, code) => { process.stderr.write(`${oneLine(m)}\n`); return code; };
+  if (argv[0] !== "run") return fail(USAGE, 2);
+  const flags = {};
+  const pos = [];
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--resume") flags.resume = true;
+    else if (a.startsWith("--")) {
+      const k = a.slice(2);
+      if (!VALUE_FLAGS.has(k)) return fail(`unknown flag ${a.slice(0, 40).replace(/[^\x20-\x7e]/g, "?")}. ${USAGE}`, 2);
+      if (i + 1 >= argv.length) return fail(`--${k} needs a value`, 2);
+      flags[k] = argv[++i];
+    } else pos.push(a);
+  }
+  if (pos.length !== 1) return fail(`run needs exactly one idea name. ${USAGE}`, 2);
+  if (flags.root === undefined) return fail(`--root is required. ${USAGE}`, 2);
+  if (flags.stages === undefined) return fail(`--stages is required. ${USAGE}`, 2);
+  try {
+    const r = await runDriver({
+      root: flags.root, slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
+      target: flags.target, ...deps,
+    });
+    process.stdout.write(r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})\n` : `${r.outcome}\n`);
+    return 0;
+  } catch (e) {
+    if (e instanceof DriverError) return fail(e.message, e.exitCode);
+    return fail("the driver failed unexpectedly", 1);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.exitCode = await main(process.argv.slice(2));
+}
