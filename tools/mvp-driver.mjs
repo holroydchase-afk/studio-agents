@@ -30,7 +30,10 @@
 // Limits: per-stage caps from the stages file, --max-total-usd (default the sum of the stage caps), --max-minutes (default 300). Stop reasons
 // the driver itself sets: kill-switch, time-cap, cost-cap, needs-expo-token, build-target-failed, no-app, no-lockfile, gates-did-not-run, and
 // "<stage> block failed validation"; a stage's own stop (step-limit, cost-cap, no-usage, invalid-args, failed) is used as is.
-// Not here (later PRs, see HANDOFF): the output scan and "already running" lock (PR4), the card-facing "no" outcome (PR3).
+// A staff-pm spec with `verdict: cut` ends the run as outcome "no" (receipt outcome_reason and INTAKE reason hold the cut's WHY). The build
+// lists each dependency in app/DEPENDENCIES.md as `name | reason` (run-receipt's --deps format); one in package.json with no line stops the run
+// (stop "dependencies-unexplained") before npm ci. mvp-gates must list exactly the eight gates; phone-proof is always written pending.
+// Not here (later PRs, see HANDOFF): the output scan and "already running" lock (PR4).
 import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -40,6 +43,7 @@ import { loadStageConfig, runStage, defaultTransport } from "./agent-runner.mjs"
 import { confinedTools, TOOL_DEFS } from "./mvp-confined-tools.mjs";
 import { settingsOf } from "./mvp-intake.mjs";
 import { STAGES } from "./pipeline-run.mjs";
+import { checkSpec } from "./check-spec.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MARKER = ".mvp-sandbox.json";
@@ -338,6 +342,33 @@ export async function runDriver(opts = {}) {
       return reason;
     };
 
+    // app/DEPENDENCIES.md: `name | reason` per line (blank and # lines skipped). Returns { list } or { bad } (a one-line problem).
+    const readDependencies = (appDir) => {
+      const f = join(appDir, "DEPENDENCIES.md");
+      const st = lst(f);
+      const list = [];
+      if (st && st.isFile() && st.size < 65536) {
+        for (const raw of readFileSync(f, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/)) {
+          const line = raw.trim();
+          if (!line || line.startsWith("#")) continue;
+          const s = line.replace(/^\|/, "").replace(/\|$/, "").trim();
+          const k = s.indexOf("|");
+          const name = (k < 0 ? "" : s.slice(0, k)).trim().replace(/^`+|`+$/g, "").trim();
+          const reason = k < 0 ? "" : s.slice(k + 1).trim();
+          if (!name || !reason) return { bad: "a dependency line in app/DEPENDENCIES.md needs a name and a reason" };
+          list.push({ name: redact(name), reason: redact(reason) });
+        }
+      }
+      const pj = readJson(join(appDir, "package.json"));
+      if (isObj(pj)) {
+        const declared = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((k) => (isObj(pj[k]) ? Object.keys(pj[k]) : []));
+        const named = new Set(list.map((d) => d.name));
+        const missing = declared.filter((n) => !named.has(n));
+        if (missing.length) return { bad: `package.json lists a dependency with no reason in app/DEPENDENCIES.md (${oneLine(missing.slice(0, 3).join(", "), 80)})` };
+      }
+      return { list };
+    };
+
     const installDeps = async (appDir) => {
       if (!existsSync(join(appDir, "package.json"))) return null;
       if (!existsSync(join(appDir, "package-lock.json"))) return "no-lockfile";
@@ -355,6 +386,9 @@ export async function runDriver(opts = {}) {
       const appDir = join(ideaDir, "app");
       const as = lst(appDir);
       if (!as || as.isSymbolicLink() || !as.isDirectory()) { await stopRun("no-app"); return stop; }
+      const deps = readDependencies(appDir);
+      if (deps.bad) { await stopRun("dependencies-unexplained"); return stop; }
+      writeFileSync(join(runDir, "dependencies.txt"), deps.list.map((d) => `${d.name} | ${d.reason}`).join("\n") + (deps.list.length ? "\n" : ""));
       const bad = await installDeps(appDir);
       if (bad) { await stopRun(bad); return stop; }
       try {
@@ -364,10 +398,19 @@ export async function runDriver(opts = {}) {
       } catch (e) { await stopRun(stopWord(e)); return stop; }
       const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", join(ideaDir, "gates.json")]);
       const gj = readJson(join(ideaDir, "gates.json"));
-      if (gr.status !== 0 || !isObj(gj) || !Array.isArray(gj.gates) || gj.gates.length !== GATE_NAMES.length) {
+      const shaped = isObj(gj) && Array.isArray(gj.gates) && gj.gates.length === GATE_NAMES.length
+        && gj.gates.every((g, i) => isObj(g) && g.name === GATE_NAMES[i] && ["pass", "fail", "pending"].includes(g.status));
+      if (gr.status !== 0 || !shaped) {
         writeJson(join(ideaDir, "gates.json"), pendingGates("the gates did not run"));
         await stopRun("gates-did-not-run");
         return stop;
+      }
+      // No tool can prove a phone: phone-proof stays pending whatever the gates tool printed.
+      const pp = gj.gates.find((g) => g.name === "phone-proof");
+      if (pp.status !== "pending") {
+        pp.status = "pending";
+        pp.detail = "needs a real phone";
+        writeJson(join(ideaDir, "gates.json"), gj);
       }
       writeJson(join(runDir, "post-build.json"), { target, artifact });
       return null;
@@ -389,19 +432,30 @@ export async function runDriver(opts = {}) {
     // ---- the end: gates.json, then receipt.json, then INTAKE.json finished ----
     async function finalize() {
       if (!lst(join(ideaDir, "gates.json"))) writeJson(join(ideaDir, "gates.json"), pendingGates("not run: the run stopped before the checks"));
-      const r = await tool("run-receipt.mjs", ["--ledger", ledgerPath, "--elapsed-min", elapsedMin().toFixed(2), "--gates", join(ideaDir, "gates.json"), "--idea", slug, "--json"]);
+      const depsFile = join(runDir, "dependencies.txt");
+      const r = await tool("run-receipt.mjs", ["--ledger", ledgerPath, "--elapsed-min", elapsedMin().toFixed(2), "--gates", join(ideaDir, "gates.json"), "--idea", slug, ...(lst(depsFile) && stop !== "dependencies-unexplained" ? ["--deps", depsFile] : []), "--json"]);
       let rc = null;
       try { rc = JSON.parse(r.stdout); } catch { rc = null; }
       if (r.status !== 0 || !isObj(rc)) throw new DriverError(`the receipt could not be written: ${firstLine(r, "run-receipt failed")}`, 1);
       const stopped = rc.stopped === true;
       const reason = stopped ? stop ?? (typeof rc.stop_reason === "string" ? rc.stop_reason : "stopped") : null;
-      const receipt = { ...rc, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
+      // A staff-pm cut is a "no": the WHY of the first cut line is the outcome reason (never a line that held the model key).
+      let outcome = rc.outcome;
+      let outcomeReason = rc.outcome_reason;
+      if (stopped && /^staff-pm verdict cut\b/.test(String(reason))) {
+        let why = "";
+        try { const sp = checkSpec(readFileSync(join(runDir, "staff-pm.block.md"), "utf8")).spec; why = sp && sp.verdict === "cut" && sp.cuts[0] ? String(sp.cuts[0].reason ?? "") : ""; } catch { why = ""; }
+        const safe = redact(why);
+        outcome = "no";
+        outcomeReason = oneLine(safe !== why || !safe.trim() ? "the staff PM cut this idea" : safe, 200);
+      }
+      const receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
       writeJson(join(ideaDir, "receipt.json"), receipt);
       if (started) {
-        const f = await tool("mvp-intake.mjs", ["queue", "finish", slug, "--root", root, "--outcome", rc.outcome, ...(rc.outcome === "complete" ? [] : ["--reason", oneLine(reason ?? rc.outcome_reason, 200)])]);
+        const f = await tool("mvp-intake.mjs", ["queue", "finish", slug, "--root", root, "--outcome", outcome, ...(outcome === "complete" ? [] : ["--reason", oneLine(outcome === "no" ? outcomeReason : reason ?? outcomeReason, 200)])]);
         if (f.status !== 0) throw new DriverError(`the queue record could not be finished: ${firstLine(f, "mvp-intake failed")}`, 1);
       }
-      return { outcome: rc.outcome, stopped, stop_reason: reason };
+      return { outcome, stopped, stop_reason: reason };
     }
   }
 }
