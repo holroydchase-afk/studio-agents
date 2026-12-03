@@ -233,7 +233,9 @@ test("DRV-36 a build table with one added entry runs through the same loop: ledg
   assert.equal(seen.length, 1);
   assert.ok(String(seen[0].dir).endsWith(`ideas/${desk.slug}`) || String(seen[0].dir).endsWith(`ideas/${desk.slug}/app`), `dir ${seen[0].dir}`);
   assert.ok(existsSync(seen[0].dir));
-  assert.equal(seen[0].env.DESKTOP_SIGNING_TOKEN, hostSecret, "the entry reads its host secret from the env it is given");
+  // DRV-PR4b-3 (SPEC 13.3 PS-R8, DRV-56): the OLD contract here was "the entry reads its host secret from the env it is given". Build entries now get a
+  // minimal env (PATH, HOME, TMPDIR, locale; native adds EXPO_TOKEN only), so an added entry no longer sees a host secret. See tests/mvp-driver-scan.test.mjs.
+  assert.equal(seen[0].env.DESKTOP_SIGNING_TOKEN, undefined, "an added entry gets the minimal env, not the host secret (PS-R8)");
   assert.ok(!Object.values(seen[0].env).some((v) => String(v).includes(KEY)), "but never the model key");
   const a = web.receipt();
   const b = desk.receipt();
