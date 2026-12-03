@@ -5,6 +5,8 @@
 // mvp-confined-tools and mvp-fake-model (the offline test double). It has no model, network or process code of its own.
 //
 //   node tools/mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target T] [--confine-prefix-file FILE]
+//                                [--commit-list FILE]
+//   node tools/mvp-driver.mjs verify-list FILE --root DIR
 //   --confine-prefix-file FILE: a JSON array of non-empty strings, the argv prefix of the confinement (see "Confinement" below); required for a real run.
 //   Exit 0 the run reached a receipt (any outcome; a kill switch is a partial receipt, not a refusal), 1 refused (unknown or
 //   finished slug, bad idea, a secret in the idea, not a private sandbox, a stopped or running ledger), 2 usage error (bad option or
@@ -65,8 +67,14 @@
 // do not. Fail closed: the real transport (none injected) with no prefix refuses "children are not confined" before anything is
 // written; and with a prefix, BEFORE any other child or write, a self-test runs one prefixed probe (see selfTest below). A probe that
 // exits non-zero, or cannot run, refuses "confinement self-test failed". Linux only (the probe reads /proc).
+// The commit list (PR4b-4, SPEC 13.3 PS-R4, DRV-51 to DRV-54): --commit-list FILE (outside ideas/SLUG by real path, else exit 2 and nothing touched)
+// writes, only for exit 0 and only after the last scan, the final `commit` paths (relative to --root, "/"-separated, one per line, sorted by the
+// plain string sort of the whole path) and FILE.sha256 (`<sha256>  <path>` per listed path, `sha256sum -c` format, written first). On any other
+// exit FILE and FILE.sha256 are removed (a stale pair is also removed at the start). verify-list FILE --root DIR re-checks them (exit 0, 1 or 2,
+// one line). A listed path that fails badPathName() stops the run "bad-path-name" (CLI exit 1, commit []); node_modules/, dist/ and run/ are never
+// listed and not checked. .gitignore gets node_modules/, dist/, run/. A sandbox whose .git/config holds a git credential is refused before request 1.
 // Not here (later PRs, see HANDOFF): real GitHub io (PR5).
-import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync, readSync, readlinkSync, realpathSync, constants as fsc } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, statSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync, readSync, readlinkSync, realpathSync, constants as fsc } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { spawn } from "node:child_process";
@@ -108,6 +116,15 @@ const usage = (m) => new DriverError(m, 2);
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const lst = (p) => { try { return lstatSync(p); } catch { return null; } };
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
+
+// PS-R4 / DRV-53: the names a commit list may hold. Letters, digits and . _ - / plus ( ) [ ] @ + ~ (real Expo and npm names: (tabs)/, [id].tsx,
+// +not-found.tsx, @scope; decision 20), no empty, "." or ".." component, none that starts with ":" (git pathspec magic) or "-" (an option), and
+// no ".git" component (a nested repo). The host runs git with literal pathspecs, so ( ) [ ] are never a glob. Anything else is bad (fail closed).
+const PATH_CHARS = /^[A-Za-z0-9._()[\]@+~/-]+$/;
+export function badPathName(rel) {
+  if (typeof rel !== "string" || rel.length === 0 || !PATH_CHARS.test(rel)) return true;
+  return rel.split("/").some((c) => c === "" || c === "." || c === ".." || c[0] === ":" || c[0] === "-" || c.toLowerCase() === ".git");
+}
 
 function positive(v, what) {
   if (v === undefined) return undefined;
@@ -319,6 +336,9 @@ export async function runDriver(opts = {}) {
   const killedAtStart = killed();
   if (!confined && transport === undefined && !killedAtStart) throw refuse("children are not confined: pass --confine-prefix-file (the real model transport needs it)");
 
+  // PS-R4: the host's checkout must not leave the repo token in .git/config, where generated code can read it. Refused before request 1.
+  if (gitConfigHoldsCredential(root)) throw refuse("the checkout holds a git credential in .git/config: check out with persist-credentials: false");
+
   const releaseLock = acquireLock(ideaDir, slug);
   let scratch;
   const cleanup = () => {
@@ -476,7 +496,9 @@ export async function runDriver(opts = {}) {
     const gs = lst(gi);
     if (gs && !gs.isFile()) throw refuse("ideas/SLUG/.gitignore is not a file");
     const giText = gs ? readFileSync(gi, "utf8") : "";
-    if (!/^run\/\s*$/m.test(giText)) put(".gitignore", `${giText}${giText && !giText.endsWith("\n") ? "\n" : ""}run/\n`);
+    // PS-R4: node_modules/, dist/ and run/ are never staged, even by a host that runs a plain `git add ideas/SLUG` (earlier lines are kept first).
+    const missingIgnores = ["node_modules/", "dist/", "run/"].filter((l) => !new RegExp(`^${l.replace("/", "\\/")}\\s*$`, "m").test(giText));
+    if (missingIgnores.length) put(".gitignore", `${giText}${giText && !giText.endsWith("\n") ? "\n" : ""}${missingIgnores.join("\n")}\n`);
     };
 
     let stop = null; // the machine reason the run ends on, or null
@@ -496,6 +518,7 @@ export async function runDriver(opts = {}) {
       const r = scanNow();
       if (r.leaked) return leakedStop();
       if (r.tooLarge) { await stopRun("scan-too-large"); return stop; }
+      if (badNameFound()) { await stopRun("bad-path-name"); return stop; }
       return null;
     };
     const leakedStop = async () => { await stopRun("secret-in-output"); return stop; };
@@ -592,6 +615,7 @@ export async function runDriver(opts = {}) {
       const tree = scanNow();
       if (tree.leaked || replyLeak) return leakedStop();
       if (tree.tooLarge) { await stopRun("scan-too-large"); return stop; }
+      if (badNameFound()) { await stopRun("bad-path-name"); return stop; }
       put(`run/${name}.jsonl`, redact(`${res.transcript.map((x) => JSON.stringify(x)).join("\n")}\n`));
       if (tripped) { await stopRun(tripped); return stop; }
       const block = redact(res.final).trim() ? redact(res.final) : `(no final text: the ${name} stage ended with ${res.stop})`;
@@ -738,6 +762,7 @@ export async function runDriver(opts = {}) {
       let tooLarge = first.tooLarge || stop === "scan-too-large";
       if (leaked && stop !== "secret-in-output") { stop = "secret-in-output"; await pr(["stop", "--ledger", ledgerPath, "--reason", "secret-in-output"]); }
       else if (!leaked && tooLarge && stop === null) { stop = "scan-too-large"; await pr(["stop", "--ledger", ledgerPath, "--reason", "scan-too-large"]); }
+      else if (!leaked && !tooLarge && stop === null && badNameFound()) { stop = "bad-path-name"; await pr(["stop", "--ledger", ledgerPath, "--reason", "bad-path-name"]); }
       linkCheck();
       if (!lst(join(ideaDir, "gates.json"))) putJson("gates.json", pendingGates("not run: the run stopped before the checks"));
       const depsFile = join(runDir, "dependencies.txt");
@@ -775,26 +800,29 @@ export async function runDriver(opts = {}) {
       // If it finds something the receipt is rewritten as partial (the queue record was finished before and keeps its earlier outcome).
       sweepGroups();
       const last = scanNow();
+      const badLate = badNameFound(); // a name that is not allowed: whatever else happened, nothing is committed
       let lateReason = null;
       if (last.leaked && !leaked) lateReason = "secret-in-output";
       else if (last.tooLarge && !leaked && !tooLarge && !stopped) lateReason = "scan-too-large";
+      else if (badLate && !last.leaked && !last.tooLarge && !leaked && !tooLarge && !stopped) lateReason = "bad-path-name";
       if (last.leaked) leaked = true;
       if (last.tooLarge) tooLarge = true;
       if (lateReason) {
         stop = lateReason;
         outcome = "partial";
-        putJson("receipt.json", { outcome: "partial", outcome_reason: lateReason === "secret-in-output" ? "a secret was found in the output" : "the output is too large to scan", stopped: true, stop_reason: lateReason, target, artifact: "" });
+        putJson("receipt.json", { outcome: "partial", outcome_reason: lateReason === "secret-in-output" ? "a secret was found in the output" : lateReason === "bad-path-name" ? "a file or folder name is not allowed" : "the output is too large to scan", stopped: true, stop_reason: lateReason, target, artifact: "" });
       }
       const finalStopped = leaked || lateReason ? true : stopped;
       const finalReason = leaked ? "secret-in-output" : lateReason ?? reason;
-      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || tooLarge || escaped ? [] : commitList() };
+      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || tooLarge || escaped || badLate ? [] : commitList() };
     }
+    // The final paths to commit: relative to --root, "/"-separated, sorted with the plain default sort of the whole path (not folder by folder).
     function commitList() {
       const out = [];
       const walk = (dir, rel) => {
         let names = [];
         try { names = readdirSync(dir); } catch { return; }
-        for (const n of names.sort()) {
+        for (const n of names) {
           const p = join(dir, n);
           const st = lst(p);
           if (!st || st.isSymbolicLink()) continue;
@@ -803,8 +831,9 @@ export async function runDriver(opts = {}) {
         }
       };
       walk(ideaDir, "");
-      return out;
+      return out.sort();
     }
+    function badNameFound() { return commitList().some(badPathName); }
   }
 }
 
@@ -1236,26 +1265,147 @@ function pendingGates(detail) {
   return { runs: 0, gates: GATE_NAMES.map((name) => ({ name, status: "pending", detail })) };
 }
 
-// ---------- CLI ----------
-const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE]";
-const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file"]);
+// ---------- the repo token (PS-R4) ----------
+// A checkout that kept the repo token (actions/checkout with persist-credentials true writes an extraheader, or a url with the token, into
+// .git/config) leaves it where generated code can read it. The driver refuses such a sandbox before request 1 and writes nothing; the host's
+// rule is persist-credentials: false. A config with no credential in it is fine. A .git/config that cannot be read is not guessed at.
+const GIT_CREDENTIAL = /extraheader|authorization\s*[:=]|x-access-token|^\s*\[credential\b|\/\/[^\s/@]+:[^\s/@]+@|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|^\s*(?:password|token)\s*=/im;
+function gitConfigHoldsCredential(root) {
+  const f = join(root, ".git", "config");
+  const st = lst(f);
+  if (!st || !st.isFile() || st.size > 1024 * 1024) return false;
+  try { return GIT_CREDENTIAL.test(readFileSync(f, "utf8")); } catch { return false; }
+}
 
-export async function main(argv, deps = {}) {
-  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
-  const fail = (m, code) => { process.stderr.write(`${oneLine(m)}\n`); return code; };
-  if (argv[0] !== "run") return fail(USAGE, 2);
+// ---------- the commit list and verify-list (PS-R4, DRV-51, DRV-52) ----------
+// hashListed: the sha256 (hex) of a listed file, or null unless every component under root is a real folder and the last is a regular file.
+function hashListed(root, rel) {
+  const parts = rel.split("/");
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]);
+    const st = lst(cur);
+    if (!st || st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile())) return null;
+  }
+  let fd;
+  try { fd = openSync(cur, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) | (fsc.O_NONBLOCK || 0)); } catch { return null; }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const h = createHash("sha256");
+    const buf = Buffer.allocUnsafe(CHUNK);
+    for (;;) { const n = readSyncChunk(fd, buf); if (n <= 0) break; h.update(buf.subarray(0, n)); }
+    return h.digest("hex");
+  } catch { return null; } finally { closeSync(fd); }
+}
+// Where --commit-list FILE really is: the real path of its folder plus its own name (the last part is replaced, never followed). null = unusable.
+function listSpot(file) {
+  const raw = file.startsWith("/") ? file : `${process.cwd()}/${file}`;
+  const cut = raw.lastIndexOf("/");
+  const base = raw.slice(cut + 1);
+  if (base === "" || base === "." || base === "..") return null;
+  try { return { dir: realpathSync.native(raw.slice(0, cut) || "/"), base }; } catch { return null; }
+}
+// Inside ideas/SLUG by real path (a symlinked alias, a ".." path and a symlinked parent all count); ideas/SLUG-2 does not.
+function insideIdea(spot, root, slug) {
+  let idea;
+  try { idea = realpathSync.native(`${root}/ideas/${slug}`); } catch { return false; }
+  return spot.dir === idea || spot.dir.startsWith(idea.endsWith(sep) ? idea : idea + sep) || join(spot.dir, spot.base) === idea;
+}
+const listFiles = (spot) => [join(spot.dir, spot.base), join(spot.dir, `${spot.base}.sha256`)];
+// A stale list is never left for a host to commit: gone (a file or a link at that name; a folder is left alone).
+function dropList(spot) { for (const f of listFiles(spot)) { const st = lst(f); if (st && !st.isDirectory()) { try { rmSync(f, { force: true }); } catch { /* the write will fail */ } } } }
+// FILE.sha256 first, FILE last: a FILE that exists always has its sums beside it.
+function writeList(spot, root, commit) {
+  if (!Array.isArray(commit) || commit.some(badPathName)) throw new Error("bad path");
+  const sums = commit.map((p) => { const h = hashListed(root, p); if (!h) throw new Error("unreadable"); return `${h}  ${p}\n`; });
+  const [file, sumFile] = listFiles(spot);
+  dropList(spot);
+  writeFileSync(sumFile, sums.join(""), { flag: "wx", mode: 0o644 });
+  writeFileSync(file, commit.map((p) => `${p}\n`).join(""), { flag: "wx", mode: 0o644 });
+}
+
+const VERIFY_USAGE = "usage: mvp-driver.mjs verify-list FILE --root DIR";
+const LIST_CAP = 16 * 1024 * 1024;
+// verify-list FILE --root DIR: exit 0 = every listed path is a regular file under DIR (no link on the way) whose sha256 is the one in FILE.sha256,
+// the two files name the same paths in the same order and no path breaks the path rules; 1 = anything else; 2 = usage. One line, never contents.
+function verifyListCli(args) {
+  const say = (m, code) => { (code === 0 ? process.stdout : process.stderr).write(`${oneLine(m)}\n`); return code; };
+  let file; let root; let error = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--root") { if (i + 1 >= args.length) { error = "--root needs a value"; break; } root = args[++i]; }
+    else if (a.startsWith("--")) error ??= `unknown flag ${a.slice(0, 40).replace(/[^\x20-\x7e]/g, "?")}`;
+    else if (file === undefined) file = a;
+    else error ??= "verify-list takes one list file";
+  }
+  if (error === null && file === undefined) error = "verify-list needs the list file";
+  if (error === null && root === undefined) error = "--root is required";
+  if (error !== null) return say(`${error}. ${VERIFY_USAGE}`, 2);
+  const bad = (m) => say(`verify-list: ${m}`, 1);
+  const read = (f) => { const st = statSync(f); if (!st.isFile() || st.size > LIST_CAP) throw new Error("size"); return readFileSync(f, "utf8"); };
+  let listText; let sumText;
+  try { listText = read(file); sumText = read(`${file}.sha256`); } catch { return bad("the list or its .sha256 file is missing or unreadable"); }
+  const lines = (t) => (t === "" ? [] : t.endsWith("\n") ? t.slice(0, -1).split("\n") : null);
+  const list = lines(listText);
+  const sums = lines(sumText);
+  if (!list || !sums) return bad("the list or its .sha256 file does not end with a newline");
+  if (list.length !== sums.length) return bad("the list and its .sha256 file hold a different number of lines");
+  const base = resolve(root);
+  const hashes = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = /^([0-9a-f]{64}) {2}(.+)$/.exec(sums[i]);
+    if (!m) return bad(`line ${i + 1} of the .sha256 file is not a sha256sum line`);
+    if (m[2] !== list[i]) return bad(`line ${i + 1} names a different path in the list and in the .sha256 file`);
+    if (badPathName(list[i])) return bad(`line ${i + 1} is a path the rules do not allow`);
+    hashes.push(m[1]);
+  }
+  for (let i = 0; i < list.length; i++) if (hashListed(base, list[i]) !== hashes[i]) return bad(`line ${i + 1}: the file is missing, is not a regular file, or changed after the list was written`);
+  return say(`verify-list: ${list.length} file${list.length === 1 ? "" : "s"} match the list`, 0);
+}
+
+// ---------- CLI ----------
+const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE] [--commit-list FILE] | verify-list FILE --root DIR";
+const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file", "commit-list"]);
+
+function parseRun(argv) {
   const flags = {};
   const pos = [];
+  let error = null;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--resume") flags.resume = true;
     else if (a.startsWith("--")) {
       const k = a.slice(2);
-      if (!VALUE_FLAGS.has(k)) return fail(`unknown flag ${a.slice(0, 40).replace(/[^\x20-\x7e]/g, "?")}. ${USAGE}`, 2);
-      if (i + 1 >= argv.length) return fail(`--${k} needs a value`, 2);
+      if (!VALUE_FLAGS.has(k)) { error ??= `unknown flag ${a.slice(0, 40).replace(/[^\x20-\x7e]/g, "?")}. ${USAGE}`; continue; }
+      if (i + 1 >= argv.length) { error ??= `--${k} needs a value`; break; }
       flags[k] = argv[++i];
     } else pos.push(a);
   }
+  return { flags, pos, error };
+}
+
+export async function main(argv, deps = {}) {
+  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
+  if (argv[0] === "verify-list") return verifyListCli(argv.slice(1));
+  const fail = (m, code) => { process.stderr.write(`${oneLine(m)}\n`); return code; };
+  if (argv[0] !== "run") return fail(USAGE, 2);
+  const { flags, pos, error } = parseRun(argv);
+  // PS-R4: --commit-list FILE must be outside ideas/SLUG (by real path); a refusal there touches nothing. Otherwise any list left by an earlier
+  // run is removed now, and again on every non-zero exit, so a host can never commit an old list.
+  let spot = null;
+  if (flags["commit-list"] !== undefined) {
+    spot = listSpot(flags["commit-list"]);
+    if (!spot) return fail("--commit-list must name a file in a folder that exists", 2);
+    if (typeof flags.root === "string" && typeof pos[0] === "string" && insideIdea(spot, flags.root, pos[0])) return fail("--commit-list must be outside the idea folder ideas/SLUG: the list is never written inside it", 2);
+    dropList(spot);
+  }
+  const code = await mainRun({ flags, pos, error }, spot, deps, fail);
+  if (code !== 0 && spot) dropList(spot);
+  return code;
+}
+
+async function mainRun({ flags, pos, error }, spot, deps, fail) {
+  if (error) return fail(error, 2);
   if (pos.length !== 1) return fail(`run needs exactly one idea name. ${USAGE}`, 2);
   if (flags.root === undefined) return fail(`--root is required. ${USAGE}`, 2);
   if (flags.stages === undefined) return fail(`--stages is required. ${USAGE}`, 2);
@@ -1272,6 +1422,10 @@ export async function main(argv, deps = {}) {
     if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);
     if (r.stop_reason === "scan-too-large") return fail("the output is too large to scan: nothing may be committed", 1);
     if (r.stop_reason === "escape-detected") return fail("the run wrote or linked outside its folder: nothing may be committed", 1);
+    if (r.stop_reason === "bad-path-name") return fail("a file or folder name in the output is not allowed (letters, digits and . _ - ( ) [ ] @ + ~ only): nothing may be committed", 1);
+    if (spot) {
+      try { writeList(spot, resolve(flags.root), r.commit ?? []); } catch { return fail("the commit list could not be written: nothing may be committed", 1); }
+    }
     process.stdout.write(r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})\n` : `${r.outcome}\n`);
     return 0;
   } catch (e) {
