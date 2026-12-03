@@ -339,6 +339,36 @@ export function hostPrivacyViolations(text) {
   if (!denyOk) add("no-deny-rules-before-driver");
   if (/iptables\b[^\n]*--uid-owner\s+(?!65534\b)\d+/.test(flat)) add("deny-uid-not-code-uid");
 
+  // DRV-73 (SPEC 13.6 decision 30): the dry run reaches the fake model through an OPTIONAL file. The driver step carries --fake-model-if-present
+  // "$RUNNER_TEMP/NAME" in its run text, always (the toggle is not in that step: an expression in the run text and an extra step env are refused
+  // above); ONE earlier step of the driver job writes NAME, only when inputs.dry_run is true (if: inputs.dry_run, not negated), after the actor
+  // check, and holds no secret; the path is under $RUNNER_TEMP (never the checkout, which the code user can write); and nothing else writes it.
+  if (driverStep) {
+    const run = runBody(driverStep).replace(/\\\n\s*/g, " ");
+    const fm = /--fake-model-if-present\s+"\$RUNNER_TEMP\/([\w.-]+)"/.exec(run);
+    if (!fm) add("no-fake-model-flag");
+    else {
+      const name = fm[1];
+      const steps = driverJob.steps;
+      const di = steps.indexOf(driverStep);
+      const mentions = steps.map((s, i) => [s, i]).filter(([s]) => runBody(s).includes(name) && s !== driverStep);
+      const writers = mentions.filter(([s]) => new RegExp(`>>?\\s*"?\\$RUNNER_TEMP/${name.replace(/\./g, "\\.")}`).test(runBody(s)) || new RegExp(`\\btee\\b[^\n]*${name.replace(/\./g, "\\.")}`).test(runBody(s)));
+      if (!writers.length) add("fake-file-no-writer");
+      if (writers.some(([, i]) => i > di)) add("fake-file-written-after-driver");
+      if (writers.length > 1 || new RegExp(`>>?\\s*"?\\$RUNNER_TEMP/${name.replace(/\./g, "\\.")}`).test(runBody(driverStep))) add("fake-file-many-writers");
+      for (const [s, i] of writers) {
+        if (i === 0) add("fake-writer-before-actor-check");
+        if (!/^\s*(?:-\s*)?if:\s*(?:\$\{\{\s*)?inputs\.dry_run\s*(?:\}\})?\s*$/m.test(s)) add("fake-writer-not-gated-on-dry-run");
+        if (/secrets\.|MODEL_API_KEY|CANARY/.test(s) || /^\s*env:\s*$/m.test(s)) add("fake-writer-holds-secret");
+        if (/\$\{\{/.test(runBody(s))) add("expression-in-run-text");
+        if (!/"happy"|\bhappy\b/.test(runBody(s))) add("fake-writer-not-a-script");
+      }
+    }
+    // the path must be under RUNNER_TEMP: the same flag aimed anywhere else (the checkout, a relative path, a \${{ }} path) is not the pinned shape
+    if (/--fake-model-if-present(?!\s+"\$RUNNER_TEMP\/[\w.-]+")/.test(run)) add("fake-file-path-not-runner-temp");
+    if ((run.match(/--fake-model-if-present/g) || []).length > 1) add("fake-model-flag-twice");
+  }
+
   // the push job never sees the key and never runs generated code
   if (pushJob && pushJob !== driverJob) {
     if (/tools\/mvp-driver\.mjs\s+run\b|\bnpm\b|\bnpx\b|pipeline-run|mvp-gates/.test(pushJob.text)) add("push-job-runs-generated-code");
@@ -396,11 +426,14 @@ jobs:
       - name: Write the confine prefix
         run: |
           printf '%s\\n' '["sudo","-n","unshare","--pid","--fork","--kill-child","--mount-proc","setpriv","--reuid=65534","--regid=65534","--clear-groups","--no-new-privs","--"]' > "$RUNNER_TEMP/prefix.json"
+      - name: Write the fake model script (dry run only)
+        if: \${{ inputs.dry_run }}
+        run: printf '%s\\n' '"happy"' > "$RUNNER_TEMP/fake.json"
       - name: Run the driver
         env:
           MODEL_API_KEY: \${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
           SLUG: \${{ inputs.slug }}
-        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list "$RUNNER_TEMP/commit.txt"
       - name: Verify the list and commit exactly it
         env:
           GIT_LITERAL_PATHSPECS: "1"

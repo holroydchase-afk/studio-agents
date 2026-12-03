@@ -105,6 +105,25 @@ const MUTATIONS = {
   "a dry_run input that is a string": [rep("        type: boolean", "        type: string"), "no-dry-run-input"],
   "the canary not in the slot of the key": [rep("inputs.dry_run && secrets.CANARY_KEY || ", ""), "no-canary-in-key-slot"],
   "the dry_run input not used for the slot": [rep("inputs.dry_run && ", ""), "no-canary-in-key-slot"],
+  // DRV-73 the fake-model file (SPEC 13.6 decision 30)
+  "the driver run text without --fake-model-if-present": [rep(' --fake-model-if-present "$RUNNER_TEMP/fake.json"', ""), "no-fake-model-flag"],
+  "the flag aimed at the checkout (a relative path the code user can write)": [rep('--fake-model-if-present "$RUNNER_TEMP/fake.json"', "--fake-model-if-present fake.json"), "fake-file-path-not-runner-temp"],
+  "the flag path built from an expression": [rep('--fake-model-if-present "$RUNNER_TEMP/fake.json"', '--fake-model-if-present "${{ runner.temp }}/fake.json"'), "fake-file-path-not-runner-temp"],
+  "the flag given twice": [rep(' --commit-list', ' --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list'), "fake-model-flag-twice"],
+  "the toggle moved into the driver run text (an expression chooses the flag)": [rep('--fake-model-if-present "$RUNNER_TEMP/fake.json"', '${{ inputs.dry_run && \'--fake-model-if-present "$RUNNER_TEMP/fake.json"\' || \'\' }}'), "expression-in-run-text"],
+  "the toggle as an extra env variable on the driver step": [rep("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          FAKE: ${{ inputs.dry_run }}\n"), "driver-step-env-not-trimmed"],
+  "the writer step missing (the flag points at a file nobody writes)": [(t) => t.replace(/ {6}- name: Write the fake model script[\s\S]*?fake\.json"\n/, ""), "fake-file-no-writer"],
+  "the writer step with no if: (the file is written on every run, so a real run would use the fake)": [rep("        if: ${{ inputs.dry_run }}\n", ""), "fake-writer-not-gated-on-dry-run"],
+  "the writer step gated on the opposite (if: !inputs.dry_run)": [rep("        if: ${{ inputs.dry_run }}\n", "        if: ${{ !inputs.dry_run }}\n"), "fake-writer-not-gated-on-dry-run"],
+  "the writer step gated by always()": [rep("        if: ${{ inputs.dry_run }}\n", "        if: always()\n"), "fake-writer-not-gated-on-dry-run"],
+  "the writer step gated on something else (the actor)": [rep("        if: ${{ inputs.dry_run }}\n", "        if: ${{ github.actor != '' }}\n"), "fake-writer-not-gated-on-dry-run"],
+  "the writer step after the driver step": [(t) => { const w = t.match(/ {6}- name: Write the fake model script[\s\S]*?fake\.json"\n/)[0]; return t.replace(w, "").replace("      - name: Verify the list", w + "      - name: Verify the list"); }, "fake-file-written-after-driver"],
+  "the writer as the first step, before the actor check": [(t) => { const w = t.match(/ {6}- name: Write the fake model script[\s\S]*?fake\.json"\n/)[0]; return t.replace(w, "").replace("    steps:\n", "    steps:\n" + w); }, "fake-writer-before-actor-check"],
+  "the file also written by the driver step itself": [rep('run: env -i PATH="$PATH"', 'run: echo \'"happy"\' > "$RUNNER_TEMP/fake.json"; env -i PATH="$PATH"'), "fake-file-many-writers"],
+  "two steps write the file": [rep("      - name: Run the driver\n", "      - name: Write it again\n        run: echo '\"happy\"' > \"$RUNNER_TEMP/fake.json\"\n      - name: Run the driver\n"), "fake-file-many-writers"],
+  "the writer step holding the canary secret": [rep("        if: ${{ inputs.dry_run }}\n", "        if: ${{ inputs.dry_run }}\n        env:\n          K: ${{ secrets.CANARY_KEY }}\n"), "fake-writer-holds-secret"],
+  "the writer step with an expression in its run text": [rep("> \"$RUNNER_TEMP/fake.json\"", "> \"$RUNNER_TEMP/fake.json\" # ${{ inputs.slug }}"), "expression-in-run-text"],
+  "the writer writing something that is not a fake script (the real key slot value)": [rep(`'"happy"'`, `"$MODEL_API_KEY"`), "fake-writer-not-a-script"],
 };
 for (const [name, [mut, id]] of Object.entries(MUTATIONS)) {
   test(`PS-R17 the checker flags ${name} as ${id}`, () => {
@@ -133,6 +152,7 @@ const GROUPS = {
   "PS-R17 a trimmed env for the driver (env -i with PATH, HOME, locale and the key only; the step env is the key and the slug)": ["driver-step-env-not-trimmed", "driver-env-not-trimmed"],
   "PS-R17 deny rules for the metadata and private ranges for the code uid, before the driver step": ["no-deny-rules-before-driver", "deny-uid-not-code-uid"],
   "DRV-31 PS-R17 a fake-model canary dry-run input puts a canary secret in the key's slot": ["no-dry-run-input", "no-canary-in-key-slot"],
+  "DRV-73 a step before the driver writes the optional fake-model file under $RUNNER_TEMP only when inputs.dry_run is true, and the driver step passes --fake-model-if-present with that path (SPEC 13.6 decision 30)": ["no-fake-model-flag", "fake-file-no-writer", "fake-file-written-after-driver", "fake-file-many-writers", "fake-writer-before-actor-check", "fake-writer-not-gated-on-dry-run", "fake-writer-holds-secret", "fake-writer-not-a-script", "fake-file-path-not-runner-temp", "fake-model-flag-twice"],
 };
 const real = () => { assert.ok(existsSync(HOST_FILE), "hosts/github-actions.yml must exist (DRV-PR6)"); return readFileSync(HOST_FILE, "utf8"); };
 for (const [name, ids] of Object.entries(GROUPS)) {
@@ -142,6 +162,23 @@ for (const [name, ids] of Object.entries(GROUPS)) {
     assert.deepEqual(got, []);
   });
 }
+const OLD_DRIVER_RUN = 'run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"';
+const FLAG = ' --fake-model-if-present "$RUNNER_TEMP/fake.json"';
+test("DRV-73 the driver step is unchanged in shape beyond the flag: its run line minus the flag is exactly the line of before, and its env is still the key slot and the slug only", () => {
+  const t = real();
+  const line = t.split("\n").find((l) => l.includes("tools/mvp-driver.mjs run"));
+  assert.ok(line.includes("--fake-model-if-present"), "the driver line carries the flag");
+  assert.equal(line.replace(FLAG, "").trim(), OLD_DRIVER_RUN);
+  const driver = parseJobs(t).jobs.find((j) => j.name === "driver").steps.find((s) => s.includes("tools/mvp-driver.mjs run"));
+  assert.match(driver, /^\s+MODEL_API_KEY: \$\{\{ inputs\.dry_run && secrets\.CANARY_KEY \|\| secrets\.MODEL_API_KEY \}\}$/m);
+  assert.match(driver, /^\s+SLUG: \$\{\{ inputs\.slug \}\}$/m);
+  assert.equal([...driver.matchAll(/^ {10}([A-Z_]+):/gm)].length, 2, "exactly two env variables on the driver step");
+  assert.doesNotMatch(driver, /^\s+if:/m, "the driver step itself has no if: (the toggle is the earlier step)");
+});
+test("DRV-73 the reference host's driver line is that same pinned line (so the fixture and the real file cannot drift apart)", () => {
+  assert.equal(DRIVER_RUN.replace(FLAG, "").trim().replace(/^run: /, ""), OLD_DRIVER_RUN.replace(/^run: /, ""));
+  assert.ok(DRIVER_RUN.includes(FLAG.trim()));
+});
 test("PS-R17 hosts/github-actions.yml pins every action to a 40 character commit sha", () => {
   assert.deepEqual(findUnpinned(real()), []);
 });
