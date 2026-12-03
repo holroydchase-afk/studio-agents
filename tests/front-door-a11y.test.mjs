@@ -223,7 +223,7 @@ async function drive(e, { dark = false, zoom = false, reduce = false, axe = null
     if (count > measured) { for (let i = measured; i < count; i++) await snap(`card ${i + 1}`); measured = count; }
     const last = bubbles.nth(count - 1);
     const text = await last.innerText();
-    if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /^Pretend run finished|Paused|Partly|skip this one/im.test(text)) break;
+    if (/Start over/.test(text) && !(await page.getByText("Working on it").count()) && /^Your idea file is ready|Paused|Partly|too big for a first version/im.test(text)) break;
     let tapped = false;
     for (const n of ["Run it now", "That's right", "Looks right", "Yes", "Skip"]) {
       const b = last.getByRole("button", { name: n, exact: true });
@@ -234,8 +234,8 @@ async function drive(e, { dark = false, zoom = false, reduce = false, axe = null
   await page.waitForTimeout(3500);
   await snap("settled result");
   const motion = await page.evaluate(() => window.__motion);
-  // UX-R13: the result headline is now "Pretend run finished. No app was built."
-  const reached = (await page.getByText("Pretend run finished").count()) > 0;
+  // FDP-4: the result headline is now "Your idea file is ready" (was "Pretend run finished. No app was built.").
+  const reached = (await page.getByText("Your idea file is ready").count()) > 0;
   await ctx.close();
   return { snaps, motion, reached };
 }

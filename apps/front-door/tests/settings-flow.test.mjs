@@ -115,7 +115,8 @@ test("FDX-9 each settings card has 4 choices or fewer, the first (the default) i
       assert.equal(c.buttons.at(-1), USE_DEFAULTS, `${c.settingKey}: Use defaults is last`);
       assert.equal(c.buttons.filter((b) => b === USE_DEFAULTS).length, 1);
     }
-    assert.equal(c.primary, c.buttons[0], `${c.settingKey}: the default is first and is the primary`);
+    // FDP-6 (M6.2): on the output card "Use defaults and run" is the primary (and stays last); the other cards keep "first is primary".
+    assert.equal(c.primary, c.settingKey === "output" ? USE_DEFAULTS : c.buttons[0], `${c.settingKey}: the primary`);
     assert.equal(new Set(c.buttons).size, c.buttons.length, "no repeated choice");
     s = await tp.go(s, c.buttons[0]);
   }
@@ -139,7 +140,8 @@ test("FDX-9 an unbuilt choice is named as coming later in the text and has no bu
   const { flow } = await make(SET);
   const tp = tapper(flow);
   let s = await tp.go(await toRunNow(flow, tp, FULL), RUN_NOW);
-  assert.match(textOf(last(s)), /Coming later: Prototype first, then full app\./); // FDX-UX-R2 wording
+  // FDP-6: the output card no longer carries a "Coming later" line; the prototype-first choice just has no button.
+  assert.doesNotMatch(textOf(last(s)), /Coming later/);
   const output = last(s);
   s = await tp.go(s, "Full app");
   s = await tp.go(s, "Expo / React Native");
