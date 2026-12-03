@@ -77,9 +77,6 @@ const gone = (pid) => {
   try { process.kill(pid, 0); } catch { return true; }
   try { return /^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; }
 };
-const sleepSync = (ms) => spawnSync("sleep", [String(ms / 1000)]);
-const waitGone = (pid, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (gone(pid)) return true; sleepSync(50); } return gone(pid); };
-const readPid = (f) => { try { return Number(fs.readFileSync(f, "utf8")); } catch { return NaN; } };
 const walk = (dir, out = [], depth = 0) => {
   if (depth > 4) return out;
   let es; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }

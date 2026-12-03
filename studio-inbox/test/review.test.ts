@@ -44,8 +44,8 @@ function token43(): string {
 test('INB-R1 wrangler.toml explicitly disables observability and invocation logs (the token is in the URL path)', () => {
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8').replace(/^\s*#.*$/gm, '');
   assert.match(toml, /^\[observability\]\s*$/m, 'no [observability] block');
-  assert.match(toml, /^\[observability\]\s*\n(?:[^\[]*\n)?\s*enabled\s*=\s*false\s*$/m, 'observability.enabled is not explicitly false');
-  assert.match(toml, /^\[observability\.logs\]\s*\n(?:[^\[]*\n)?\s*invocation_logs\s*=\s*false\s*$/m, 'observability.logs.invocation_logs is not explicitly false');
+  assert.match(toml, /^\[observability\]\s*\n(?:[^[]*\n)?\s*enabled\s*=\s*false\s*$/m, 'observability.enabled is not explicitly false');
+  assert.match(toml, /^\[observability\.logs\]\s*\n(?:[^[]*\n)?\s*invocation_logs\s*=\s*false\s*$/m, 'observability.logs.invocation_logs is not explicitly false');
   assert.doesNotMatch(toml, /enabled\s*=\s*true/, 'something enables logging');
 });
 

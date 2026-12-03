@@ -175,6 +175,7 @@ test("SANDBOX-12 a slug with control characters is rejected and never echoed raw
     const r = nw(root, s);
     assert.equal(r.code, 2, `got ${r.code}`);
     noStack(r);
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.doesNotMatch(r.err, /[\x00-\x08\x0b-\x1f\x7f]/, "no raw control characters in stderr");
     assert.equal(r.err.trim().split("\n").length, 1);
   }
@@ -207,6 +208,7 @@ test("SANDBOX-14 new with --idea-file puts the idea text in README.md and never 
 test("SANDBOX-15 idea text with control characters is kept out of stdout and stderr", () => {
   const { root, base } = mk();
   const r = ok(nw(root, "esc-idea", ["--idea-file", ideaFile(base, "hello \x1b[2J\x07 world")]));
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.doesNotMatch(r.out + r.err, /[\x00-\x08\x0b-\x1f\x7f]/);
   assert.ok(!(r.out + r.err).includes("hello"));
 });

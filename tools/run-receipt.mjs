@@ -298,6 +298,7 @@ function stageText(x) {
   const cost = "cost_usd" in x ? `, ${x.cost_usd === null ? "cost not measured" : usd(x.cost_usd)}` : "";
   return { head: `${x.state}${model}${extra}`, cost };
 }
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const clean = (t) => String(t).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 
 function card(r, isBlind) {

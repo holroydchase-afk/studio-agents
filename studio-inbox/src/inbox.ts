@@ -21,6 +21,7 @@ const unknownKeys = (o: Record<string, unknown>, allowed: readonly string[]): bo
 const absent = (v: unknown): boolean => v === undefined;
 
 // Bad characters in text a model will read: C0/C1 controls (tab, newline and CR are fine), bidi controls, Unicode tag characters.
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (input sanitiser)
 const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 /** Empty once invisible format characters (zero-width and friends) and whitespace are gone. */
 const visiblyEmpty = (s: string): boolean => s.replace(/\p{Cf}/gu, '').trim() === '';

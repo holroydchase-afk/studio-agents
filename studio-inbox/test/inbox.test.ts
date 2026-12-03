@@ -5,7 +5,6 @@ import { PROJECTS, T0, words } from './helpers/rpc.ts';
 import type { Result } from '../src/types.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
-const HOUR = 60 * 60 * 1000;
 const MIN = 60 * 1000;
 
 async function setup(projects: readonly string[] = PROJECTS) {
