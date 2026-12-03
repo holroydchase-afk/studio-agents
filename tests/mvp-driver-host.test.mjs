@@ -44,7 +44,7 @@ const MUTATIONS = {
   "the key moved to the job env": [rep("    timeout-minutes: 60\n", "    timeout-minutes: 60\n    env:\n      MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}\n"), "secret-above-step-env"],
   "the key at workflow level": [rep("permissions:\n  contents: read\njobs:", "env:\n  MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}\npermissions:\n  contents: read\njobs:"), "secret-above-step-env"],
   "the key in the checkout step": [rep("          persist-credentials: false\n      - name: Deny", "          persist-credentials: false\n        env:\n          K: ${{ secrets.MODEL_API_KEY }}\n      - name: Deny"), "key-outside-driver-step"],
-  "the key not in the driver step's env": [rep("          MODEL_API_KEY: ${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}\n", ""), "key-not-in-driver-step-env"],
+  "the key not in the driver step's env": [rep("          MODEL_API_KEY: ${{ inputs.dry_run && (secrets.CANARY_KEY || 'canary-secret-not-set') || secrets.MODEL_API_KEY }}\n", ""), "key-not-in-driver-step-env"],
   "the key in the push job": [rep("          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n", "          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}\n"), "push-job-sees-key"],
   "EXPO_TOKEN in the driver step": [rep("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}\n"), "expo-token"],
   "another secret in the job": [rep("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          OTHER: ${{ secrets.SOME_OTHER_SECRET }}\n"), "other-secret"],
@@ -103,7 +103,7 @@ const MUTATIONS = {
   // dry run
   "no dry_run input": [rep("      dry_run:\n        description: Fake model, a canary secret in the slot of the key\n        required: true\n        type: boolean\n", ""), "no-dry-run-input"],
   "a dry_run input that is a string": [rep("        type: boolean", "        type: string"), "no-dry-run-input"],
-  "the canary not in the slot of the key": [rep("inputs.dry_run && secrets.CANARY_KEY || ", ""), "no-canary-in-key-slot"],
+  "the canary not in the slot of the key": [rep("inputs.dry_run && (secrets.CANARY_KEY || 'canary-secret-not-set') || ", ""), "no-canary-in-key-slot"],
   "the dry_run input not used for the slot": [rep("inputs.dry_run && ", ""), "no-canary-in-key-slot"],
   // DRV-73 the fake-model file (SPEC 13.6 decision 30)
   "the driver run text without --fake-model-if-present": [rep(' --fake-model-if-present "$RUNNER_TEMP/fake.json"', ""), "no-fake-model-flag"],
@@ -170,7 +170,7 @@ test("DRV-73 the driver step is unchanged in shape beyond the flag: its run line
   assert.ok(line.includes("--fake-model-if-present"), "the driver line carries the flag");
   assert.equal(line.replace(FLAG, "").trim(), OLD_DRIVER_RUN);
   const driver = parseJobs(t).jobs.find((j) => j.name === "driver").steps.find((s) => s.includes("tools/mvp-driver.mjs run"));
-  assert.match(driver, /^\s+MODEL_API_KEY: \$\{\{ inputs\.dry_run && secrets\.CANARY_KEY \|\| secrets\.MODEL_API_KEY \}\}$/m);
+  assert.match(driver, /^\s+MODEL_API_KEY: \$\{\{ inputs\.dry_run && \(secrets\.CANARY_KEY \|\| '[^']+'\) \|\| secrets\.MODEL_API_KEY \}\}$/m);
   assert.match(driver, /^\s+SLUG: \$\{\{ inputs\.slug \}\}$/m);
   assert.equal([...driver.matchAll(/^ {10}([A-Z_]+):/gm)].length, 2, "exactly two env variables on the driver step");
   assert.doesNotMatch(driver, /^\s+if:/m, "the driver step itself has no if: (the toggle is the earlier step)");

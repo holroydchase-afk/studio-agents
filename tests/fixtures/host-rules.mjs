@@ -316,6 +316,8 @@ export function hostPrivacyViolations(text) {
 
   // dry run: the canary in the slot of the key (DRV-31)
   if (!keySlot || !/inputs\.dry_run\b/.test(keySlot) || !/secrets\.\w*CANARY\w*/.test(keySlot) || !/secrets\.MODEL_API_KEY\b/.test(keySlot)) add("no-canary-in-key-slot");
+  // PS-R21: an empty canary secret must not fall through to the real key (`a && b || c` yields c when b is empty): a literal fallback inside the parentheses.
+  else if (!/inputs\.dry_run\s*&&\s*\(\s*secrets\.\w*CANARY\w*\s*\|\|\s*'[^']+'\s*\)\s*\|\|\s*secrets\.MODEL_API_KEY\b/.test(keySlot)) add("canary-falls-back-to-real-key");
 
   // confinement
   const before = driverJob && driverStep ? driverJob.steps.slice(0, driverJob.steps.indexOf(driverStep)).join("\n") : "";
@@ -431,7 +433,7 @@ jobs:
         run: printf '%s\\n' '"happy"' > "$RUNNER_TEMP/fake.json"
       - name: Run the driver
         env:
-          MODEL_API_KEY: \${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
+          MODEL_API_KEY: \${{ inputs.dry_run && (secrets.CANARY_KEY || 'canary-secret-not-set') || secrets.MODEL_API_KEY }}
           SLUG: \${{ inputs.slug }}
         run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list "$RUNNER_TEMP/commit.txt"
       - name: Verify the list and commit exactly it
