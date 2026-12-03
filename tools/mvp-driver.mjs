@@ -33,8 +33,16 @@
 // A staff-pm spec with `verdict: cut` ends the run as outcome "no" (receipt outcome_reason and INTAKE reason hold the cut's WHY). The build
 // lists each dependency in app/DEPENDENCIES.md as `name | reason` (run-receipt's --deps format); one in package.json with no line stops the run
 // (stop "dependencies-unexplained") before npm ci. mvp-gates must list exactly the eight gates; phone-proof is always written pending.
-// Not here (later PRs, see HANDOFF): the output scan and "already running" lock (PR4).
-import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+// Output scan (PR4): after every stage, after the web export and before the final write, every file under ideas/SLUG (but the idea's own
+// README.md and node_modules; dist/ by exact key only) and every stage reply and transcript is scanned with secret-patterns plus the exact
+// value of each held key. A hit deletes the file (a transcript or reply is never written), stops the run "secret-in-output" (partial
+// receipt, INTAKE finished partial) and the result's `commit` list is []. The CLI exits 1 for it (fail closed: a host must not commit).
+// One run per idea (PR4): a lock directory in the OS temp dir keyed by the idea's path (never in the sandbox, so it cannot be committed)
+// holds the pid; a second run refuses "already running" (exit 1). A lock whose pid is dead (a killed run) is cleared and the run goes on;
+// a lock whose pid is alive or unreadable is never broken.
+// Not here (later PRs, see HANDOFF): real GitHub io (PR5).
+import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -44,6 +52,7 @@ import { confinedTools, TOOL_DEFS } from "./mvp-confined-tools.mjs";
 import { settingsOf } from "./mvp-intake.mjs";
 import { STAGES } from "./pipeline-run.mjs";
 import { checkSpec } from "./check-spec.mjs";
+import { SECRET_LINE, joinedViews } from "./secret-patterns.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MARKER = ".mvp-sandbox.json";
@@ -164,6 +173,7 @@ export async function runDriver(opts = {}) {
   const ideasDir = join(root, "ideas");
   const ideaDir = join(ideasDir, slug);
   for (const d of [ideasDir, ideaDir]) { const s = lst(d); if (!s || s.isSymbolicLink() || !s.isDirectory()) throw refuse(`no idea named ${slug} in this sandbox's queue`); }
+  if (lockHeld(ideaDir)) throw refuse(`ideas/${slug} is already running`);
   const intakeFile = join(ideaDir, "INTAKE.json");
   const is = lst(intakeFile);
   const rec = is && is.isFile() && is.size < 65536 ? readJson(intakeFile) : null;
@@ -173,15 +183,18 @@ export async function runDriver(opts = {}) {
   const ledgerPath = join(ideaDir, "ledger.json");
   if (lst(ledgerPath) && !resume) throw refuse(`ideas/${slug} already has a run: pass --resume to continue it`);
 
-  const scratch = mkdtempSync(join(tmpdir(), "mvp-driver-"));
+  const releaseLock = acquireLock(ideaDir, slug);
+  let scratch;
   try {
+    scratch = mkdtempSync(join(tmpdir(), "mvp-driver-"));
     mkdirSync(join(scratch, "tmp"));
     return await drive();
   } catch (e) {
     if (e instanceof DriverError) throw e;
-    throw new DriverError(`the driver failed unexpectedly${e && e.code ? ` (${String(e.code).slice(0, 30)})` : ""}`, 1);
+    throw new DriverError("the driver failed unexpectedly", 1); // never e.code or e.message: either can hold the key
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    releaseLock();
   }
 
   async function drive() {
@@ -242,6 +255,27 @@ export async function runDriver(opts = {}) {
 
     let stop = null; // the machine reason the run ends on, or null
     const stopRun = async (reason) => { stop = stop ?? reason; await pr(["stop", "--ledger", ledgerPath, "--reason", reason]); };
+    // The output scan. scanTree deletes every file that holds a secret and says whether it found one.
+    const scanTree = () => {
+      let hit = false;
+      const walk = (dir, rel, exactOnly) => {
+        let names = [];
+        try { names = readdirSync(dir); } catch { return; }
+        for (const n of names) {
+          const p = join(dir, n);
+          const st = lst(p);
+          if (!st || st.isSymbolicLink()) continue;
+          if (st.isDirectory()) { if (n !== "node_modules") walk(p, `${rel}${n}/`, exactOnly || n === "dist"); continue; }
+          if (!st.isFile() || (rel === "" && n === "README.md")) continue;
+          let text = "";
+          try { text = readFileSync(p).subarray(0, SCAN_BYTES).toString("utf8"); } catch { continue; }
+          if (leaks(text, modelKeys, exactOnly)) { hit = true; try { rmSync(p, { force: true }); } catch { /* best effort */ } }
+        }
+      };
+      walk(ideaDir, "", false);
+      return hit;
+    };
+    const leakedStop = async () => { await stopRun("secret-in-output"); return stop; };
     let started = rec.status === "started";
     let artifact = "";
     const post = readJson(join(runDir, "post-build.json"));
@@ -292,20 +326,22 @@ export async function runDriver(opts = {}) {
     };
 
     let tripped = null;
+    const egress = egressGuard({ hosts: [...hosts], transport: transport ?? defaultTransport });
     const wrapped = async (req) => {
       const g = guard();
       if (g) { tripped = tripped ?? g; throw new Error("the run is stopping"); }
-      let host = null;
-      try { host = new URL(req.url).hostname; } catch { host = null; }
-      if (!host || !hosts.has(host)) throw new Error("that host is not a provider host in the stages file");
-      return (transport ?? defaultTransport)(req);
+      return egress(req);
     };
+
+
 
     const oneStage = async (name) => {
       const g = guard() || (spent(led) > maxTotalUsd ? "cost-cap" : null);
       if (g) { await stopRun(g); return g; }
       if (led.stages[name].state === "pending") {
         if (name === "build" && !readJson(ledgerPath)?.evidence?.red) {
+          // QA-R6: a tests-pre that wrote no test file has not done test-first; do not call the card built.
+          if (!hasTests(ideaDir)) { await stopRun("no-tests"); return stop; }
           const p = await pr(["prove", "red", "--ledger", ledgerPath, "--root", ideaDir, "--", ...TEST_COMMAND]);
           if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
         }
@@ -317,7 +353,14 @@ export async function runDriver(opts = {}) {
       try {
         res = await runStage({ stagesConfig: sc, stage: name, task: taskFor(name), tools: guardedTools(), transport: wrapped, now, env, adapters });
       } catch { await stopRun(`${name}-error`); return stop; }
-      writeFileSync(join(runDir, `${name}.jsonl`), `${res.transcript.map((x) => JSON.stringify(x)).join("\n")}\n`);
+      // Scan before anything of the model's reply is written: a leaking reply or transcript is never put on disk.
+      const replyText = strs([res.transcript, res.final, res.receipt]).join("\n");
+      let replyLeak = leaks(replyText, modelKeys, false);
+      // DRV-18: a staff-pm "cut" whose WHY holds the held key is still a "no" (the key is redacted out of every file, the card shows the
+      // standard reason). Only that case, and only when nothing is left that looks like a secret once the key is taken out.
+      if (replyLeak && name === "staff-pm" && isCut(res.final) && !leaks(redact(replyText), modelKeys, false)) replyLeak = false;
+      if (scanTree() || replyLeak) return leakedStop();
+      writeFileSync(join(runDir, `${name}.jsonl`), redact(`${res.transcript.map((x) => JSON.stringify(x)).join("\n")}\n`));
       if (tripped) { await stopRun(tripped); return stop; }
       const block = redact(res.final).trim() ? redact(res.final) : `(no final text: the ${name} stage ended with ${res.stop})`;
       const blockFile = join(runDir, `${name}.block.md`);
@@ -396,6 +439,7 @@ export async function runDriver(opts = {}) {
         const a = isObj(out) ? out.artifact : "";
         artifact = typeof a === "string" && a.length <= 300 && !/[\r\n]/.test(a) ? redact(a) : "";
       } catch (e) { await stopRun(stopWord(e)); return stop; }
+      if (scanTree()) return leakedStop();
       const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", join(ideaDir, "gates.json")]);
       const gj = readJson(join(ideaDir, "gates.json"));
       const shaped = isObj(gj) && Array.isArray(gj.gates) && gj.gates.length === GATE_NAMES.length
@@ -431,6 +475,9 @@ export async function runDriver(opts = {}) {
 
     // ---- the end: gates.json, then receipt.json, then INTAKE.json finished ----
     async function finalize() {
+      // The last scan, before gates, receipt or INTAKE are written.
+      let leaked = scanTree() || stop === "secret-in-output";
+      if (leaked && stop !== "secret-in-output") { stop = "secret-in-output"; await pr(["stop", "--ledger", ledgerPath, "--reason", "secret-in-output"]); }
       if (!lst(join(ideaDir, "gates.json"))) writeJson(join(ideaDir, "gates.json"), pendingGates("not run: the run stopped before the checks"));
       const depsFile = join(runDir, "dependencies.txt");
       const r = await tool("run-receipt.mjs", ["--ledger", ledgerPath, "--elapsed-min", elapsedMin().toFixed(2), "--gates", join(ideaDir, "gates.json"), "--idea", slug, ...(lst(depsFile) && stop !== "dependencies-unexplained" ? ["--deps", depsFile] : []), "--json"]);
@@ -449,15 +496,123 @@ export async function runDriver(opts = {}) {
         outcome = "no";
         outcomeReason = oneLine(safe !== why || !safe.trim() ? "the staff PM cut this idea" : safe, 200);
       }
-      const receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
+      let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
+      if (leaks(JSON.stringify(receipt, null, 2), modelKeys, false)) {
+        leaked = true;
+        stop = "secret-in-output";
+        receipt = { outcome: "partial", outcome_reason: "a secret was found in the output", stopped: true, stop_reason: "secret-in-output", target, artifact: "" };
+        outcome = "partial";
+        outcomeReason = receipt.outcome_reason;
+      }
       writeJson(join(ideaDir, "receipt.json"), receipt);
       if (started) {
         const f = await tool("mvp-intake.mjs", ["queue", "finish", slug, "--root", root, "--outcome", outcome, ...(outcome === "complete" ? [] : ["--reason", oneLine(outcome === "no" ? outcomeReason : reason ?? outcomeReason, 200)])]);
         if (f.status !== 0) throw new DriverError(`the queue record could not be finished: ${firstLine(f, "mvp-intake failed")}`, 1);
       }
-      return { outcome, stopped, stop_reason: reason };
+      const finalStopped = leaked ? true : stopped;
+      const finalReason = leaked ? "secret-in-output" : reason;
+      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked ? [] : commitList() };
+    }
+    function commitList() {
+      const out = [];
+      const walk = (dir, rel) => {
+        let names = [];
+        try { names = readdirSync(dir); } catch { return; }
+        for (const n of names.sort()) {
+          const p = join(dir, n);
+          const st = lst(p);
+          if (!st || st.isSymbolicLink()) continue;
+          if (st.isDirectory()) { if (!(rel === "" && n === "run") && n !== "node_modules") walk(p, `${rel}${n}/`); continue; }
+          if (st.isFile() && !/\.(tmp|lock|pid)$/.test(n)) out.push(`ideas/${slug}/${rel}${n}`);
+        }
+      };
+      walk(ideaDir, "");
+      return out;
     }
   }
+}
+
+const isCut = (text) => { try { const sp = checkSpec(String(text)).spec; return !!sp && sp.verdict === "cut"; } catch { return false; } };
+const SCAN_BYTES = 4 * 1024 * 1024;
+const strs = (v, out = []) => {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) strs(x, out);
+  else if (isObj(v)) for (const x of Object.values(v)) strs(x, out);
+  return out;
+};
+// True when the text holds a held key (exact, or with its whitespace taken out) or matches a secret pattern, one line or joined lines.
+// exactOnly: a generated bundle (dist/) is only checked for the held keys, since minified code trips the line patterns.
+function leaks(text, keys, exactOnly) {
+  const t = String(text);
+  if (keys.some((k) => t.includes(k))) return true;
+  if (keys.some((k) => k.length >= 8 && t.replace(/\s+/g, "").includes(k))) return true;
+  if (exactOnly) return false;
+  const lines = t.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (SECRET_LINE.some((re) => re.test(lines[i]))) return true;
+    for (const [v] of joinedViews(lines, i)) if (SECRET_LINE.some((re) => re.test(v))) return true;
+  }
+  return false;
+}
+
+function hasTests(ideaDir) {
+  const walk = (d, depth) => {
+    let names = [];
+    try { names = readdirSync(d); } catch { return false; }
+    for (const n of names) {
+      const st = lst(join(d, n));
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isFile() && n.endsWith(".test.mjs")) return true;
+      if (st.isDirectory() && depth < 4 && walk(join(d, n), depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(join(ideaDir, "test"), 0);
+}
+
+// Wraps a transport: a request to a host that is not in `hosts` (or whose URL carries credentials or does not parse) is refused by
+// throwing a one-line Error BEFORE the inner transport is called. `.sent` lists the hosts actually sent to.
+export function egressGuard({ hosts, transport }) {
+  const allowed = new Set([...hosts].map((h) => String(h).toLowerCase()));
+  const sent = [];
+  const guarded = async (req) => {
+    let host = null;
+    try { const u = new URL(req && req.url); host = u.username || u.password ? null : u.hostname.toLowerCase(); } catch { host = null; }
+    if (!host || !allowed.has(host)) throw new Error("that host is not a provider host in the stages file");
+    if (!sent.includes(host)) sent.push(host);
+    return transport(req);
+  };
+  guarded.sent = sent;
+  return guarded;
+}
+
+// One run per idea. The lock is a directory in the OS temp dir named by a hash of the idea's path (nothing in the sandbox).
+function lockPath(ideaDir) { return join(tmpdir(), `mvp-driver-${createHash("sha256").update(resolve(ideaDir)).digest("hex").slice(0, 24)}.lock`); }
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true; // unreadable: treat as held, never break it
+  try { process.kill(pid, 0); return true; } catch (e) { return !(e && e.code === "ESRCH"); }
+}
+function lockHeld(ideaDir) {
+  const lp = lockPath(ideaDir);
+  if (!lst(lp)) return false;
+  let pid = Number.NaN;
+  try { pid = Number(readFileSync(join(lp, "pid"), "utf8").trim()); } catch { pid = Number.NaN; }
+  return pidAlive(pid);
+}
+function acquireLock(ideaDir, slug) {
+  const lp = lockPath(ideaDir);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      mkdirSync(lp);
+      writeFileSync(join(lp, "pid"), `${process.pid}\n`);
+      return () => { try { rmSync(lp, { recursive: true, force: true }); } catch { /* best effort */ } };
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw refuse("could not take the run lock");
+      if (lockHeld(ideaDir)) throw refuse(`ideas/${slug} is already running`);
+      try { rmSync(lp, { recursive: true, force: true }); } catch { throw refuse("could not clear a stale run lock"); } // its run was killed
+    }
+  }
+  throw refuse(`ideas/${slug} is already running`);
 }
 
 function pendingGates(detail) {
@@ -492,6 +647,7 @@ export async function main(argv, deps = {}) {
       root: flags.root, slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
       target: flags.target, ...deps,
     });
+    if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);
     process.stdout.write(r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})\n` : `${r.outcome}\n`);
     return 0;
   } catch (e) {

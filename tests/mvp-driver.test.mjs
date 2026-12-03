@@ -45,7 +45,7 @@ const stoppedRun = (r, res, reason) => {
 test("DRV-6 API: runDriver resolves { outcome, stopped, stop_reason } and a complete run has stop_reason null", async () => {
   const r = rig();
   const res = await r.run();
-  assert.deepEqual(Object.keys(res).sort(), ["outcome", "stop_reason", "stopped"]);
+  assert.deepEqual(Object.keys(res).sort(), ["commit", "outcome", "stop_reason", "stopped"]);
   assert.equal(res.outcome, "complete");
   assert.equal(res.stopped, false);
   assert.equal(res.stop_reason, null);
