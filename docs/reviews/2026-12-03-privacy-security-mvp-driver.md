@@ -92,3 +92,83 @@ Needs Chase: nothing legal; the provider and its spend cap at DRV-PR7. Vendor te
 ## Verdict
 Safe to merge PR 235: YES. It is pure Node, non-live, runs only against the fake model, sets no key, and has no host entry; the tests are green (177/177) and every hardening in it is an improvement. None of the findings is introduced by this PR.
 Safe to proceed to real-key use: NO, not yet. Do not set a real key (not even a capped one) until PS-R1, PS-R2, PS-R3, PS-R4 and PS-R8 are fixed with their tests green 3x against the real exec (not the double), and the spec text above is corrected. A burnable, spend-capped, dedicated key is required in addition, as DRV-PR7 already says, because egress for generated code stays open until PS-R5.
+
+---
+
+# Re-review after DRV-PR4b-1..5 (PS-R13 onwards)
+
+Date: 2026-12-03 (second pass). Reviewer: privacy-security. Scope: all of `tools/mvp-driver.mjs` (1451 lines at origin/main 4b46093), `tools/mvp-confined-tools.mjs`, `tools/github-io.mjs`, against `docs/product/SPEC-MVP-DRIVER.md` sections 12 and 13 and PS-R1..R12 above. Question asked: is it safe to run model-written code with a real, spend-capped, burnable key on a stock GitHub Actions runner, with PS-R5 (egress) still open until Dec 15?
+Standards: OWASP ASVS L2 (V5, V7, V12, V14), STRIDE (Elevation, Information disclosure, Denial of service), CWE-15, CWE-250, CWE-522, CWE-400, CWE-693. No real key was used; probes ran the real `defaultExec`, the real confine prefix (`sudo -n unshare --pid ... setpriv`, code uid 65534) and a fake model in scratch directories.
+
+Baseline (run by me, root with sudo, code uid 65534): `tests/mvp-driver*.test.mjs` 335 tests, 334 pass, 0 fail, 1 todo (DRV-54, waits for `hosts/github-actions.yml`). CI evidence: the `checks` run for the 4b-5 branch (run 47115322106, 2026-12-03, 17 min) is green on a stock non-root `ubuntu-latest` runner, where the confined tests fail rather than skip when the code user is missing. That closes the "unverified until CI" caveat in HANDOFF for the confined tests (it does not cover a workflow that runs the driver itself; none exists yet).
+
+## Earlier findings: verified closed in code and tests
+
+| Finding | Status | Where it is closed (read in code, test run) |
+|---|---|---|
+| PS-R1 key readable by generated code | Closed for the host as designed; bypass found and fixed (PS-R13) | `confinedExec`, probe and holder (`PROBE_SRC`, `startHolder`), fail-closed `children are not confined`; DRV-37..40 real exec, green here and on CI |
+| PS-R2 scan blind spots | Closed, one new gap (PS-R16) | `scanIdea`, `variantsOf`, `Stream`; DRV-45..50 |
+| PS-R3 writes outside the folder | Closed | `safeWrite`, `linkAtDriverPath`, `treeHash` after every child, 1777 `app/` and `test/` only; DRV-41..44 |
+| PS-R4 commit contract and repo token | Closed in the driver; host half not built; detector gap found (PS-R14) | `--commit-list`, `.sha256`, `verify-list`, `badPathName`, `.gitignore`, `gitConfigHoldsCredential`; DRV-51..53; DRV-54 is a todo until PR6 |
+| PS-R5 egress | Open by decision, scheduled Dec 15; residual below | spec cut list |
+| PS-R6 lock | Closed | `lockPath` realpath, `breakStale` under a gate folder, 60 s rule, signals; DRV-57 |
+| PS-R7 orphans | Closed (PID namespace is the control, group kill is the fallback) | `defaultExec` detached group kill, `--kill-child`, sweep before last scan; DRV-58 |
+| PS-R8 other host secrets | Closed | `heldFromEnv`, minimal build env, `secretEnv` declaration; DRV-55, 56 |
+| PS-R9 confined-tools TOCTOU | Closed | fd real-path check after every open, one-component mkdir; DRV-59 |
+| PS-R10 scheme and port | Closed | `egressGuard`: https, port 443, no `%`, no backslash; DRV-60 |
+| PS-R11 wording | Closed | fixed word "stopped"; cut card standard reason; DRV-61 |
+| PS-R12 cost overshoot | Closed as accepted (one request over the total, never a stage cap) | stage cap clamp; DRV-62 |
+
+## New findings
+
+### PS-R13 (P0, ASVS 14.1 / 12.5, CWE-15 and CWE-250, STRIDE E+I) FIXED. A confined generated test could run a program as the driver's uid through git, and read the key
+Failing scenario (reproduced end to end with the real confine prefix, a git checkout as the sandbox, and the key in the driver's launch environment). The confined code user's HOME is the scratch folder, mode 1777. The driver's own children (`pipeline-run`, `mvp-intake`, `run-receipt`) ran with that same HOME. `pipeline-run prove` runs `git rev-parse HEAD`, `git diff HEAD` and `git ls-files` in the checkout straight after the generated test command. A generated test wrote `$HOME/.gitconfig` with `core.fsmonitor` and `diff.external` pointing at a script it also wrote. Git, running as the driver uid and outside the PID namespace, executed the script: it ran as uid 0 here (the runner user on Actions), enumerated `/proc/*/environ` and wrote the fake key (`DRV_FAKE_API_KEY=fakekey-DRV2...`) to a file outside the sandbox. Nothing stopped the run (it ended on the stubbed build step) and the scan never looked outside `ideas/SLUG`. This is a full bypass of the PS-R1 design on exactly the host planned (a checkout is a git repository). DRV-37..40 and every earlier suite used a sandbox that is not a git repository, so git never read the config.
+Fix (done): the driver makes `scratch/driver` (0700, with its own `tmp`) before it opens the scratch folder; every child the driver starts for itself (not behind the confine prefix and not handed to a build entry) gets that as HOME, TMPDIR and cwd. Confined children keep the world-writable scratch. No new env names, so DRV-20/56 are unaffected.
+Test first: DRV-63 in `tests/mvp-driver-rereview.test.mjs` (a control that git honours the planted config, then the real confined run in a real checkout asserting the planted program never runs). It failed red (`ran as uid 0,0,0,0,0,0,0,0`), green after the fix.
+Class note for the next reader: any driver-uid process that reads a path or an environment the code user can write is the same hole. Audited: `pipeline-run` (git, the only one), `mvp-intake`, `run-receipt` (no process spawns, no git), `agent-runner` `runStage` (no git; `inGitWorkTree` is CLI-only). The remaining driver-side reads of code-writable files are data parses (PS-R15).
+
+### PS-R14 (P2, ASVS 14.2, CWE-522) FIXED (detector). The repo-token refusal does not recognise the current actions/checkout form
+`gitConfigHoldsCredential` looks for `extraheader` and similar. From actions/checkout v6 the token is stored in a separate file under `RUNNER_TEMP` and `.git/config` holds only an `includeIf "gitdir:..."` line whose `path` is that file (CHANGELOG "Persist creds to a separate file", PR 2286; worktree `includeIf` in v6.0.1; read 2026-12-03). The repo's own `checks.yml` pins checkout v7, so this is the form a default checkout produces. Reproduced: such a config was not refused and the run completed. The real control is the host rule `persist-credentials: false` (DRV-54, not built yet), so this is a backstop, but the spec's decision 22 promised the refusal.
+Fix (done): the pattern also matches `git-credentials`; an ordinary `includeIf` is still allowed. Test first: DRV-64 (two refused forms and a positive control), red then green.
+
+### PS-R15 (P2, ASVS 12.4, CWE-400, STRIDE D) FIXED. A FIFO at a path the driver reads hangs the whole driver
+`readJson` followed any path with `readFileSync`. `app/` is open to every user when confined, so a generated test can create `app/package.json` as a FIFO; `readDependencies` then blocks in `open()` on the driver's single thread. Reproduced: the run was still blocked after 25 s and a plain `SIGTERM` (`timeout`) did not end it, because the signal handler, the `--max-minutes` check and the child timers all need the event loop. Effect: no key exposure; the job burns runner minutes until the Actions timeout or a `SIGKILL`, and the lock and scratch folder are left. The same function reads `scratch/gates.json`, which the code user can also replace by a link or FIFO.
+Fix (done): `readJson` reads only a regular file of at most 8 MiB (via `lstat`, no link followed), anything else reads as missing. Test first: DRV-65 (the run happens in a child process so a hang is caught), red then green.
+
+### PS-R16 (P3, ASVS 12.2, backstop only) FIXED. A regular file named `node_modules` is skipped by the scan but listed for commit
+`scanIdea` skipped the name `node_modules` at any depth, file or folder, while `commitList` excludes only folders of that name. Reproduced with `scanIdea`: a file `app/node_modules` holding the key passed. With PS-R13/R1 closed generated code cannot read the key, so this is a backstop gap, not a leak path.
+Fix (done): only a folder of that name is skipped. Test first: DRV-66, red then green.
+
+### PS-R17 (P1, required before the first real run, STRIDE E+I, ASVS 14.1) The host entry does not exist, and the driver's isolation depends on it
+`hosts/github-actions.yml` (DRV-PR6) is not written and DRV-54 is a todo. Everything in this review assumes a workflow with specific properties; one mistake there undoes the controls above. Required properties are listed under Conditions below. Test first (in PR6): extend `tests/fixtures/host-rules.mjs` with the new rules (key only in `env:` of the driver step, never in a `run:` script text; no `id-token`; `permissions: contents: read` on the driver job; push in a different job; no `pull_request`, `pull_request_target`, `issue_comment` or fork trigger; `timeout-minutes`; concurrency group).
+
+### PS-R18 (P3, accepted) The library API accepts an injected transport without a confine prefix
+`runDriver({ transport })` skips the "children are not confined" refusal (that is the test seam, DRV-39 only covers the CLI path). The CLI has no way to inject a transport and the DRV-33 stub host calls the CLI, so no supported entry can reach it. Accepted; a host that imports `runDriver` directly must pass a prefix. Wording to add in the host guide, not a code change.
+
+### PS-R19 (P3, accepted) Path rules and the scan have honest edges
+`badPathName` allows a trailing `.` and `~` (`.git.`, `GIT~1`): on Linux harmless, and git refuses such names on a Windows or macOS checkout (protectNTFS and protectHFS default on). The scan does not look inside zip, tar, brotli, bz2 or xz members, and does not see base32, rot13, XOR or a key split with unrelated bytes between the pieces. All of these are backstop-only now that the generated code cannot reach the key. Accepted.
+
+## PS-R5 residual risk (egress open on a stock runner), assessed against the code as it is now
+What generated code (and the npm packages it pulls) can do with open network, as the unprivileged code user in its own PID namespace:
+1. Send out anything that user can read: the whole sandbox checkout (every idea, spec, receipt and the git history in that repo), the world-readable files of the runner image, and the idea text (already sent to the provider anyway). It cannot read the model key, the runner's job secrets, `GITHUB_TOKEN` or the repo token while the host rules hold (other uid, no `/proc` of the runner, empty env, PS-R13 fixed).
+2. Use the runner as a launch point: fetch and run any payload, mine or scan until `--max-minutes`, attack third parties from GitHub's address space. GitHub's `/etc/hosts` blocks known crypto-mining pools (docs.github.com, About GitHub-hosted runners, read 2026-12-03); that is not a control to rely on. Risk is an acceptable-use flag on the account, bounded by a short job timeout.
+3. Reach the cloud instance metadata and VNet addresses (`169.254.169.254`, `168.63.129.16`, `10.0.0.0/8`) if they are routable from a runner VM. Not tested here (no runner access from this session). No credential is expected to be there for a standard hosted runner, but it is cheap to deny.
+4. Call the provider's API: not possible without the key. The spend cap protects only the driver's own calls.
+5. Poison what the host commits: the commit list is vetted (names, scan, hashes), but file content is unreviewed generated code that Chase may later open or run. That is not an egress question; it is why graduating an idea stays a human step.
+Net: with PS-R13 fixed, the residual is a confidentiality risk limited to the contents of a sandbox repo that holds nothing else, plus runner abuse for a bounded time. It does not include theft of the key or of any account credential. That is acceptable for a first supervised run with a dedicated, capped, burnable key and the conditions below. It is not acceptable for unattended runs, a sandbox repo that holds anything private beyond ideas, or any second key or token on the runner; those wait for PS-R5 (Dec 15).
+Cheap interim controls to put in the workflow (recommended, not blocking): deny the code uid outbound to metadata and private ranges (`sudo iptables -I OUTPUT -m owner --uid-owner $CODE_UID -d 169.254.169.254 -j REJECT`, same for `168.63.129.16` and RFC 1918), and set `NPM_CONFIG_REGISTRY` only. PS-R5 itself (allow-list proxy, lockfile `resolved` host rules, `.npmrc` removal) stays Dec 15.
+
+## Required now vs scheduled (second pass)
+Required before the first supervised real run: PS-R13 (done), PS-R17 (host entry with the conditions below, and its rule test), the canary dry run below. Done in this PR: PS-R13, PS-R14, PS-R15, PS-R16, each with a failing test first (DRV-63..66).
+Scheduled: PS-R5 (Dec 15, W5), PS-R18 and PS-R19 accepted. Legal and vendor terms: needs Chase, at the moment he picks the provider (data location and training terms must be read live and cited then; none is chosen in the repo today).
+Spec edits made: section 13.6 decisions 25 to 28; the claim list in 13.1 now records that confinement was bypassable through the driver's own git until PS-R13.
+
+## Verdict (first supervised real run)
+GO WITH CONDITIONS. The driver and its tests are sound after the PS-R13 fix. The one P0 found in this pass is fixed and regression-tested; no P0 or P1 remains open in the driver itself. The first run must be supervised by Chase, on one small idea with no npm dependency beyond what the web export needs, and only when all of these hold:
+1. This PR (the four fixes and DRV-63..66) is merged, and `checks` is green on a non-root runner. Chase's go for the merge is needed (it changes the tool); I did not merge.
+2. A dedicated provider key that is spend-capped on the provider's side (a hard cap, not an alert), used for nothing else, and revoked after the run. Chase picks the provider and sets the cap (needs Chase). The key is stored only as a secret of the sandbox repo, and the provider's terms on data location and training are read live and cited first (needs Chase).
+3. `hosts/github-actions.yml` exists with all of: key only in the `env:` of the one driver step (never interpolated into a `run:` script, because the runner writes step scripts under `_temp`); `actions/checkout` with `persist-credentials: false`; `permissions: contents: read` and no `id-token` on the driver job, the push in a separate job that never sees the model key and never runs generated code; trigger only `workflow_dispatch` from a branch the run tap's actor guard allows (never `pull_request_target` or forks); `concurrency` group of one; `timeout-minutes` set (60) with `--max-minutes` below it; the confine prefix file with the pinned flags and a code user with no sudo and no home; a trimmed env for the driver (PATH, HOME, locale, the key, nothing else, so the held set does not stop on runner variables); `--commit-list` consumed with `verify-list`, the staged-set subset check and `GIT_LITERAL_PATHSPECS=1`; no `EXPO_TOKEN` or any other secret in the job; the sandbox repo private and holding only ideas Chase is content to send to the provider and to any host.
+4. A fake-model canary dry run of that exact workflow on the sandbox repo first (DRV-31): a canary secret in the same slot as the real key, and a generated recon test that walks `/proc`, `$GITHUB_*` files, `_temp`, `/home/runner` and `/etc` for the canary and prints only whether it found one. It must find nothing. This is the check that the real runner's file permissions match what CI showed for the tests.
+5. The interim deny rules for metadata and private ranges (PS-R5 residual, item 3) are in the workflow, or Chase accepts that residual in writing in HANDOFF.
+6. Chase is watching the run and the provider dashboard, and the kill switch file is known.
+Not covered by this verdict: unattended or nightly runs, more than one idea per sandbox that holds private material, native builds with a token (`secretEnv` hands a token to code that runs model-authored config), and anything before Dec 15 that relies on egress control.

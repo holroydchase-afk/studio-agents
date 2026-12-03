@@ -18,6 +18,8 @@
 //     exec        async ({ file, args, cwd, env }) -> { status, stdout, stderr }. The ONLY way any child process starts (pipeline-run,
 //                 mvp-intake, run-receipt, mvp-gates, the test command, npm ci, the web export): argv array, no shell, a scrubbed env
 //                 (PATH, a scratch HOME, locale, TMPDIR and nothing else, never the model key). Default: a spawn with no shell.
+//                 The driver's own children get a HOME and TMPDIR only the driver can enter; children that run generated code get the scratch HOME
+//                 the code user can write (PS-R13: git, run by pipeline-run, reads $HOME/.gitconfig).
 //     transport   agent-runner's transport for every model request (default: the runner's fetch). Wrapped: a host that is not a
 //                 provider host of the stages file is refused before sending, and the kill switch and the clock are read before every call.
 //     tools       optional ({ dir }) => { read_file, write_file, list_dir }; default the confined tools over ideas/SLUG, with the
@@ -115,7 +117,10 @@ const usage = (m) => new DriverError(m, 2);
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const lst = (p) => { try { return lstatSync(p); } catch { return null; } };
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
+// PS-R15: only a regular file of sane size is read (a FIFO a generated test planted would block the whole event loop, so no timer or signal
+// handler could run; a link is not followed). Anything else reads as "not there".
+const JSON_CAP = 8 * 1024 * 1024;
+const readJson = (p) => { try { const st = lstatSync(p); if (!st.isFile() || st.size > JSON_CAP) return null; return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
 
 // PS-R4 / DRV-53: the names a commit list may hold. Letters, digits and . _ - / plus ( ) [ ] @ + ~ (real Expo and npm names: (tabs)/, [id].tsx,
 // +not-found.tsx, @scope; decision 20), no empty, "." or ".." component, none that starts with ":" (git pathspec magic) or "-" (an option), and
@@ -341,6 +346,7 @@ export async function runDriver(opts = {}) {
 
   const releaseLock = acquireLock(ideaDir, slug);
   let scratch;
+  let driverHome;
   const cleanup = () => {
     if (scratch) { try { rmSync(scratch, { recursive: true, force: true }); } catch { /* files the code user made may not be ours to remove */ } }
     releaseLock();
@@ -354,6 +360,15 @@ export async function runDriver(opts = {}) {
   try {
     scratch = mkdtempSync(join(tmpdir(), "mvp-driver-"));
     mkdirSync(join(scratch, "tmp"));
+    // PS-R13: the driver's OWN children (pipeline-run, whose `prove` runs git in the checkout; mvp-intake; run-receipt) get a HOME and TMPDIR that
+    // only the driver can enter. The scratch folder is the CONFINED code's HOME and is open to every user (below), so a generated test could plant
+    // $HOME/.gitconfig (core.fsmonitor, diff.external) and have git run its program as the driver's uid, outside the confinement. Made before
+    // the scratch folder is opened, 0700, inside a sticky folder, so no other user can replace it.
+    driverHome = join(scratch, "driver");
+    mkdirSync(driverHome, { mode: 0o700 });
+    mkdirSync(join(driverHome, "tmp"), { mode: 0o700 });
+    chmodSync(driverHome, 0o700);
+    chmodSync(join(driverHome, "tmp"), 0o700);
     // The scratch dir is the confined children's HOME and TMPDIR: the code user must be able to use it. It holds nothing but their scratch.
     if (confined) for (const d of [scratch, join(scratch, "tmp")]) chmodSync(d, 0o1777);
     return await drive();
@@ -395,8 +410,10 @@ export async function runDriver(opts = {}) {
     const rj = (p) => { linkCheck(); return readJson(p); };
 
     // ---- children: every one through exec, argv only, a scrubbed env ----
-    const childEnv = (extra = {}) => {
-      const e = { PATH: typeof env.PATH === "string" && env.PATH ? env.PATH : "/usr/local/bin:/usr/bin:/bin", HOME: scratch, TMPDIR: join(scratch, "tmp") };
+    // own = a child of the driver itself (never runs generated code): HOME and TMPDIR the code user cannot reach (PS-R13). Every other child
+    // (behind the confine prefix or handed to a build entry) gets the scratch folder, the code user's HOME.
+    const childEnv = (extra = {}, own = false) => {
+      const e = { PATH: typeof env.PATH === "string" && env.PATH ? env.PATH : "/usr/local/bin:/usr/bin:/bin", HOME: own ? driverHome : scratch, TMPDIR: join(own ? driverHome : scratch, "tmp") };
       for (const k of Object.keys(env)) if (k === "LANG" || k.startsWith("LC_")) e[k] = String(env[k]);
       for (const [k, v] of Object.entries(extra)) if (typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))) e[k] = v;
       return e;
@@ -404,9 +421,10 @@ export async function runDriver(opts = {}) {
     const cexec = confined ? confinedExec({ prefix: confinePrefix, exec }) : exec;
     // behind: this child can run generated code, so it goes behind the confine prefix (when there is one).
     // trusted: the driver's own queue tool, which legitimately writes outside ideas/SLUG; the outside hash is taken again after it.
-    const run = async (file, args, { cwd = scratch, extra, behind = false, trusted = false } = {}) => {
+    const run = async (file, args, { cwd, extra, behind = false, trusted = false } = {}) => {
       let r;
-      const e = childEnv(extra);
+      const e = childEnv(extra, !behind);
+      cwd = cwd ?? (behind ? scratch : driverHome);
       linkCheck();
       if (trusted) outsideCheck();
       // QA-R4: sudo copies the whole command line into SUDO_COMMAND, so a held key must never be in argv or in the env words.
@@ -995,10 +1013,10 @@ export function scanIdea(ideaDir, matcher, readme) {
     let list = [];
     try { list = readdirSync(dir); } catch { return; }
     for (const n of list) {
-      if (n === "node_modules") continue;
       const p = join(dir, n);
       const st = lst(p);
       if (!st) continue;
+      if (n === "node_modules" && st.isDirectory()) continue; // PS-R16: only a FOLDER of that name is skipped; a file called node_modules is listed, so it is scanned
       const r = rel ? `${rel}/${n}` : n;
       names.push({ rel: r, abs: p });
       if (st.isDirectory()) walk(p, r);
@@ -1281,7 +1299,7 @@ function pendingGates(detail) {
 // A checkout that kept the repo token (actions/checkout with persist-credentials true writes an extraheader, or a url with the token, into
 // .git/config) leaves it where generated code can read it. The driver refuses such a sandbox before request 1 and writes nothing; the host's
 // rule is persist-credentials: false. A config with no credential in it is fine. A .git/config that cannot be read is not guessed at.
-const GIT_CREDENTIAL = /extraheader|authorization\s*[:=]|x-access-token|^\s*\[credential\b|\/\/[^\s/@]+:[^\s/@]+@|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|^\s*(?:password|token)\s*=/im;
+const GIT_CREDENTIAL = /extraheader|git-credentials|authorization\s*[:=]|x-access-token|^\s*\[credential\b|\/\/[^\s/@]+:[^\s/@]+@|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|^\s*(?:password|token)\s*=/im;
 function gitConfigHoldsCredential(root) {
   const f = join(root, ".git", "config");
   const st = lst(f);
