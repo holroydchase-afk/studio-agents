@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lintDir = path.join(root, 'templates/lint');
@@ -184,13 +184,25 @@ function jobBlock(name) {
   return next >= 0 ? rest.slice(0, next) : rest;
 }
 
-test('LINT-11: repo lints itself via the shared config with zero errors', { skip: skipEslint }, () => {
+test('LINT-11: repo lints itself via the shared config (plus only the documented front-door ignore) with zero errors', { skip: skipEslint }, () => {
   needEslint();
   const rootCfg = fs.readFileSync(path.join(root, 'eslint.config.mjs'), 'utf8');
   assert.match(rootCfg, /templates\/lint\/eslint\.config\.mjs/);
-  const code = rootCfg.split('\n').filter((l) => !/^\s*(\/\/.*)?$/.test(l)).join('\n');
-  assert.match(code, /^export \{ default \} from '\.\/templates\/lint\/eslint\.config\.mjs';\s*$/);
-  assert.doesNotMatch(code, /rules\s*:|plugins\s*:|files\s*:|ignores\s*:/, 'root config must have no rules of its own');
+  // The root config is the shared config plus exactly one documented ignore: apps/front-door is its own
+  // package (its own TypeScript setup, checked by front-door.yml). No other ignore, rule, plugin or files entry.
+  return import(pathToFileURL(path.join(root, 'eslint.config.mjs')).href + `?t=${Date.now()}`).then(async (rootMod) => {
+    const shared = (await import(pathToFileURL(configSrc).href)).default;
+    const sharedArr = Array.isArray(shared) ? shared : [shared];
+    const cfg = rootMod.default;
+    assert.ok(Array.isArray(cfg), 'root config must export an array');
+    assert.deepEqual(cfg[0], { ignores: ['apps/front-door/**'] }, 'the only root-level entry allowed is the front-door ignore');
+    assert.deepEqual(cfg.slice(1), sharedArr, 'root config must otherwise be exactly the shared config');
+    const code = rootCfg.split('\n').filter((l) => !/^\s*(\/\/.*)?$/.test(l)).join('\n');
+    assert.doesNotMatch(code, /rules\s*:|plugins\s*:|files\s*:/, 'root config must have no rules of its own');
+    assert.equal((code.match(/ignores\s*:/g) || []).length, 1, 'exactly one ignores entry');
+    lintRepo();
+  });
+  function lintRepo() {
   const bin = path.join(lintDir, 'node_modules/.bin/eslint');
   assert.ok(fs.existsSync(bin), 'templates/lint/node_modules/.bin/eslint missing');
   let out; let status = 0;
@@ -199,6 +211,7 @@ test('LINT-11: repo lints itself via the shared config with zero errors', { skip
   const res = JSON.parse(out);
   assert.equal(res.reduce((n, r) => n + r.errorCount, 0), 0);
   assert.ok(res.length > 0, 'eslint linted no files');
+  }
 });
 
 test('LINT-12: .nvmrc major matches the node-version in checks.yml and lint.yml', () => {
