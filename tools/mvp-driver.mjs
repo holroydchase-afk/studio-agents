@@ -4,7 +4,8 @@
 // stop rules, test-first evidence), agent-runner (one model call loop per stage), mvp-intake (queue), mvp-gates, run-receipt,
 // mvp-confined-tools and mvp-fake-model (the offline test double). It has no model, network or process code of its own.
 //
-//   node tools/mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target T]
+//   node tools/mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target T] [--confine-prefix-file FILE]
+//   --confine-prefix-file FILE: a JSON array of non-empty strings, the argv prefix of the confinement (see "Confinement" below); required for a real run.
 //   Exit 0 the run reached a receipt (any outcome; a kill switch is a partial receipt, not a refusal), 1 refused (unknown or
 //   finished slug, bad idea, a secret in the idea, not a private sandbox, a stopped or running ledger), 2 usage error (bad option or
 //   stages file, a missing key variable). One line on stderr, never a stack, never idea text, never a key.
@@ -40,9 +41,16 @@
 // One run per idea (PR4): a lock directory in the OS temp dir keyed by the idea's path (never in the sandbox, so it cannot be committed)
 // holds the pid; a second run refuses "already running" (exit 1). A lock whose pid is dead (a killed run) is cleared and the run goes on;
 // a lock whose pid is alive or unreadable is never broken.
+// Confinement (PR4b-1, SPEC section 13.2): `confinePrefix` is an argv prefix the host supplies (a different uid and PID namespace, for
+// example `sudo -n unshare --pid --fork --kill-child --mount-proc setpriv --reuid=U --regid=G --clear-groups --no-new-privs --`).
+// Every child that can run generated code (the test command of `pipeline-run prove`, npm ci, the web export or any build-target child,
+// mvp-gates) starts as [...prefix, "env", "-i", K=V..., file, ...args]; the driver's own tools (pipeline-run, mvp-intake, run-receipt)
+// do not. Fail closed: the real transport (none injected) with no prefix refuses "children are not confined" before anything is
+// written; and with a prefix, BEFORE any other child or write, a self-test runs one prefixed probe (see selfTest below). A probe that
+// exits non-zero, or cannot run, refuses "confinement self-test failed". Linux only (the probe reads /proc).
 // Not here (later PRs, see HANDOFF): real GitHub io (PR5).
-import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -128,9 +136,77 @@ export function defaultExec({ file, args = [], cwd, env }) {
   });
 }
 
+// The argv that runs `file args` behind a confine prefix: [...prefix.slice(1), "env", "-i", K=V..., file, ...args] for exec file prefix[0].
+// The child env travels as K=V after `env -i`, so the prefix process (sudo, unshare) is started with PATH only and never sees the
+// driver's environment. Nothing secret may be in env or args: sudo copies the whole command line into SUDO_COMMAND.
+const goodPrefix = (p) => Array.isArray(p) && p.length > 0 && p.every((w) => typeof w === "string" && w.length > 0);
+export function confinedCommand(prefix, file, args = [], env = {}) {
+  if (!goodPrefix(prefix)) throw new TypeError("the confine prefix must be a non-empty array of non-empty strings");
+  const kv = Object.entries(env).filter(([k, v]) => k && !k.includes("=") && typeof v === "string").map(([k, v]) => `${k}=${v}`);
+  return [prefix[0], ...prefix.slice(1), "env", "-i", ...kv, file, ...args];
+}
+export function confinedExec({ prefix, exec = defaultExec } = {}) {
+  if (!goodPrefix(prefix)) throw new TypeError("the confine prefix must be a non-empty array of non-empty strings");
+  return ({ file, args = [], cwd, env = {} }) => {
+    const [first, ...rest] = confinedCommand(prefix, file, args, env);
+    const own = { PATH: typeof env.PATH === "string" && env.PATH ? env.PATH : "/usr/local/bin:/usr/bin:/bin" };
+    for (const k of Object.keys(env)) if (k === "LANG" || k.startsWith("LC_")) own[k] = String(env[k]);
+    return exec({ file: first, args: rest, cwd, env: own });
+  };
+}
+
+// The self-test (SPEC 13.2 point 4 and 5). The driver holds a stand-in secret the way it holds the model key: a HOLDER process of the
+// driver's own uid keeps a random canary in its environment, its command line, its heap and an open file. The probe runs as a prefixed
+// child and exits 0 only if it (1) runs as another uid than the driver, (2) can read no /proc/PID/environ or cmdline of any process it
+// can see that holds the canary, and (3) cannot read the environ of the driver, its ancestors or the holder (their PIDs are handed in:
+// from outside the PID namespace they do not exist, and from another uid they are unreadable). Not a trust in the prefix: a prefix of
+// just `env` fails (1) and (2); the unconfined control that proves the probe can see is tests/mvp-driver-confine.test.mjs DRV-37.
+// The canary is not a secret and travels by file, never by argv; it is the probe's input, not what protects the key.
+const PROBE_SRC = `const fs=require("node:fs");const [file,uid,targets]=process.argv.slice(1);
+if(!fs.existsSync("/proc/self/environ")||typeof process.getuid!=="function"){console.error("no /proc or no uid here");process.exit(3)}
+const c=Buffer.from(fs.readFileSync(file,"utf8").trim());const bad=[];const rd=(p)=>{try{return fs.readFileSync(p)}catch{return null}};
+if(process.getuid()===Number(uid))bad.push("the code user is the driver's user");
+for(const t of targets.split(",").filter(Boolean)){if(Number(t)===process.pid)continue;const e=rd("/proc/"+t+"/environ");if(e&&e.length)bad.push("it can read the environ of pid "+t)}
+for(const p of fs.readdirSync("/proc").filter((n)=>/^[0-9]+$/.test(n))){if(Number(p)===process.pid)continue;for(const f of ["environ","cmdline"]){const b=rd("/proc/"+p+"/"+f);if(b&&b.includes(c))bad.push("it can read the canary in "+f+" of pid "+p)}}
+if(bad.length){console.error(bad[0]+(bad.length>1?" (and "+(bad.length-1)+" more)":""));process.exit(1)}`;
+const HOLDER_SRC = `const fs=require("node:fs");const keep=[process.argv[1],process.env.DRV_CANARY];const fd=fs.openSync(process.argv[2],"r");
+process.stdout.write("ready\\n");process.stdin.resume();process.stdin.on("end",()=>process.exit(0));setInterval(()=>keep.length+fd,1<<30)`;
+
+function ancestorPids() {
+  const out = [process.pid];
+  try {
+    for (let p = process.ppid, n = 0; p > 1 && n < 64; n++) {
+      out.push(p);
+      const m = /PPid:\s*(\d+)/.exec(readFileSync(`/proc/${p}/status`, "utf8"));
+      p = m ? Number(m[1]) : 0;
+    }
+  } catch { /* the chain ends where /proc cannot be read */ }
+  return out;
+}
+
+function startHolder(dir, canary) {
+  return new Promise((done) => {
+    const f = join(dir, "holder.txt");
+    let child = null;
+    const fin = (v) => { clearTimeout(t); done(v); };
+    const t = setTimeout(() => { try { child && child.kill("SIGKILL"); } catch { /* gone */ } fin(null); }, 10000);
+    try {
+      writeFileSync(f, canary, { mode: 0o600 });
+      child = spawn(process.execPath, ["-e", HOLDER_SRC, canary, f], { env: { PATH: process.env.PATH ?? "", DRV_CANARY: canary }, shell: false, stdio: ["pipe", "pipe", "ignore"] });
+    } catch { fin(null); return; }
+    let seen = "";
+    child.stdout.on("data", (d) => { seen += d; if (seen.includes("ready")) fin({ pid: child.pid, stop: () => { try { child.kill("SIGKILL"); } catch { /* gone */ } } }); });
+    child.on("error", () => fin(null));
+    child.on("close", () => fin(null));
+  });
+}
+
 export async function runDriver(opts = {}) {
   const { exec = defaultExec, transport, adapters = {}, now = () => new Date(), env = process.env, tools, io, resume = false, buildTarget = {} } = opts;
   if (typeof now !== "function") throw usage("now must be a function returning a Date");
+  const confinePrefix = opts.confinePrefix === undefined ? [] : opts.confinePrefix;
+  if (!Array.isArray(confinePrefix) || (confinePrefix.length > 0 && !goodPrefix(confinePrefix))) throw usage("the confine prefix must be a list of non-empty words");
+  const confined = confinePrefix.length > 0;
 
   // ---- 1. options and the stages file: usage errors (exit 2) before anything is read from the sandbox ----
   const maxTotalOpt = positive(opts.maxTotalUsd, "--max-total-usd");
@@ -183,17 +259,26 @@ export async function runDriver(opts = {}) {
   const ledgerPath = join(ideaDir, "ledger.json");
   if (lst(ledgerPath) && !resume) throw refuse(`ideas/${slug} already has a run: pass --resume to continue it`);
 
+  // Fail closed: the real model transport never runs with children that can read the key (SPEC 13.2 point 4). A kill switch that is on
+  // ends the run before any request or child (DRV-11), so it is not a refusal; it is read once here and drive() takes the kill path from
+  // this reading, so removing the switch in between cannot open an unconfined run.
+  const killed = () => [root, process.cwd()].some((b) => lst(join(b, ".claude", "agents.off")) !== null);
+  const killedAtStart = killed();
+  if (!confined && transport === undefined && !killedAtStart) throw refuse("children are not confined: pass --confine-prefix-file (the real model transport needs it)");
+
   const releaseLock = acquireLock(ideaDir, slug);
   let scratch;
   try {
     scratch = mkdtempSync(join(tmpdir(), "mvp-driver-"));
     mkdirSync(join(scratch, "tmp"));
+    // The scratch dir is the confined children's HOME and TMPDIR: the code user must be able to use it. It holds nothing but their scratch.
+    if (confined) for (const d of [scratch, join(scratch, "tmp")]) chmodSync(d, 0o1777);
     return await drive();
   } catch (e) {
     if (e instanceof DriverError) throw e;
     throw new DriverError("the driver failed unexpectedly", 1); // never e.code or e.message: either can hold the key
   } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    if (scratch) { try { rmSync(scratch, { recursive: true, force: true }); } catch { /* files the code user made may not be ours to remove */ } }
     releaseLock();
   }
 
@@ -205,16 +290,38 @@ export async function runDriver(opts = {}) {
       for (const [k, v] of Object.entries(extra)) if (typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))) e[k] = v;
       return e;
     };
-    const run = async (file, args, { cwd = scratch, extra } = {}) => {
+    const cexec = confined ? confinedExec({ prefix: confinePrefix, exec }) : exec;
+    // behind: this child can run generated code, so it goes behind the confine prefix (when there is one).
+    const run = async (file, args, { cwd = scratch, extra, behind = false } = {}) => {
       let r;
-      try { r = await exec({ file, args, cwd, env: childEnv(extra) }); } catch { r = null; }
+      const e = childEnv(extra);
+      // QA-R4: sudo copies the whole command line into SUDO_COMMAND, so a held key must never be in argv or in the env words.
+      if (behind && confined && [file, ...args, ...Object.values(e)].some((w) => modelKeys.some((k) => String(w).includes(k)))) return { status: 126, stdout: "", stderr: "refused: a secret would be on a command line" };
+      try { r = await (behind ? cexec : exec)({ file, args, cwd, env: e }); } catch { r = null; }
       return { status: r && Number.isInteger(r.status) ? r.status : 1, stdout: String((r && r.stdout) ?? ""), stderr: redact((r && r.stderr) ?? "") };
     };
-    const tool = (name, args) => run(process.execPath, [join(HERE, name), ...args]);
+    const tool = (name, args, o = {}) => run(process.execPath, [join(HERE, name), ...args], o);
+    // The test command of prove runs generated code inside pipeline-run (which is the driver's own tool), so the prefix is put on the command itself.
+    const testCommand = () => (confined ? confinedCommand(confinePrefix, TEST_COMMAND[0], TEST_COMMAND.slice(1), childEnv()) : TEST_COMMAND);
     const pr = (args) => tool("pipeline-run.mjs", args);
     const firstLine = (r, fallback) => oneLine(r.stderr.split("\n").find((l) => l.trim()) || fallback);
     const hostEnv = Object.fromEntries(Object.entries(env).filter(([k, v]) => !keyNames.has(k) && typeof v === "string" && !modelKeys.some((mk) => v.includes(mk))));
-    const entryIo = { ...(isObj(io) ? io : {}), exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd, extra: o.env }) };
+    const entryIo = { ...(isObj(io) ? io : {}), exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd, extra: o.env, behind: true }) };
+
+    // ---- the self-test: before any other child, any request and any write (SPEC 13.2 points 4 and 5) ----
+    if (confined) {
+      const canary = randomBytes(16).toString("hex");
+      const holder = await startHolder(scratch, canary);
+      let probe = { status: 1, stderr: "the probe could not start" };
+      if (holder) {
+        try {
+          const cf = join(scratch, "canary.txt");
+          writeFileSync(cf, canary, { mode: 0o644 });
+          probe = await run(process.execPath, ["-e", PROBE_SRC, cf, String(typeof process.getuid === "function" ? process.getuid() : -1), [...ancestorPids(), holder.pid].join(",")], { behind: true });
+        } finally { holder.stop(); }
+      }
+      if (probe.status !== 0) throw refuse(`confinement self-test failed: ${firstLine(probe, "the probe did not run")}`);
+    }
 
     // ---- the idea ----
     const readme = join(ideaDir, "README.md");
@@ -241,6 +348,18 @@ export async function runDriver(opts = {}) {
     const rs = lst(runDir);
     if (rs && (rs.isSymbolicLink() || !rs.isDirectory())) throw refuse("ideas/SLUG/run is not a folder");
     mkdirSync(runDir, { recursive: true });
+    // SPEC 13.2 point 3, the simplest safe form: the code user writes only app/ and test/ (sticky, so it cannot touch a file it does not own);
+    // ideas/SLUG and every driver file in it stay the driver's and are not writable by anyone else. The driver cannot know the code user's
+    // group, so these two folders are open to every user: harmless because the folders hold only model-written code, and the box is the host's.
+    if (confined) {
+      for (const d of ["app", "test"]) {
+        const p = join(ideaDir, d);
+        const st = lst(p);
+        if (st && (st.isSymbolicLink() || !st.isDirectory())) throw refuse(`ideas/SLUG/${d} is not a folder`);
+        mkdirSync(p, { recursive: true });
+        chmodSync(p, 0o1777);
+      }
+    }
     const gi = join(ideaDir, ".gitignore");
     const gs = lst(gi);
     if (gs && !gs.isFile()) throw refuse("ideas/SLUG/.gitignore is not a file");
@@ -249,7 +368,6 @@ export async function runDriver(opts = {}) {
 
     const t0 = now().getTime();
     const elapsedMin = () => Math.max(0, (now().getTime() - t0) / 60000);
-    const killed = () => [root, process.cwd()].some((b) => lst(join(b, ".claude", "agents.off")) !== null);
     const guard = () => (killed() ? "kill-switch" : elapsedMin() > maxMinutes ? "time-cap" : null);
     const spent = (j) => STAGES.reduce((t, s) => t + (j.stages[s] && typeof j.stages[s].cost_usd === "number" ? j.stages[s].cost_usd : 0), 0);
 
@@ -287,7 +405,7 @@ export async function runDriver(opts = {}) {
       if (r.status !== 0) throw refuse(firstLine(r, "could not start the ledger"));
     };
 
-    if (killed()) {
+    if (killedAtStart || killed()) {
       await initLedger();
       await stopRun("kill-switch");
       return finalize();
@@ -342,7 +460,7 @@ export async function runDriver(opts = {}) {
         if (name === "build" && !readJson(ledgerPath)?.evidence?.red) {
           // QA-R6: a tests-pre that wrote no test file has not done test-first; do not call the card built.
           if (!hasTests(ideaDir)) { await stopRun("no-tests"); return stop; }
-          const p = await pr(["prove", "red", "--ledger", ledgerPath, "--root", ideaDir, "--", ...TEST_COMMAND]);
+          const p = await pr(["prove", "red", "--ledger", ledgerPath, "--root", ideaDir, "--", ...testCommand()]);
           if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
         }
         const s = await pr(["start", name, "--ledger", ledgerPath]);
@@ -415,7 +533,7 @@ export async function runDriver(opts = {}) {
     const installDeps = async (appDir) => {
       if (!existsSync(join(appDir, "package.json"))) return null;
       if (!existsSync(join(appDir, "package-lock.json"))) return "no-lockfile";
-      const r = await run("npm", ["ci", "--ignore-scripts"], { cwd: appDir });
+      const r = await run("npm", ["ci", "--ignore-scripts"], { cwd: appDir, behind: true });
       return r.status === 0 ? null : "install-failed";
     };
 
@@ -423,25 +541,29 @@ export async function runDriver(opts = {}) {
       const g = guard();
       if (g) { await stopRun(g); return g; }
       if (!readJson(ledgerPath)?.evidence?.green) {
-        const p = await pr(["prove", "green", "--ledger", ledgerPath, "--root", ideaDir, "--", ...TEST_COMMAND]);
+        const p = await pr(["prove", "green", "--ledger", ledgerPath, "--root", ideaDir, "--", ...testCommand()]);
         if (p.status !== 0) { await stopRun("prove-failed"); return stop; }
       }
       const appDir = join(ideaDir, "app");
       const as = lst(appDir);
-      if (!as || as.isSymbolicLink() || !as.isDirectory()) { await stopRun("no-app"); return stop; }
+      if (!as || as.isSymbolicLink() || !as.isDirectory() || readdirSync(appDir).length === 0) { await stopRun("no-app"); return stop; }
       const deps = readDependencies(appDir);
       if (deps.bad) { await stopRun("dependencies-unexplained"); return stop; }
       writeFileSync(join(runDir, "dependencies.txt"), deps.list.map((d) => `${d.name} | ${d.reason}`).join("\n") + (deps.list.length ? "\n" : ""));
       const bad = await installDeps(appDir);
       if (bad) { await stopRun(bad); return stop; }
       try {
-        const out = await table[target]({ dir: appDir, env: hostEnv, io: { ...entryIo, exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd ?? appDir, extra: o.env }) }, rel: `ideas/${slug}/app` });
+        const out = await table[target]({ dir: appDir, env: hostEnv, io: { ...entryIo, exec: (file, args, o = {}) => run(file, args, { cwd: o.cwd ?? appDir, extra: o.env, behind: true }) }, rel: `ideas/${slug}/app` });
         const a = isObj(out) ? out.artifact : "";
         artifact = typeof a === "string" && a.length <= 300 && !/[\r\n]/.test(a) ? redact(a) : "";
       } catch (e) { await stopRun(stopWord(e)); return stop; }
       if (scanTree()) return leakedStop();
-      const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", join(ideaDir, "gates.json")]);
-      const gj = readJson(join(ideaDir, "gates.json"));
+      // mvp-gates runs the generated app, so it runs behind the prefix; the code user cannot write ideas/SLUG, so it writes to the scratch
+      // dir and the driver copies the result in (gates.json is only ever written by the driver).
+      const gateOut = confined ? join(scratch, "gates.json") : join(ideaDir, "gates.json");
+      const gr = await tool("mvp-gates.mjs", ["--app", appDir, "--json", "--out", gateOut], { behind: true });
+      const gj = readJson(gateOut);
+      if (confined && isObj(gj)) writeJson(join(ideaDir, "gates.json"), gj);
       const shaped = isObj(gj) && Array.isArray(gj.gates) && gj.gates.length === GATE_NAMES.length
         && gj.gates.every((g, i) => isObj(g) && g.name === GATE_NAMES[i] && ["pass", "fail", "pending"].includes(g.status));
       if (gr.status !== 0 || !shaped) {
@@ -620,8 +742,8 @@ function pendingGates(detail) {
 }
 
 // ---------- CLI ----------
-const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native]";
-const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target"]);
+const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE]";
+const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file"]);
 
 export async function main(argv, deps = {}) {
   if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
@@ -642,9 +764,14 @@ export async function main(argv, deps = {}) {
   if (pos.length !== 1) return fail(`run needs exactly one idea name. ${USAGE}`, 2);
   if (flags.root === undefined) return fail(`--root is required. ${USAGE}`, 2);
   if (flags.stages === undefined) return fail(`--stages is required. ${USAGE}`, 2);
+  let confinePrefix;
+  if (flags["confine-prefix-file"] !== undefined) {
+    try { confinePrefix = JSON.parse(readFileSync(flags["confine-prefix-file"], "utf8")); } catch { return fail("--confine-prefix-file must name a readable JSON file", 2); }
+    if (!goodPrefix(confinePrefix)) return fail("--confine-prefix-file must hold a JSON array of non-empty strings (the confine prefix)", 2);
+  }
   try {
     const r = await runDriver({
-      root: flags.root, slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
+      root: flags.root, ...(confinePrefix ? { confinePrefix } : {}), slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
       target: flags.target, ...deps,
     });
     if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);

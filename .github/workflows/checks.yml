@@ -19,6 +19,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
           npm init -y >/dev/null && npm i playwright@1.63.0 && npx playwright install --with-deps chromium
           echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+      - name: Code user for the confined driver tests (DRV-37 to DRV-40)
+        # The confined tests run a real probe as another uid in its own PID namespace and FAIL, never skip, without it.
+        # Hosted runners give passwordless sudo, so `sudo -n unshare` and `setpriv` need no sudoers change. The user has no
+        # login, no home and no sudo rights; node (setup-node) and /tmp are world-readable, which is all the probe needs.
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin mvpcode
+          echo "MVP_CODE_UID=$(id -u mvpcode)" >> "$GITHUB_ENV"
+          echo "MVP_CODE_GID=$(id -g mvpcode)" >> "$GITHUB_ENV"
+          sudo -n unshare --pid --fork --kill-child --mount-proc setpriv --reuid="$(id -u mvpcode)" --regid="$(id -g mvpcode)" --clear-groups --no-new-privs -- id -u
       - name: Plugin, templates and scripts
         run: bash tests/check.sh
   supabase-starter:
