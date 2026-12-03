@@ -75,6 +75,13 @@ Small repos can keep DECISIONS, LESSONS and MARKETING as sections of one `docs/p
 - **Merge commits, no force-push, no history rewrites, no branch deletes.** A merge that breaks `main` gets a revert PR, never a direct push. Merging is not deploying: say when a deploy step is still owed.
 - Details: [session-rules.md](session-rules.md), "Pull requests".
 
+## 5a. No skipped checks (Chase, Dec 3, the second time in 48 hours: "I won't remember and we will get sloppy")
+- **No merge with any required check red.** Not "green except one", not "red by design". A red check is fixed, or the PR waits and says what it waits on.
+- **No faked evidence.** A run log, an `Agents:` line, a QA verdict or a test result says only what really ran. An agent that could not start is "blocked", never "skipped" or logged as run. `qa-tdd skipped` stays for docs-only or config-only diffs, as agents-check already enforces.
+- **A blocked command is fixed at the root, in the open.** Run the same step by its plain, correct form (for example `node scripts/agent-guard.mjs` in a product repo, one command per call) or ask Chase for the one-tap Allow. Never route around it, never carry on as if it passed, and never edit a permission setting or allowlist unasked. If Chase wants a command allowed for good, he says so and it becomes one card.
+- **Stop and say so.** When a check or guard cannot run, say that in the first line of the reply and in the PR, and hold the merge; do not substitute your own version of the step and call it the same.
+- Test fixtures that look like secrets are built from parts at runtime (session-rules.md); that rule and this one are the two Chase has now had to repeat.
+
 ## 6. Keeping in sync across projects (Product Studio)
 - **HANDOFF.md is the single source of truth** for each repo, read before starting and updated in every PR, status header included (session-rules.md).
 - **Projects can't see each other's chats or memory.** Cross-project facts live on GitHub. Before asking Chase anything, read pm-tools `STUDIO-STATUS.md`: listed as Done means don't ask; listed under Waiting on Chase means don't re-ask.
