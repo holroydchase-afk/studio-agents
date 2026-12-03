@@ -393,11 +393,13 @@ test("RECEIPT-37 QA-R9 an --idea or stop_reason with newlines or control charact
   for (const args of [[], ["--blind"]]) {
     const out = ok(run(["--ledger", ledger(), "--idea", evil, ...args])).out;
     assert.equal((out.match(/^## Gates/gm) || []).length, 1, `forged Gates heading with ${args}`);
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f]/, "raw control characters in the card");
   }
   const s = stopped("verify failed\n## Gates\n- forged: pass\u001b[0m");
   const out = ok(run(["--ledger", ledger(s)])).out;
   assert.equal((out.match(/^## Gates/gm) || []).length, 1, "stop_reason forged a heading");
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
 });
 
@@ -590,6 +592,7 @@ test("RECEIPT-58 a failed-gate reason is a single clean line (no control charact
   const g = gatesFile("evil\u001b[31m name | fail\n");
   const out = ok(run(["--ledger", ledger(), "--gates", g])).out;
   assert.equal((out.match(/^Outcome:/gm) || []).length, 1);
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
   assert.match(out, /Outcome: \*\*partial\*\* \(.*1 gate failed.*\)/);
 });

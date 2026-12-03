@@ -6,6 +6,7 @@
 // Plain Node, no network, no model, no files and no processes: pure functions plus injected I/O (the runner's io).
 // The secret patterns are imported from secret-patterns.mjs (pure, browser-safe), never copied. Idea text is never logged or echoed.
 import { SECRET_LINE } from "./secret-patterns.mjs";
+import { checkSettingsObject, settingsSection } from "./idea-settings.mjs";
 
 export const STATES = ["queued", "specifying", "building", "checking", "done", "partial", "no"];
 const TERMINAL = new Set(["done", "partial", "no"]);
@@ -21,8 +22,10 @@ const SMALLER = "A one-screen version of this idea that keeps everything on this
 const NOT_THERE = "it needs more than a first version can do";
 
 // ---- text helpers ----
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
-const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
+const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const PHONE_CLAIM = /runs?\s+on\s+(?:a\s+)?phones?/gi;
 const clean = (s) => String(s).replace(ANSI, "").replace(/\r\n?|\u2028|\u2029/g, "\n").replace(/\t/g, " ").replace(CTRL, "");
 const line = (s) => clean(s).replace(/\s+/g, " ").trim();
@@ -344,10 +347,15 @@ export function githubQueueRunner({ io } = {}) {
   let queue = Promise.resolve();
   // io contract: writeFile(path, text), readFile(path) -> text or null, exists(path) -> boolean, and optionally
   // createFile(path, text) -> false only if the file already existed; true or undefined means created (exclusive create, like fs "wx").
-  const submitOne = async (ideaText) => {
-    if (typeof ideaText !== "string" || !ideaText.trim() || new TextEncoder().encode(ideaText).length > MAX_BYTES) throw new Error("submit needs the idea text");
-    if (secretIn(ideaText)) throw new Error("the idea looks like it holds a key or password");
-    const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [, ""])[1];
+  const submitOne = async (given, options) => {
+    if (typeof given !== "string" || !given.trim() || new TextEncoder().encode(given).length > MAX_BYTES) throw new Error("submit needs the idea text");
+    if (secretIn(given)) throw new Error("the idea looks like it holds a key or password");
+    // submit(text, { settings }): the picked settings (codes, see tools/idea-settings.mjs) become a "## Settings" section after the idea.
+    // Without settings the file is the text byte for byte. A bad value is refused before anything is written.
+    const picked = checkSettingsObject(options && typeof options === "object" ? options.settings : undefined);
+    if (picked.error) throw new Error(picked.error);
+    const ideaText = picked.settings ? `${given.trimEnd()}\n\n${settingsSection(picked.settings)}\n` : given;
+    const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [undefined, ""])[1];
     let base = slugOf(title);
     if (base.length < 3 || RESERVED.has(base)) base = `idea-${hash(title).toString(16).padStart(8, "0")}`;
     for (let n = 1; n < 1000; n++) {
@@ -399,9 +407,9 @@ export function githubQueueRunner({ io } = {}) {
     return { state: idx >= 0 ? STAGE_MAP[STAGES[idx]] : "queued" };
   };
   return {
-    submit(ideaText) {
+    submit(ideaText, options) {
       // One submit at a time in this process; createFile (when io has it) makes it safe across processes too.
-      const run = queue.then(() => submitOne(ideaText));
+      const run = queue.then(() => submitOne(ideaText, options));
       queue = run.catch(() => {});
       return run;
     },
@@ -409,7 +417,7 @@ export function githubQueueRunner({ io } = {}) {
     async result(id) {
       const st = await statusOf(id);
       if (st.unreadable || !TERMINAL.has(st.state)) return null;
-      if (st.state === "no") return noCard({ reason: st.reason });
+      if (st.state === "no") return { ...noCard({ reason: st.reason }), dependencies: [] };
       const rc = await json(id, "receipt.json");
       if (rc.value === undefined) {
         if (st.state === "done") return null;

@@ -61,12 +61,12 @@ const SECRET_LINE = [
   R("google-api-key", /AIza[0-9A-Za-z_-]{35}/),
   R("gitlab-token", /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/),
   R("huggingface-token", /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/),
-  R("url-password", /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:\/@"'<>]+:[^\s:\/@"'<>]{6,}@[^\s]/), // user:password@host
+  R("url-password", /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:/@"'<>]+:[^\s:/@"'<>]{6,}@[^\s]/), // user:password@host
   R("jwt", /(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/),
 ];
 // built output is minified, so the loose keyword rule would trip on code: bare token shapes plus an inlined EXPO_PUBLIC secret
 // Expo inlines EXPO_PUBLIC_ values and drops the name, so a key-named string literal of 16+ key characters counts too
-const DIST_LINE = [...SECRET_LINE.slice(1), R("expo-public-secret", /EXPO_PUBLIC_\w{0,64}(KEY|TOKEN|SECRET|PASSWORD)\w{0,64}["']?\s*[:=]\s*["']?[^\s"']{8,}/i), R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+\/=.-]{16,}["']/i)];
+const DIST_LINE = [...SECRET_LINE.slice(1), R("expo-public-secret", /EXPO_PUBLIC_\w{0,64}(KEY|TOKEN|SECRET|PASSWORD)\w{0,64}["']?\s*[:=]\s*["']?[^\s"']{8,}/i), R("keyword-assign", /(api[_-]?key|secret|token|password|private[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9_+/=.-]{16,}["']/i)];
 
 // Joined view (HARD-13..19): a secret split over up to three lines is scanned as one string next to the per-line scan.
 // Joins: "a" +<newline> "b" (also +<newline> at the start of the next line), backslash-newline, and `key =`/`key:` then a quoted value.
@@ -516,6 +516,7 @@ function scanTree(root, res, isApp, base = root, out = []) {
 
 const LIST_MAX = 50, PATH_MAX = 80, LIST_BYTES = 7000;
 const PATH_RULES = [...SECRET_LINE, ...DIST_LINE.slice(SECRET_LINE.length - 1)];
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff;()]/g;
 // a path as shown: a segment that looks like a secret is replaced, controls and list punctuation become "?", capped at 80 characters
 function shownPath(p) {
@@ -669,7 +670,7 @@ function loadApp(flags) {
   if (tooBroad(app)) throw new Usage("--app is too broad (the filesystem root, your home folder or a parent of it, or a parent of this tool's repo): nothing was run or deleted");
   const pj = join(app, "package.json");
   let pkg;
-  try { pkg = JSON.parse(readFileSync(pj, "utf8").replace(/^﻿/, "")); } catch (e) {
+  try { pkg = JSON.parse(readFileSync(pj, "utf8").replace(/^\ufeff/, "")); } catch (e) {
     throw new Usage(e && e.code === "ENOENT" ? "no package.json in the app folder" : "package.json in the app folder is not valid JSON");
   }
   if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Usage("package.json is not a JSON object");

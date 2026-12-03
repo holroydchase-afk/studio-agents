@@ -9,7 +9,7 @@ const NAME = /^[a-z0-9][a-z0-9-]*$/;
 // Key and token shapes we refuse. This is a floor, not a scanner: it does not catch every kind of secret.
 const KEYS = [/sk-[A-Za-z0-9_-]{16,}/, /\bsk_(?:live|test)_[A-Za-z0-9]{12,}/, /\bsb_secret_[A-Za-z0-9_-]{12,}/, /\bgh[pousr]_[A-Za-z0-9]{16,}/, /\bgithub_pat_[A-Za-z0-9_]{16,}/,
   /\bAKIA[0-9A-Z]{12,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAIza[0-9A-Za-z_-]{30,}/, /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\./,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bBearer\s+[A-Za-z0-9._~+\/=-]{20,}/];
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/];
 const MAX_FILE = 5 * 1024 * 1024;
 const BOOL = new Set(["--replace"]);
 const VALUE_FLAGS = new Set(["--agent", "--id", "--kind", "--prompt", "--before", "--after", "--verdict", "--missed", "--note", "--agent-file", "--root"]);

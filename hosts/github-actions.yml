@@ -1,0 +1,95 @@
+# GitHub Actions host entry for tools/mvp-driver.mjs (docs/product/SPEC-MVP-DRIVER.md sections 12-13; PS-R17 in
+# docs/reviews/2026-12-03-privacy-security-mvp-driver.md). Copy into the private sandbox repo as .github/workflows/mvp-driver.yml.
+# Two jobs: "driver" runs the model and generated code with a read-only token; "push" holds the only repo token and never sees the key.
+# The commit crosses as a git bundle in a workflow artifact. Secrets used: MODEL_API_KEY, CANARY_KEY (a fake, for the dry run; DRV-31).
+# Repository variable needed: ALLOWED_ACTOR. stages.json lives in the sandbox repo root. Checked as text by tests/mvp-driver-host.test.mjs.
+name: mvp-driver
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: Idea folder name
+        required: true
+        type: string
+      dry_run:
+        description: Fake model, a canary secret in the slot of the key
+        required: true
+        type: boolean
+concurrency:
+  group: mvp-driver
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  driver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Only the allowed actor
+        env:
+          ACTOR: ${{ github.actor }}
+          ALLOWED: ${{ vars.ALLOWED_ACTOR }}
+        run: test -n "$ALLOWED" && test "$ACTOR" = "$ALLOWED" || exit 1
+      - name: Check out the sandbox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Let the code user read the checkout
+        run: chmod -R a+rX "$GITHUB_WORKSPACE"
+      - name: Deny the metadata and private ranges to the code user
+        run: |
+          for net in 169.254.169.254 168.63.129.16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+            sudo iptables -I OUTPUT -m owner --uid-owner 65534 -d "$net" -j REJECT
+          done
+      - name: Write the confine prefix
+        run: |
+          printf '%s\n' '["sudo","-n","unshare","--pid","--fork","--kill-child","--mount-proc","setpriv","--reuid=65534","--regid=65534","--clear-groups","--no-new-privs","--"]' > "$RUNNER_TEMP/prefix.json"
+      - name: Run the driver
+        env:
+          MODEL_API_KEY: ${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
+          SLUG: ${{ inputs.slug }}
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"
+      - name: Verify the list and commit exactly it
+        env:
+          GIT_LITERAL_PATHSPECS: "1"
+          GIT_AUTHOR_NAME: mvp-driver
+          GIT_AUTHOR_EMAIL: mvp-driver@localhost
+          GIT_COMMITTER_NAME: mvp-driver
+          GIT_COMMITTER_EMAIL: mvp-driver@localhost
+        run: |
+          node tools/mvp-driver.mjs verify-list "$RUNNER_TEMP/commit.txt" --root .
+          git add --pathspec-from-file="$RUNNER_TEMP/commit.txt"
+          test -z "$(git diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$RUNNER_TEMP/commit.txt")"
+          xargs -r -d '\n' -n 1 sh -c 'git ls-files --error-unmatch -- "$1" >/dev/null && git diff --quiet -- "$1"' sh < "$RUNNER_TEMP/commit.txt"
+          git commit -m "idea run"
+          git bundle create "$RUNNER_TEMP/idea.bundle" HEAD~1..HEAD
+      - name: Hand the commit to the push job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: idea-bundle
+          path: ${{ runner.temp }}/idea.bundle
+  push:
+    needs: driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the sandbox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch the commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: idea-bundle
+          path: ${{ runner.temp }}
+      - name: Push
+        env:
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch "$RUNNER_TEMP/idea.bundle" HEAD
+          git push "https://x-access-token:${REPO_TOKEN}@github.com/$GITHUB_REPOSITORY.git" FETCH_HEAD:"$GITHUB_REF_NAME"

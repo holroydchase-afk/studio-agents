@@ -2,8 +2,8 @@
 // Pure module: imports nothing and touches no runtime globals. One list, never copied.
 export const SECRET_LINE = [
   /(api[_-]?key|secret|token|passw(or)?d|pwd|private[_-]?key|access[_-]?key|credentials?)[\w.-]{0,64}["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{8,}/i,
-  /\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/,
-  /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:\/@]+:[^\s@\/]{3,}@/i,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/,
+  /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]+:[^\s@/]{3,}@/i,
   /glpat-[A-Za-z0-9_-]{20,}/,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
   /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
@@ -24,6 +24,7 @@ export const SECRET_LINE = [
 // or a way to forge card lines. Pure; callers refuse with the field name only, never the value. `plain` also demands one plain token.
 export function isSafeId(v, plain = false) {
   if (typeof v !== "string" || v.length < 1 || v.length > 100) return false;
+  // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
   if (/[\s\u0000-\u001f\u007f]/.test(v)) return false;
   if (/^[/~.]/.test(v) || v.includes("..") || v.includes("\\") || v.includes("://") || /^[A-Za-z]:[\\/]/.test(v) || (v.match(/\//g) || []).length >= 2) return false;
   if (plain && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) return false;

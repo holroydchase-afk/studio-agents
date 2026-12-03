@@ -48,7 +48,7 @@ const connectFailed = (e) => [e, e && e.cause, ...((e && e.errors) || [])].some(
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A thin wrapper over global fetch; the key only ever travels in req.headers.
-async function defaultTransport(req) {
+export async function defaultTransport(req) {
   // redirect:"error" so the key is never re-sent to a redirect target; the timeout ends a hung provider.
   const res = await fetch(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body), redirect: "error", signal: AbortSignal.timeout(req.timeout_ms || DEFAULT_TIMEOUT_MS) });
   let body = null;

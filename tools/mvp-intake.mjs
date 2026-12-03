@@ -4,17 +4,21 @@
 //   node tools/mvp-intake.mjs check --idea-file F
 //   node tools/mvp-intake.mjs queue add --root DIR --idea-file F
 //   node tools/mvp-intake.mjs queue list --root DIR [--json]
-//   node tools/mvp-intake.mjs queue next --root DIR
+//   node tools/mvp-intake.mjs queue next --root DIR [--slug SLUG]
 //   node tools/mvp-intake.mjs queue finish SLUG --root DIR --outcome complete|partial|no [--reason TEXT]
 //   node tools/mvp-intake.mjs queue abort SLUG --root DIR --reason TEXT
 // Idea file format (pinned by tests/mvp-intake.test.mjs): "# Title", then labelled sections User, Problem, Features
-// (3 to 5 bullets), Not in v1, Success. Exit 0 ok, 1 refused by a rule, 2 usage or bad input; one-line reason on
+// (3 to 5 bullets), Not in v1, Success, and optionally "## Settings" (output, stack, hosting; tools/idea-settings.mjs): an unknown
+// line or value is refused, "prototype-first" and "rented-box" with the words "coming later". queue next --slug SLUG starts that
+// queued idea instead of the oldest (the driver runs the slug it was given). queue add adopts ideas/<slug> in place when it holds
+// the same README without an INTAKE.json (written by the front door's submit) instead of making a -2 folder. Exit 0 ok, 1 refused by a rule, 2 usage or bad input; one-line reason on
 // stderr, never a stack. Plain Node, no network, no processes, never a model. Writes only inside DIR/ideas/<slug>
 // and one short-lived lock folder in DIR. Never follows a symlink. Secret values are never printed.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SECRET_LINE, joinedViews } from "./secret-patterns.mjs";
+import { parseSettingsLines } from "./idea-settings.mjs";
 
 const MARKER = ".mvp-sandbox.json";
 const KILL = join(".claude", "agents.off");
@@ -43,7 +47,7 @@ const FLAGS = {
   check: { value: ["idea-file"], bool: [] },
   add: { value: ["root", "idea-file"], bool: [] },
   list: { value: ["root"], bool: ["json"] },
-  next: { value: ["root"], bool: [] },
+  next: { value: ["root", "slug"], bool: [] },
   finish: { value: ["root", "outcome", "reason"], bool: [] },
   abort: { value: ["root", "reason"], bool: [] },
 };
@@ -154,7 +158,11 @@ function parseIdea(text) {
   const fenced = {};
   let cur = null;
   let fence = false;
+  let inSettings = false;
+  let settingsSeen = false;
+  const settingsLines = [];
   const open = (k, first) => {
+    inSettings = false;
     if (sec[k]) throw new Refused(`${k === "not in v1" ? "Not in v1" : k[0].toUpperCase() + k.slice(1)} appears more than once: keep one`);
     sec[k] = [first]; fenced[k] = [false]; cur = k;
   };
@@ -162,11 +170,20 @@ function parseIdea(text) {
     if (cur && FENCE.test(line)) { fence = !fence; sec[cur].push(line); fenced[cur].push(true); continue; }
     if (fence && cur) { sec[cur].push(line); fenced[cur].push(true); continue; }
     const h = /^#(?:[ \t]+(.*))?$/.exec(line);
-    if (h) { if (title === null) title = (h[1] || "").trim(); cur = null; continue; }
+    if (h) { if (title === null) title = (h[1] || "").trim(); cur = null; inSettings = false; continue; }
     const h2 = HEAD2.exec(line);
-    if (h2) { const k = h2[1].toLowerCase(); if (NAMES.has(k)) open(k, ""); else cur = null; continue; }
+    if (h2) {
+      const k = h2[1].toLowerCase();
+      if (NAMES.has(k)) open(k, "");
+      else if (k === "settings") {
+        if (settingsSeen) throw new Refused("Settings appears more than once: keep one");
+        settingsSeen = true; inSettings = true; cur = null;
+      } else { cur = null; inSettings = false; }
+      continue;
+    }
     const m = LABEL.exec(line);
     if (m) { open(m[1].toLowerCase(), m[2]); continue; }
+    if (inSettings) { settingsLines.push(line); continue; }
     if (cur) { sec[cur].push(line); fenced[cur].push(false); }
   }
   const body = (k) => (sec[k] || []).join("\n").trim();
@@ -183,7 +200,15 @@ function parseIdea(text) {
   if (feats.length < 3 || feats.length > 5) throw new Refused(`Features must list 3 to 5 items (found ${feats.length})`);
   if (!body("not in v1")) throw new Refused("the idea has no Not in v1: say what is left out");
   if (!body("success")) throw new Refused("the idea has no Success: say how the user will know it works");
-  return { title, user: body("user"), problem: body("problem"), features: feats, notIn: body("not in v1"), success: body("success") };
+  const parsed = parseSettingsLines(settingsLines);
+  if (parsed.error) throw new Refused(parsed.error);
+  return { title, user: body("user"), problem: body("problem"), features: feats, notIn: body("not in v1"), success: body("success"), settings: parsed.settings };
+}
+
+// The idea file's Settings as { output?, stack?, hosting? } (codes), or null when it has none. Throws Error with the one-line reason when
+// the idea is refused by any rule. For the driver, which records them in the receipt.
+export function settingsOf(text) {
+  try { return parseIdea(String(text).replace(/^\uFEFF/, "")).settings; } catch (e) { throw new Error(e instanceof Refused || e instanceof Usage ? e.message : "the idea could not be read"); }
 }
 
 function skeleton(i) {
@@ -304,6 +329,18 @@ function cmdCheck(args) {
   return skeleton(parseIdea(readIdea(flags["idea-file"])));
 }
 
+// A folder the front door's submit made: a real folder holding exactly this README and no INTAKE.json or STATUS.md yet. No link is followed.
+function adoptable(ideas, slug, body) {
+  const dir = join(ideas, slug);
+  try {
+    if (!lstatSync(dir).isDirectory()) return false;
+    for (const f of ["INTAKE.json", "STATUS.md"]) { try { lstatSync(join(dir, f)); return false; } catch { /* absent, as wanted */ } }
+    const st = lstatSync(join(dir, "README.md"));
+    if (!st.isFile() || st.size > IDEA_MAX + 1) return false;
+    return readFileSync(join(dir, "README.md"), "utf8").replace(/^\uFEFF/, "") === body;
+  } catch { return false; }
+}
+
 function cmdAdd(args) {
   const { pos, flags } = parse(args, "add");
   if (pos.length) throw new Usage("unexpected extra argument");
@@ -315,17 +352,32 @@ function cmdAdd(args) {
   const idea = parseIdea(text);
   const base = slugFromTitle(idea.title);
   const ideas = ideasDir(root, true);
+  const body = text.endsWith("\n") ? text : `${text}\n`;
   let slug = null;
   let dir = null;
+  let adopted = false;
   for (let n = 1; n < 1000 && !slug; n++) {
     const suffix = n === 1 ? "" : `-${n}`;
     const cand = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, "")}${suffix}`;
-    try { mkdirSync(join(ideas, cand)); slug = cand; dir = join(ideas, cand); } catch (e) { if (e.code !== "EEXIST") throw e; }
+    try { mkdirSync(join(ideas, cand)); slug = cand; dir = join(ideas, cand); } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (adoptable(ideas, cand, body)) { slug = cand; dir = join(ideas, cand); adopted = true; }
+    }
   }
   if (!slug) throw new Refused("could not find a free idea name");
   const rec = { version: 1, slug, title: clip(idea.title, 120), status: "queued", queued: nowIso() };
+  if (adopted) { // the folder and its README are the front door's: only the queue record and status are added, and a failure removes nothing
+    try {
+      withLock(root, () => {
+        if (!adoptable(ideas, slug, body)) throw new Refused(`ideas/${slug} was taken by another command: try again`);
+        writeAtomic(join(dir, "STATUS.md"), statusText(rec));
+        writeAtomic(join(dir, "INTAKE.json"), JSON.stringify(rec, null, 2) + "\n");
+      });
+    } catch (e) { if (e instanceof Refused) throw e; throw new Usage("could not write the idea folder"); }
+    return `ideas/${slug} on branch idea/${slug}`;
+  }
   try {
-    writeAtomic(join(dir, "README.md"), text.endsWith("\n") ? text : `${text}\n`);
+    writeAtomic(join(dir, "README.md"), body);
     writeAtomic(join(dir, "STATUS.md"), statusText(rec));
     writeAtomic(join(dir, "INTAKE.json"), JSON.stringify(rec, null, 2) + "\n");
   } catch { rmSync(dir, { recursive: true, force: true }); throw new Usage("could not write the idea folder"); }
@@ -339,6 +391,7 @@ function cmdList(args, out) {
   needMarker(root);
   const now = Date.now();
   const items = allRecords(ideasDir(root, false)).filter((r) => r.status === "queued").map((r) => {
+    // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
     r = { ...r, title: clip(r.title.replace(/[\x00-\x1f\x7f]/g, " "), 120) };
     const age = Math.floor((now - Date.parse(r.queued)) / DAY);
     return { slug: r.slug, title: r.title, status: r.status, queued: r.queued, age_days: age < 0 ? null : age };
@@ -354,6 +407,7 @@ function cmdNext(args) {
   const root = rootDir(flags);
   needMarker(root);
   killSwitch(root);
+  const wanted = flags.slug === undefined ? undefined : checkSlug(flags.slug);
   return withLock(root, () => {
     const ideas = ideasDir(root, false);
     const recs = allRecords(ideas);
@@ -361,8 +415,15 @@ function cmdNext(args) {
     if (running) throw new Refused(`ideas/${running.slug} is already started: finish or abort it first`);
     const ghost = ghostStarted(ideas);
     if (ghost) throw new Refused(`ideas/${ghost} looks started but its record cannot be read: repair its INTAKE.json first`);
-    const first = recs.find((r) => r.status === "queued");
-    if (!first) throw new Refused("nothing queued: add an idea first");
+    let first;
+    if (wanted !== undefined) {
+      first = recs.find((r) => r.slug === wanted);
+      if (!first) throw new Refused(`no idea named ${wanted} in this sandbox's queue`);
+      if (first.status !== "queued") throw new Refused(`ideas/${wanted} is ${first.status}, not queued`);
+    } else {
+      first = recs.find((r) => r.status === "queued");
+      if (!first) throw new Refused("nothing queued: add an idea first");
+    }
     save(ideas, { ...first, status: "started", started: nowIso() });
     return first.slug;
   });
@@ -384,6 +445,7 @@ function cleanReason(v, required) {
   const r = v.trim();
   if (!r) throw new Usage("--reason needs some text");
   if (r.length > REASON_MAX) throw new Usage(`--reason is longer than ${REASON_MAX} characters`);
+  // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
   if (/[\x00-\x1f\x7f]/.test(r)) throw new Usage("--reason must be one line of plain text");
   scanText(r, "the reason");
   return r;
