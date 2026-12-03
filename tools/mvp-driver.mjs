@@ -470,7 +470,8 @@ export async function runDriver(opts = {}) {
     let led = null;
     if (lst(ledgerPath)) {
       led = await statusOf();
-      if (led.stopped) throw refuse(`the run of ${slug} is stopped (${oneLine(led.stop_reason, 60)}): ${led.stop_reason === "plan-limit" ? "clear it with pipeline-run resume" : "a stopped run is not restarted"}`);
+      // PS-R11: the ledger's stop_reason is idea- or model-derived, so it is never echoed; the receipt keeps it.
+      if (led.stopped) throw refuse(`the run of ${slug} is stopped: ${led.stop_reason === "plan-limit" ? "clear it with pipeline-run resume" : "a stopped run is not restarted"}`);
     }
 
     // ---- from here the driver writes, only inside ideas/SLUG ----
@@ -602,9 +603,14 @@ export async function runDriver(opts = {}) {
         if (s.status !== 0) { const again = guard(); await stopRun(again || "pipeline-refused"); return stop; }
       }
       tripped = null;
+      // PS-R12: the stage's cap is the smaller of its own and what the total leaves (overshoot is bounded to one request).
+      const left = maxTotalUsd - spent(led);
+      if (!(left > 0)) { await stopRun("cost-cap"); return "cost-cap"; }
+      const own = sc.stages[name].max_cost_usd;
+      const stageSc = typeof own === "number" && left < own ? { ...sc, stages: { ...sc.stages, [name]: { ...sc.stages[name], max_cost_usd: left } } } : sc;
       let res;
       try {
-        res = await runStage({ stagesConfig: sc, stage: name, task: taskFor(name), tools: guardedTools(), transport: wrapped, now, env, adapters });
+        res = await runStage({ stagesConfig: stageSc, stage: name, task: taskFor(name), tools: guardedTools(), transport: wrapped, now, env, adapters });
       } catch { await stopRun(`${name}-error`); return stop; }
       // Scan before anything of the model's reply is written: a leaking reply or transcript is never put on disk.
       const replyText = strs([res.transcript, res.final, res.receipt]).join("\n");
@@ -780,7 +786,7 @@ export async function runDriver(opts = {}) {
         try { const sp = checkSpec(readFileSync(join(runDir, "staff-pm.block.md"), "utf8")).spec; why = sp && sp.verdict === "cut" && sp.cuts[0] ? String(sp.cuts[0].reason ?? "") : ""; } catch { why = ""; }
         const safe = redact(why);
         outcome = "no";
-        outcomeReason = oneLine(safe !== why || !safe.trim() ? "the staff PM cut this idea" : safe, 200);
+        outcomeReason = oneLine(safe !== why || !safe.trim() || safe.includes("[redacted]") ? "the staff PM cut this idea" : safe, 200);
       }
       let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
       if (leaks(JSON.stringify(receipt, null, 2), matcher, false)) {
@@ -1080,7 +1086,13 @@ export function egressGuard({ hosts, transport }) {
   const sent = [];
   const guarded = async (req) => {
     let host = null;
-    try { const u = new URL(req && req.url); host = u.username || u.password ? null : u.hostname.toLowerCase(); } catch { host = null; }
+    try {
+      const url = String(req && req.url);
+      // DRV-60: https only, port absent or 443, no userinfo and no "%" in the authority (a stages file never needs one).
+      const auth = (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#\\]*)/.exec(url.trim()) || [])[1] ?? "";
+      const u = new URL(url);
+      host = u.protocol !== "https:" || (u.port !== "" && u.port !== "443") || u.username || u.password || auth.includes("@") || url.includes("\\") || auth.includes("%") || /\.(:\d*)?$/.test(auth) ? null : u.hostname.toLowerCase();
+    } catch { host = null; }
     if (!host || !allowed.has(host)) throw new Error("that host is not a provider host in the stages file");
     if (!sent.includes(host)) sent.push(host);
     return transport(req);
