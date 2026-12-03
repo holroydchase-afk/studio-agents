@@ -47,11 +47,15 @@ jobs:
       - name: Write the confine prefix
         run: |
           printf '%s\n' '["sudo","-n","unshare","--pid","--fork","--kill-child","--mount-proc","setpriv","--reuid=65534","--regid=65534","--clear-groups","--no-new-privs","--"]' > "$RUNNER_TEMP/prefix.json"
+      - name: Write the fake model script
+        if: ${{ inputs.dry_run }}
+        run: |
+          printf '%s\n' '"happy"' > "$RUNNER_TEMP/fake.json"
       - name: Run the driver
         env:
           MODEL_API_KEY: ${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
           SLUG: ${{ inputs.slug }}
-        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list "$RUNNER_TEMP/commit.txt"
       - name: Verify the list and commit exactly it
         env:
           GIT_LITERAL_PATHSPECS: "1"

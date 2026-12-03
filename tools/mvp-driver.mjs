@@ -270,6 +270,7 @@ function startHolder(dir, canary) {
 
 export async function runDriver(opts = {}) {
   const { exec = defaultExec, transport, adapters = {}, now = () => new Date(), env = process.env, tools, io, resume = false, buildTarget = {} } = opts;
+  const mark = opts.markFake === true ? { fake_model: true } : {}; // set only by the CLI's fake-model path: the receipt says so, always
   if (typeof now !== "function") throw usage("now must be a function returning a Date");
   const confinePrefix = opts.confinePrefix === undefined ? [] : opts.confinePrefix;
   if (!Array.isArray(confinePrefix) || (confinePrefix.length > 0 && !goodPrefix(confinePrefix))) throw usage("the confine prefix must be a list of non-empty words");
@@ -806,11 +807,11 @@ export async function runDriver(opts = {}) {
         outcome = "no";
         outcomeReason = oneLine(safe !== why || !safe.trim() || safe.includes("[redacted]") ? "the staff PM cut this idea" : safe, 200);
       }
-      let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}) };
+      let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}), ...mark };
       if (leaks(JSON.stringify(receipt, null, 2), matcher, false)) {
         leaked = true;
         stop = "secret-in-output";
-        receipt = { outcome: "partial", outcome_reason: "a secret was found in the output", stopped: true, stop_reason: "secret-in-output", target, artifact: "" };
+        receipt = { outcome: "partial", outcome_reason: "a secret was found in the output", stopped: true, stop_reason: "secret-in-output", target, artifact: "", ...mark };
         outcome = "partial";
         outcomeReason = receipt.outcome_reason;
       }
@@ -834,7 +835,7 @@ export async function runDriver(opts = {}) {
       if (lateReason) {
         stop = lateReason;
         outcome = "partial";
-        putJson("receipt.json", { outcome: "partial", outcome_reason: lateReason === "secret-in-output" ? "a secret was found in the output" : lateReason === "bad-path-name" ? "a file or folder name is not allowed" : "the output is too large to scan", stopped: true, stop_reason: lateReason, target, artifact: "" });
+        putJson("receipt.json", { outcome: "partial", outcome_reason: lateReason === "secret-in-output" ? "a secret was found in the output" : lateReason === "bad-path-name" ? "a file or folder name is not allowed" : "the output is too large to scan", stopped: true, stop_reason: lateReason, target, artifact: "", ...mark });
       }
       const finalStopped = leaked || lateReason ? true : stopped;
       const finalReason = leaked ? "secret-in-output" : lateReason ?? reason;
@@ -1394,8 +1395,8 @@ function verifyListCli(args) {
 }
 
 // ---------- CLI ----------
-const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE] [--commit-list FILE] | verify-list FILE --root DIR";
-const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file", "commit-list"]);
+const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE] [--fake-model-if-present FILE] [--commit-list FILE] | verify-list FILE --root DIR";
+const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file", "commit-list", "fake-model-if-present"]);
 
 function parseRun(argv) {
   const flags = {};
@@ -1434,6 +1435,48 @@ export async function main(argv, deps = {}) {
   return code;
 }
 
+// Returns null when FILE is absent, { error } (a fixed line: never the file's content) when it is refused, else { transport, env }.
+async function loadFakeModel(file, root, stagesPath, baseEnv) {
+  const bad = (why) => ({ error: `--fake-model-if-present ${why}` });
+  let st;
+  try { st = lstatSync(file); } catch { return null; }
+  if (!st.isFile()) return bad("must name a regular file (not a link, folder, pipe or device)");
+  if (st.nlink > 1) return bad("must not be a file with another name (a hard link)");
+  if (st.size > JSON_CAP) return bad("file is too large (8 MiB at most)");
+  let real;
+  let rootReal;
+  try { real = realpathSync(file); } catch { return bad("file cannot be resolved"); }
+  try { rootReal = realpathSync(root); } catch { rootReal = resolve(root); }
+  if (real === rootReal || real.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep)) return bad("file must be outside --root (the code user can write inside it)");
+  let script;
+  try { script = JSON.parse(readFileSync(real, "utf8").replace(/^\uFEFF/, "")); } catch { return bad("file is not JSON"); }
+  let sc = null;
+  try { sc = JSON.parse(readFileSync(stagesPath, "utf8")); } catch { /* runDriver reports a bad stages file */ }
+  const stages = sc && isObj(sc.stages) ? sc.stages : {};
+  const { fakeModel } = await import("./mvp-fake-model.mjs");
+  const scripts = script === "happy" ? {} : isObj(script) ? script : null;
+  if (script !== "happy" && !scripts) return bad("file must hold \"happy\" or an object of stage scripts");
+  const doubles = {};
+  const make = (stage, sp) => { doubles[stage] = fakeModel({ script: sp, stage }); };
+  try {
+    for (const [k, v] of Object.entries(scripts ?? {})) {
+      if (!Object.hasOwn(stages, k)) return bad("file names a stage that is not in the stages file");
+      if (!(typeof v === "string" || (Array.isArray(v) && v.every(isObj)))) return bad("file holds a stage script of the wrong shape");
+      make(k, v);
+    }
+  } catch { return bad("file holds a script that is not understood"); }
+  const stageOf = new Map(Object.entries(stages).filter(([, v]) => isObj(v) && typeof v.model === "string").map(([k, v]) => [v.model, k]));
+  const transport = async (req) => {
+    const stage = stageOf.get(req.body && req.body.model);
+    if (!stage) return { status: 500, body: {} };
+    if (!doubles[stage]) make(stage, "happy");
+    return doubles[stage](req);
+  };
+  const env = { ...baseEnv };
+  for (const pv of Object.values(isObj(sc && sc.providers) ? sc.providers : {})) if (isObj(pv) && typeof pv.api_key_env === "string") env[pv.api_key_env] = "fake-model-no-key";
+  return { transport, env };
+}
+
 async function mainRun({ flags, pos, error }, spot, deps, fail) {
   if (error) return fail(error, 2);
   if (pos.length !== 1) return fail(`run needs exactly one idea name. ${USAGE}`, 2);
@@ -1444,10 +1487,20 @@ async function mainRun({ flags, pos, error }, spot, deps, fail) {
     try { confinePrefix = JSON.parse(readFileSync(flags["confine-prefix-file"], "utf8")); } catch { return fail("--confine-prefix-file must name a readable JSON file", 2); }
     if (!goodPrefix(confinePrefix)) return fail("--confine-prefix-file must hold a JSON array of non-empty strings (the confine prefix)", 2);
   }
+  // DRV-67..72 (SPEC 13.6 decision 30): --fake-model-if-present FILE. Absent (by lstat) = the real transport, nothing changes. Present = a fake
+  // model driven by the script in FILE, no network, the key never read (the key variables are replaced by a placeholder). The fake path is
+  // unconfined at the CLI by design (the fake's output is fixed, not generated); the host file still always passes --confine-prefix-file.
+  let fake = null;
+  if (flags["fake-model-if-present"] !== undefined) {
+    const f = await loadFakeModel(flags["fake-model-if-present"], flags.root, flags.stages, deps.env ?? process.env);
+    if (f && f.error) return fail(f.error, 2);
+    fake = f;
+  }
   try {
     const r = await runDriver({
+      ...(fake ? { markFake: true } : {}),
       root: flags.root, ...(confinePrefix ? { confinePrefix } : {}), slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
-      target: flags.target, ...deps,
+      target: flags.target, ...(fake ? { ...deps, transport: fake.transport, env: fake.env } : deps),
     });
     if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);
     if (r.stop_reason === "scan-too-large") return fail("the output is too large to scan: nothing may be committed", 1);
@@ -1456,7 +1509,7 @@ async function mainRun({ flags, pos, error }, spot, deps, fail) {
     if (spot) {
       try { writeList(spot, resolve(flags.root), r.commit ?? []); } catch { return fail("the commit list could not be written: nothing may be committed", 1); }
     }
-    process.stdout.write(r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})\n` : `${r.outcome}\n`);
+    process.stdout.write(`${fake ? "fake model: " : ""}${r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})` : r.outcome}\n`);
     return 0;
   } catch (e) {
     if (e instanceof DriverError) return fail(e.message, e.exitCode);
