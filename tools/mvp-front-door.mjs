@@ -21,8 +21,10 @@ const SMALLER = "A one-screen version of this idea that keeps everything on this
 const NOT_THERE = "it needs more than a first version can do";
 
 // ---- text helpers ----
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
-const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
+const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const PHONE_CLAIM = /runs?\s+on\s+(?:a\s+)?phones?/gi;
 const clean = (s) => String(s).replace(ANSI, "").replace(/\r\n?|\u2028|\u2029/g, "\n").replace(/\t/g, " ").replace(CTRL, "");
 const line = (s) => clean(s).replace(/\s+/g, " ").trim();
@@ -347,7 +349,7 @@ export function githubQueueRunner({ io } = {}) {
   const submitOne = async (ideaText) => {
     if (typeof ideaText !== "string" || !ideaText.trim() || new TextEncoder().encode(ideaText).length > MAX_BYTES) throw new Error("submit needs the idea text");
     if (secretIn(ideaText)) throw new Error("the idea looks like it holds a key or password");
-    const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [, ""])[1];
+    const title = (/^#[ \t]+(.*)$/m.exec(clean(ideaText)) || [undefined, ""])[1];
     let base = slugOf(title);
     if (base.length < 3 || RESERVED.has(base)) base = `idea-${hash(title).toString(16).padStart(8, "0")}`;
     for (let n = 1; n < 1000; n++) {

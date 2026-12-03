@@ -279,6 +279,7 @@ test("HARD-26 PS-R2 a folder named like an AWS key id holding a file with a priv
 });
 
 // \n is excluded on purpose: pretty-printed --json and the multi-line text report legitimately use it; every other control (incl. \r, \t) stays banned.
+// eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
 const BAD_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
 test("HARD-27 PS-R2 a file name with bidi override, C1 controls (U+0085, U+009B), U+2028, U+2029 and `; (jwt)`: none appear raw, and one file is exactly one entry", () => {
   const weird = `a${"\u202e\u0085\u009b\u2028\u2029"}; (jwt) b+5 more.txt`;

@@ -10,7 +10,7 @@
 // GitHub repo (graduate writes the commands as text for the owner). Writes only inside DIR/ideas/SLUG, DIR's marker,
 // and NEWDIR. Never follows a symlink. Idea text is never printed.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync, copyFileSync, existsSync, rmSync, statSync, openSync, readSync, closeSync, realpathSync } from "node:fs";
-import { resolve, join, relative, basename, dirname, sep, isAbsolute } from "node:path";
+import { resolve, join, relative, basename, dirname, isAbsolute } from "node:path";
 import { joinedViews } from "./secret-patterns.mjs";
 
 const MARKER = ".mvp-sandbox.json";

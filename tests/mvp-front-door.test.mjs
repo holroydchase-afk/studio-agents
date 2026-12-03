@@ -149,6 +149,7 @@ test("FD-7 boundary: unicode and hostile text give one clean title line and no e
   const hostile = "\x1b[31mRED\x1b[0m pantry\u0007 app\nUser: evil‮ for my wife. She can add items, check them off, share the list.";
   const r = m.restate(hostile);
   assert.equal(r.ok, true);
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   for (const s of [r.title, r.user, r.problem, ...r.features].filter(Boolean)) assert.ok(!/[\x00-\x08\x0b-\x1f\x7f‮]/.test(s), JSON.stringify(s));
   assert.ok(!/\n/.test(r.title));
   const u = m.restate("Una app de despensa para mi esposa \u{1F34E}. Puede añadir cosas, marcarlas y compartir la lista.");
@@ -192,8 +193,10 @@ test("FD-10 CHAT-1 every question has an id, words, a skip, and a non-empty defa
   assert.equal(qs.length, 3);
   for (const q of qs) {
     assert.ok(["success", "user", "features", "problem", "notIn"].includes(q.id));
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.ok(typeof q.text === "string" && q.text.length > 0 && q.text.length <= 140 && !/[\x00-\x1f]/.test(q.text));
     assert.equal(q.skippable, true);
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.ok(typeof q.default === "string" && q.default.trim().length > 0 && !/[\x00-\x1f]/.test(q.default));
   }
   assert.equal(new Set(qs.map((q) => q.id)).size, 3);
@@ -275,6 +278,7 @@ test("FD-15 CHAT-3 toIdeaFile passes mvp-intake check: all skipped, all answered
     const text = m.toIdeaFile(a);
     assert.ok(typeof text === "string" && text.startsWith("# "), name);
     assert.ok(Buffer.byteLength(text) <= 4000, `${name}: small file`);
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), `${name}: no control characters`);
     const r = intakeCheck(text);
     assert.equal(r.code, 0, `${name}: intake check said: ${r.err}`);
@@ -451,6 +455,7 @@ test("FD-23 progress: seven plain labels, an unknown state is 'something went wr
     const p = await m.progress(r, "a");
     assert.equal(p.ok, true, state);
     assert.equal(p.state, state);
+    // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
     assert.ok(p.label && p.label.length <= 80 && !/[\x00-\x1f]/.test(p.label), state);
     assert.ok(!/ledger|stage|tests-pre|verify|json|undefined|null/i.test(p.label), `${state}: words, not codes`);
     labels.push(p.label);
@@ -545,6 +550,7 @@ test("FD-27 CHAT-10 resultCard time and tokens: whole minutes, no invented time,
 test("FD-28 resultCard cleans hostile gate and dependency text and refuses a receipt it cannot read", () => {
   const m = fd();
   const c = m.resultCard(receiptOf({ dependencies_added: [{ name: "evil\x1b[31m", reason: "line\none" }] }), { runs: 1, gates: [{ name: "ty\x1bpe", status: "pass", detail: "ok\u0007" }] });
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(JSON.stringify(c).replace(/\\n/g, "")), "no control characters in the card");
   for (const bad of [null, undefined, "text", 3, [], {}, { outcome: "great" }, { outcome: "complete" }]) {
     assert.throws(() => m.resultCard(bad, gatesOf()), /can't read/i, JSON.stringify(bad));
@@ -572,6 +578,7 @@ test("FD-30 CHAT-5 noCard carries a reason and a smaller-version suggestion, in 
   assert.match(c.headline, /skip/i);
   assert.match(c.reason, /accounts and payments/);
   assert.ok(typeof c.smallerVersion === "string" && c.smallerVersion.length > 0);
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.ok(!/[\x00-\x1f]/.test(JSON.stringify(c).replace(/\\n/g, "")));
   const e = m.noCard({ reason: "" });
   assert.ok(e.reason.length > 0, "a no card never has an empty reason");
@@ -657,7 +664,7 @@ test("FD-34 checkRunner names what a runner is missing, in words", () => {
 });
 
 test("FD-35 CHAT-5 a too-big idea is a 'no' card at once, and the runner is never called (0 queued)", async () => {
-  const m = fd();
+  fd();
   let calls = 0;
   const spy = { submit: () => { calls++; return { id: "a" }; }, status: () => { calls++; return { state: "queued" }; }, result: () => { calls++; return null; } };
   const r = await converse(spy, { text: "An app where users create accounts and pay by card to subscribe." });
@@ -725,6 +732,7 @@ test("FD-38 demo CLI prints a scripted fake conversation for humans: determinist
   assert.match(a.out, /I assumed/);
   assert.match(a.out, /phone proof pending/i);
   assert.ok(!/runs on a phone/i.test(a.out));
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.ok(!/\x1b/.test(a.out));
   assert.ok(a.out.split("\n").length <= 80, "short enough to read");
   for (const seed of ["0", "1", "x".repeat(40), "éè"]) assert.equal(cli(["demo", "--seed", seed]).code, 0, seed);

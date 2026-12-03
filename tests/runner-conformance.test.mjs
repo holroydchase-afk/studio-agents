@@ -169,7 +169,6 @@ async function runOne({ replies, stage = "staff-pm", over = (c) => c, task = "Fi
   return { result, stub, ran, sleeps };
 }
 const norm = (r, ran) => ({ stop: r.stop, steps: r.steps, usage: r.usage, cost: r.cost_usd.toFixed(6), final: r.final, ran });
-const toolMsgs = (req) => req.body.messages.filter((m) => m.role === "tool");
 
 // ---------- RC-1 .. RC-7: one task, two provider styles ----------
 test("RC-1 same task and tool, structured tool_calls vs tool call inside content: same normalized result", async () => {
