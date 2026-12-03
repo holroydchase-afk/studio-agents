@@ -21,7 +21,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, symlinkSync, mkdirSync, existsSync, readFileSync, readdirSync, statSync, lstatSync, linkSync } from "node:fs";
+import { mkdtempSync, writeFileSync, symlinkSync, mkdirSync, existsSync, readFileSync, readdirSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
