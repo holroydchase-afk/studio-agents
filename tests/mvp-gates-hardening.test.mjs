@@ -488,6 +488,7 @@ test("HARD-21 file names with newlines or other control characters are sanitised
   fs.writeFileSync(path.join(c.app, "src", weird), SINGLE["github-token"] + "\n");
   const g = secretsOf(c.app);
   assert.equal(g.status, "fail");
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.doesNotMatch(g.detail, /[\x00-\x1f\x7f]/, "control character in detail");
   assert.ok(g.detail.includes("src/a?b?[31m?c.ts"), JSON.stringify(g.detail));
 });

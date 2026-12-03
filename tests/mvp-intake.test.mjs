@@ -793,13 +793,12 @@ test("INTAKE-55 the gh stub was never called across the whole run", () => {
 // ================= post-build attack (INTAKE-61..), written by qa-tdd; each failing one is a QA-R in docs/runs/2026-12-01-qa-tdd-mvp-intake-attack.md =================
 // Fake secrets below are built by concatenation: no literal key header, token or `name = "value"` line sits in this file.
 
-const feat = (...f) => idea({ features: f });
 const rawIdea = (user, features) => `# Raw Idea\nUser: ${user}\nProblem: Bookings live in texts.\nFeatures:\n${features}\nNot in v1: Payments.\nSuccess: She sees the week.\n`;
 const checkText = (t, text) => run(["check", "--idea-file", put(t.base, text)]);
 
 test("INTAKE-61 a UTF-8 byte-order mark at the start of the idea file (Notepad and Word add one) does not hide the title", () => {
   const t = mk();
-  const r = checkText(t, `﻿${idea()}`);
+  const r = checkText(t, `\ufeff${idea()}`);
   assert.equal(r.code, 0, `a valid idea saved with a BOM was refused: ${r.err}`);
 });
 
@@ -908,6 +907,7 @@ test("INTAKE-75 a forged title in INTAKE.json cannot put escape codes or extra l
   const t = mk(); ok(add(t, idea({ title: "Alpha One" })));
   const rec = intake(t, "alpha-one"); rec.title = "evil\u001b[2J\nFAKE-LINE-9 0 days old\u0007"; writeIntake(t, "alpha-one", rec);
   const r = ok(run(["queue", "list", "--root", t.root]));
+  // eslint-disable-next-line no-control-regex -- the test asserts that control characters are absent or stripped
   assert.doesNotMatch(r.out, /[\x00-\x09\x0b-\x1f\x7f]/, "control characters from a forged record reached the terminal");
   assert.equal(r.out.trim().split("\n").length, 1, "a forged title faked an extra list line");
   rec.title = "x".repeat(60000); writeIntake(t, "alpha-one", rec);

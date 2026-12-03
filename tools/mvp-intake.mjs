@@ -339,6 +339,7 @@ function cmdList(args, out) {
   needMarker(root);
   const now = Date.now();
   const items = allRecords(ideasDir(root, false)).filter((r) => r.status === "queued").map((r) => {
+    // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
     r = { ...r, title: clip(r.title.replace(/[\x00-\x1f\x7f]/g, " "), 120) };
     const age = Math.floor((now - Date.parse(r.queued)) / DAY);
     return { slug: r.slug, title: r.title, status: r.status, queued: r.queued, age_days: age < 0 ? null : age };
@@ -384,6 +385,7 @@ function cleanReason(v, required) {
   const r = v.trim();
   if (!r) throw new Usage("--reason needs some text");
   if (r.length > REASON_MAX) throw new Usage(`--reason is longer than ${REASON_MAX} characters`);
+  // eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
   if (/[\x00-\x1f\x7f]/.test(r)) throw new Usage("--reason must be one line of plain text");
   scanText(r, "the reason");
   return r;

@@ -32,8 +32,8 @@ const SECRET_LINE = [
   /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/,
   /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9_-]{20,}/,
-  /Bearer\s+[A-Za-z0-9._~+\/=-]{20,}/i,
-  /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:\/@]+:[^\s@\/]{4,}@/,
+  /Bearer\s+[A-Za-z0-9._~+/=-]{20,}/i,
+  /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:/@]+:[^\s@/]{4,}@/,
   /hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,
   /gh[pousr]_[A-Za-z0-9]{30,}/,
@@ -53,8 +53,10 @@ const STRICT_WORDS = ["build", "pr"]; // stage names: refused in the receipt, wh
 
 // Fold text before any scan: no invisible or combining characters, compatibility forms (fullwidth) to plain,
 // then for name matching lowercase and map common Cyrillic and Greek lookalikes to Latin.
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const strip = (s) => String(s).normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
 const LOOK = { "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ї": "i", "ѕ": "s", "ј": "j", "һ": "h", "ԁ": "d", "ӏ": "l", "к": "k", "м": "m", "н": "h", "т": "t", "в": "b", "ѵ": "v", "ο": "o", "ρ": "p", "ν": "v", "ι": "i", "α": "a", "κ": "k", "τ": "t", "υ": "u", "ɑ": "a", "ı": "i", "ɡ": "g", "ｌ": "l" };
+// eslint-disable-next-line no-control-regex -- the pattern deliberately matches control characters (sanitiser or secret scrubber)
 const fold = (s) => strip(s).toLowerCase().replace(/[^\x00-\x7f]/g, (c) => LOOK[c] ?? c);
 const safe = (s) => String(s).replace(/[^\x20-\x7e]/g, "?");
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -135,7 +137,7 @@ function readText(p, what) {
   if (st.size > FILE_MAX) throw new Usage(`${what} is larger than 1 MB`);
   const buf = readFileSync(p);
   if (buf.includes(0)) throw new Usage(`${what} is not text`);
-  return buf.toString("utf8").replace(/^﻿/, "");
+  return buf.toString("utf8").replace(/^\ufeff/, "");
 }
 
 function checkNoSecret(text, what) {
