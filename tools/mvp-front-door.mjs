@@ -417,7 +417,7 @@ export function githubQueueRunner({ io } = {}) {
     async result(id) {
       const st = await statusOf(id);
       if (st.unreadable || !TERMINAL.has(st.state)) return null;
-      if (st.state === "no") return noCard({ reason: st.reason });
+      if (st.state === "no") return { ...noCard({ reason: st.reason }), dependencies: [] };
       const rc = await json(id, "receipt.json");
       if (rc.value === undefined) {
         if (st.state === "done") return null;

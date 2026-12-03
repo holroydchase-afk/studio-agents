@@ -9,6 +9,8 @@
 //      runDriver resolves { outcome: "no", stopped: true, stop_reason: /cut/ }; receipt.json outcome "no", stopped true,
 //      outcome_reason holding the WHY text; INTAKE.json status finished, outcome "no", reason holding the WHY text (the front door's
 //      noCard reads INTAKE.reason). `verdict: blocked` stays "partial". Nothing after staff-pm starts; all gates pending.
+//      The cut block is a VALID spec under tools/check-spec.mjs (a cut needs a step, a risk and a handoff as well: first draft of this
+//      fixture had only the cut line, so the real validator rejected it and the run read "block failed validation"; fixed in DRV-PR3).
 //   P2 Receipt dependencies. The build writes ideas/SLUG/app/DEPENDENCIES.md, one `name | reason` per line (run-receipt's own
 //      --deps format); the driver passes it to run-receipt, so receipt.dependencies_added = [{ name, reason }] and the card lists
 //      them. No file and no package.json dependencies = []. An app/package.json that lists dependencies with no reason line for
@@ -32,7 +34,8 @@ after(() => { assert.equal(strayFetch, 0, "no global fetch"); });
 
 const CUT = (why = "needs a backend this sandbox does not have") => [
   "Not this one.", "", "```spec", "verdict: cut", "bet: a shared counter that syncs between phones",
-  `cut: Accounts and sync | ${why}`, "```",
+  `cut: Accounts and sync | ${why}`, "step: M1.1 | keep a local counter | it shows 0 | 1 session",
+  "risk: Scope creeps back | M1.1", "handoff: staff-pm | confirm the cut | Chase agrees", "```",
 ].join("\n");
 const BLOCKED = ["Waiting.", "", "```spec", "verdict: blocked", "bet: a counter", "blocked: which phones must it run on", "step: M1.1 | x | y | 1 session", "criterion: EX-1 | auto | Given a counter, then it shows 0", "```"].join("\n");
 const write = (path, content) => ({ name: "write_file", arguments: { path, content } });
