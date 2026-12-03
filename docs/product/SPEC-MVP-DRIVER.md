@@ -163,11 +163,12 @@ Source: `docs/reviews/2026-12-03-privacy-security-mvp-driver.md` (PS-R1..R12). D
 
 Until the PRs below merge, these statements of sections 2, 5, 8 and 10 are goals, not facts, and are marked so in place:
 - "Generated code runs with a scrubbed env, never the model key": true of the child's own env only. A same-uid child can read the driver's `/proc/<ancestor>/environ` (reproduced, PS-R1). DRV-20 checks only the child's env.
-- "Writes: only inside `ideas/SLUG/`": true of the model's tools only. A generated test can swap `run/` for a symlink and write outside (reproduced, PS-R3). DRV-25 exercises only the model's tools.
+- "Writes: only inside `ideas/SLUG/`": true of the model's tools only (the driver's own writes and the outside-tree check of PS-R3 layer 2 are built in DRV-PR4b-2). A generated test can swap `run/` for a symlink and write outside (reproduced, PS-R3). DRV-25 exercises only the model's tools.
 - "Output scan ... every file under `ideas/SLUG/`": it skips `README.md`, reads only the first 4 MB, and matches only the raw and whitespace-stripped key (PS-R2). It is a backstop, not the control.
 - "Prompt injection is contained: cannot reach a key" (section 8): true only after DRV-PR4b-1.
 - "Exact-value scan covers every key it holds": it covers model keys only (PS-R8).
 - Docs may say "built and tested against a fake model", never "runs real ideas" or "sandboxed" (DRV-PR7 wording rule).
+- Process kill (QA-R8, DRV-PR4b-2): the driver kills a child's whole process group on timeout, on the child's exit and on SIGTERM or SIGINT. A same-uid child that `setsid`s a daemon leaves that group, and without the confine prefix **nothing contains it**: an unconfined same-uid daemon is not contained, and no doc may say it is. The control is the PID namespace of the confine prefix (`unshare --pid --fork --kill-child`), which ends every process of the child when it ends (tested confined, DRV-58). Not tested unconfined on purpose: the spec accepts the namespace as the control.
 
 ### 13.2 PS-R1: the call (one design)
 
@@ -208,7 +209,7 @@ Folded: **PS-R6** (lock: `realpath`, claim by rename, unreadable lock older than
 |---|---|---|---|---|
 | DRV-PR4b-0 | This section (docs only) | n/a | Dec 3 | done |
 | DRV-PR4b-1 | Confine prefix seam, fail-closed rule, self-test probe, unconfined control, CI job with a code user | DRV-37 to DRV-40 | Dec 4 | built Dec 3, green locally 3x; the CI step is unverified until the PR's CI runs |
-| DRV-PR4b-2 | Write safety: owned tree, write helper, tree hash, lock, process kill, `/proc/self/fd` check | DRV-41 to DRV-44, DRV-57 to DRV-59 | Dec 5 | 1 session |
+| DRV-PR4b-2 | Write safety: owned tree, write helper, tree hash, lock, process kill, `/proc/self/fd` check | DRV-41 to DRV-44, DRV-57 to DRV-59 | Dec 5 | built Dec 3, green locally 3x (real exec, root with sudo); the confined tests on a non-root runner with Yama are unverified until this PR's CI runs |
 | DRV-PR4b-3 | Scan v2 and held set, minimal build env | DRV-45 to DRV-50, DRV-55, DRV-56 | Dec 8 | 1 session |
 | DRV-PR4b-4 | Commit list, verify-list, path rules, `.gitignore`, host rules as tests for PR6 | DRV-51 to DRV-54 | Dec 9 | 1 session |
 | DRV-PR4b-5 | Small ones (PS-R10, R11, R12), then privacy-security re-review and the docs claims check | DRV-60 to DRV-62 | Dec 10 | 0.5 session |
@@ -225,6 +226,11 @@ DRV-PR5 may proceed in parallel; DRV-PR6 does not merge before 4b-4. All of thes
 6. **Held set default is include**, with a reviewed benign-name list.
 7. **PS-R5 stays Dec 15**, so a burnable spend-capped key stays a DRV-PR7 precondition.
 8. A real key still needs Chase's go at DRV-PR7 (provider and cap); nothing here sets one.
+9. **Hard-link refusal (QA-R6, DRV-PR4b-2, for Chase's review).** `O_NOFOLLOW` does not stop a hard link, and a same-uid child can `ln` a file from outside into `run/`. `safeWrite` therefore refuses a target with more than one hard link (`escape-detected`) and checks it on the opened descriptor, without `O_TRUNC` until it has passed, so the outside file is never emptied. Cost: a driver file that someone hard-linked on purpose is refused. Reversible: drop the `nlink` test.
+10. **A link at a driver path found at the start of a run is a stop, not a refusal (QA-R7, for Chase's review).** `runDriver` resolves `{ outcome: "partial", stopped: true, stop_reason: "escape-detected", commit: [] }` and writes nothing at all (no receipt, INTAKE stays as it was); the CLI exits 1 for it, like `secret-in-output`, so a host does not commit. The alternative (reject exit 1 "refused") is a one-line change. The driver paths are `ledger.json`, `INTAKE.json`, `gates.json`, `receipt.json`, `spec.md`, `qa.md`, `.gitignore`, `README.md`, `run` and every entry of `run/` (and any name beginning with one of the files, a tool's temp file).
+11. **Escape stops (DRV-PR4b-2).** A link found later, or one that a child planted, stops the run `escape-detected` with `commit: []`; if the driver's own files are all still intact it also writes the ledger stop and a partial receipt, otherwise it writes nothing. A change anywhere outside `ideas/SLUG` (path, type, mode, size, content, link target; hashed after every child) does the same with a partial receipt, before the next stage. The one allowed change is the host's kill switch `.claude/agents.off`. The queue tool (`mvp-intake queue next` and `finish`) writes outside the idea folder by design, so the hash is checked before it and taken again after it.
+12. **Lock and clock (DRV-PR4b-2).** The lock is keyed by the real path, breaks a stale one (dead holder; or no readable pid record and 60 s old) under a second folder lock so that exactly one process breaks it, and releases only a lock that still holds its own pid. A child's timeout is the smaller of 40 minutes and the time left of `--max-minutes` (plus 250 ms); a child killed for the clock makes the stop `time-cap`.
+13. **Test correction (QA-R10).** The racer in the DRV-57 two-process test expected the loser's output to begin `LOST already running`, but the pinned message is `ideas/SLUG is already running`; the regex now reads `LOST .*already running`. No assertion was loosened beyond the prefix.
 
 lint-ok: SL-3 rollback is section 11: revert the merge of any DRV-PR4b PR; the confine prefix and the new CLI flags are additive and absent from the sandbox workflow until DRV-PR6.
 lint-ok: SL-7 no README, landing or public copy changes; the claim wording rules are in 13.1.

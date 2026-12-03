@@ -451,7 +451,7 @@ test("DRV-57 PS-R6 two real processes break one stale lock (its holder was SIGKI
       assert.ok(existsSync(lp), `round ${round}: a stale lock is left by the killed holder`);
       const startAt = String(Date.now() + 600);
       const res = await Promise.all([runRacer([modUrl, idea, r.slug, startAt, "700"]), runRacer([modUrl, idea, r.slug, startAt, "700"])]);
-      for (const x of res) assert.ok(/^(WON|LOST already running)/.test(x.out), `round ${round}: a racer ended oddly: ${JSON.stringify(x)}`);
+      for (const x of res) assert.ok(/^(WON|LOST .*already running)/.test(x.out), `round ${round}: a racer ended oddly: ${JSON.stringify(x)}`);
       const won = res.filter((x) => x.out.startsWith("WON")).length;
       assert.equal(won, 1, `round ${round}: exactly one runner (got ${won}: ${res.map((x) => x.out).join(" | ")})`);
       assert.ok(!existsSync(lp), `round ${round}: the winner released the lock`);
