@@ -316,6 +316,8 @@ check "PS-R1..R4, R6, R7 agent-runner privacy tests" node --test "$root/tests/ag
 check "RC-1..19 runner conformance (two provider styles, config-only model swap, per-stage receipt; RC-20 is manual)" node --test "$root/tests/runner-conformance.test.mjs"
 check "DRV-1,2,5,13,14,21,22 mvp-fake-model transport double (named misbehaviours, request recorder; DRV-PR1; fails until tools/mvp-fake-model.mjs exists)" node --test "$root/tests/mvp-fake-model.test.mjs"
 check "DRV-2,3,4,24 mvp-confined-tools (read_file, write_file, list_dir confined to an idea folder: path, symlink, size, count; DRV-PR1; fails until built)" node --test "$root/tests/mvp-confined-tools.test.mjs"
+check "DRV-6..15 mvp-driver core (stage loop through pipeline-run, stop rules, resume, kill switch, limits, refusals, CLI exit codes; DRV-PR2; fails until tools/mvp-driver.mjs exists)" node --test "$root/tests/mvp-driver.test.mjs"
+check "DRV-34..36 + FDX-11..13 mvp-driver settings and target seam (## Settings in the idea file and receipt, queue add adopts a submitted folder, build table web|native stub; DRV-PR2; fails until built)" node --test "$root/tests/mvp-driver-settings.test.mjs"
 check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
 check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
 
