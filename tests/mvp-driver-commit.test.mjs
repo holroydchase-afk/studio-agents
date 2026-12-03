@@ -628,7 +628,7 @@ test("DRV-54 two checkout steps: every one needs persist-credentials false", () 
   assert.ok(hostRuleViolations(two).includes("persist-credentials"));
 });
 const HOST_FILE = join(dirname(tool("mvp-driver.mjs")), "..", "hosts", "github-actions.yml");
-test("DRV-54 hosts/github-actions.yml: the checkout step has persist-credentials: false and the token appears only in the push step", { todo: existsSync(HOST_FILE) ? false : "hosts/github-actions.yml is written in DRV-PR6 (red first there, with tests/fixtures/host-rules.mjs)" }, () => {
+test("DRV-54 hosts/github-actions.yml: the checkout step has persist-credentials: false and the token appears only in the push step", () => {
   assert.ok(existsSync(HOST_FILE), "hosts/github-actions.yml must exist");
   assert.deepEqual(hostRuleViolations(readFileSync(HOST_FILE, "utf8")), []);
 });
