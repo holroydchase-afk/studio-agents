@@ -33,16 +33,17 @@ import { hostPrivacyViolations, hostRuleViolations, REFERENCE_HOST } from "./fix
 import { join as pjoin, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const HOST_FILE = pjoin(dirname(fileURLToPath(import.meta.url)), "..", "hosts", "github-actions.yml");
-const UNSAFE = "inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY";
+const SLOT = "(?:MODEL|ANTHROPIC_MVP)_API_KEY"; // the host's one key slot is named MODEL_API_KEY in the reference host and ANTHROPIC_MVP_API_KEY in the shipped Anthropic host
+const UNSAFE = "inputs.dry_run && secrets.CANARY_KEY || secrets.ANTHROPIC_MVP_API_KEY";
 test("PS-R21 the host rules refuse a key slot where an empty canary falls back to the real key", () => {
-  const bad = readFileSync(HOST_FILE, "utf8").replace(/inputs\.dry_run && \(secrets\.CANARY_KEY \|\| '[^']+'\) \|\| secrets\.MODEL_API_KEY/, UNSAFE);
+  const bad = readFileSync(HOST_FILE, "utf8").replace(new RegExp(`inputs\\.dry_run && \\(secrets\\.CANARY_KEY \\|\\| '[^']+'\\) \\|\\| secrets\\.${SLOT}`), UNSAFE);
   assert.ok(bad.includes(UNSAFE), "premise: the unsafe form is built");
   assert.ok(hostPrivacyViolations(bad).includes("canary-falls-back-to-real-key"));
 });
 test("PS-R21 hosts/github-actions.yml and the reference host: on a dry run the slot can never resolve to secrets.MODEL_API_KEY", () => {
   for (const t of [readFileSync(HOST_FILE, "utf8"), REFERENCE_HOST]) {
-    assert.ok(!t.includes(UNSAFE), "the unsafe form is gone");
-    assert.match(t, /MODEL_API_KEY: \$\{\{ inputs\.dry_run && \(secrets\.CANARY_KEY \|\| '[^']+'\) \|\| secrets\.MODEL_API_KEY \}\}/);
+    assert.ok(!t.includes(UNSAFE) && !t.includes(UNSAFE.replace("ANTHROPIC_MVP", "MODEL")), "the unsafe form is gone");
+    assert.match(t, new RegExp(`${SLOT}: \\$\\{\\{ inputs\\.dry_run && \\(secrets\\.CANARY_KEY \\|\\| '[^']+'\\) \\|\\| secrets\\.${SLOT} \\}\\}`));
     assert.deepEqual(hostPrivacyViolations(t), []);
     assert.deepEqual(hostRuleViolations(t), []);
   }

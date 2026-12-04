@@ -15,12 +15,13 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const inputOf = (a) => { try { const v = typeof a === "string" ? JSON.parse(a || "{}") : a; return isObj(v) ? v : {}; } catch { return {}; } };
 
 // Usage as { input, output } whole token counts, or null (a reply with no usable usage is "no-usage", never a free call).
-// Cache token counts, when present, are charged as plain input: with the price table ignoring caching that only overstates cost.
+// Cache token counts, when present, are charged as input: reads at the plain price (they cost less, so that overstates), and cache WRITES at twice
+// the plain price (the dearest write multiplier, the 1-hour cache; PS-R27: a plain-input charge would undercharge them). The request never asks for caching.
 export function messagesUsage(body) {
   const u = body && body.usage;
   if (!u || !count(u.input_tokens) || !count(u.output_tokens)) return null;
   let input = u.input_tokens;
-  for (const k of ["cache_creation_input_tokens", "cache_read_input_tokens"]) if (u[k] !== undefined && u[k] !== null) { if (!count(u[k])) return null; input += u[k]; }
+  for (const [k, mult] of [["cache_creation_input_tokens", 2], ["cache_read_input_tokens", 1]]) if (u[k] !== undefined && u[k] !== null) { if (!count(u[k])) return null; input += mult * u[k]; }
   return { input, output: u.output_tokens };
 }
 

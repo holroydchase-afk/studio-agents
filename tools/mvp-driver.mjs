@@ -1563,7 +1563,7 @@ function verifyReceiptCli(args) {
 }
 
 // Returns null when FILE is absent, { error } (a fixed line: never the file's content) when it is refused, else { transport, env }.
-async function loadFakeModel(file, root, stagesPath, baseEnv) {
+async function loadFakeModel(file, root, stagesPath, baseEnv, confined = false) {
   const bad = (why) => ({ error: `--fake-model-if-present ${why}` });
   let st;
   try { st = lstatSync(file); } catch { return null; }
@@ -1600,7 +1600,12 @@ async function loadFakeModel(file, root, stagesPath, baseEnv) {
     return doubles[stage](req);
   };
   const env = { ...baseEnv };
-  for (const pv of Object.values(isObj(sc && sc.providers) ? sc.providers : {})) if (isObj(pv) && typeof pv.api_key_env === "string") env[pv.api_key_env] = "fake-model-no-key";
+  for (const pv of Object.values(isObj(sc && sc.providers) ? sc.providers : {})) {
+    // PS-R20: with no confine prefix the generated tests run as the driver's own user and can read this process's environment (/proc), where the
+    // real key still sits (the swap below is only in the copy handed to runDriver). A key that looks like a real one is refused on that path.
+    if (!confined && isObj(pv) && typeof pv.api_key_env === "string" && /^sk-ant-/.test(String(baseEnv[pv.api_key_env] ?? ""))) return bad("without --confine-prefix-file is refused while a real-looking model key is in the environment");
+    if (isObj(pv) && typeof pv.api_key_env === "string") env[pv.api_key_env] = "fake-model-no-key";
+  }
   return { transport, env };
 }
 
@@ -1619,7 +1624,7 @@ async function mainRun({ flags, pos, error }, spot, deps, fail) {
   // unconfined at the CLI by design (the fake's output is fixed, not generated); the host file still always passes --confine-prefix-file.
   let fake = null;
   if (flags["fake-model-if-present"] !== undefined) {
-    const f = await loadFakeModel(flags["fake-model-if-present"], flags.root, flags.stages, deps.env ?? process.env);
+    const f = await loadFakeModel(flags["fake-model-if-present"], flags.root, flags.stages, deps.env ?? process.env, confinePrefix !== undefined);
     if (f && f.error) return fail(f.error, 2);
     fake = f;
   }

@@ -211,6 +211,7 @@ const chat = {
   toolResults: (items) => items.map((x) => ({ role: "tool", tool_call_id: x.id, content: x.content })),
 };
 const PROTOCOL_TABLE = { [chat.name]: chat, ...EXTRA_PROTOCOLS };
+const protocolFamily = (pv) => (pv && typeof pv.protocol === "string" && Object.hasOwn(PROTOCOL_TABLE, pv.protocol) ? PROTOCOL_TABLE[pv.protocol].family : undefined);
 const knownProtocol = (n) => typeof n === "string" && Object.hasOwn(PROTOCOL_TABLE, n);
 const protocolNames = () => Object.keys(PROTOCOL_TABLE).join(", ");
 
@@ -370,6 +371,9 @@ export function loadStageConfig(file) {
     if (INTERIM_KEY in pv) bad(`${INTERIM_KEY} belongs at the top level of the stages file, not in provider "${label(pn)}"`);
     if (pv.protocol !== undefined && !knownProtocol(pv.protocol)) bad(`provider "${label(pn)}" protocol must be one of: ${protocolNames()}`);
     if (pv.family !== undefined && (typeof pv.family !== "string" || !FAMILY.test(pv.family))) bad(`provider "${label(pn)}" family must be a short lowercase name (lowercase letters, digits and hyphens)`);
+    // PS-R26: a protocol that belongs to one vendor family fixes the provider's family: omitting the field or naming another is refused or implied, never a way round DRV-88.
+    const pf = protocolFamily(pv);
+    if (pf !== undefined && pv.family !== undefined && pv.family !== pf) bad(`provider "${label(pn)}" speaks the ${label(pv.protocol)} protocol, whose family is ${label(pf)}, not "${label(pv.family)}"`);
     if (typeof pv.prices_file !== "string" || !pv.prices_file) bad(`provider "${label(pn)}" needs a prices_file`);
     pv.prices = readJson(rel(pv.prices_file), "a prices file");
   }
@@ -390,7 +394,7 @@ export function loadStageConfig(file) {
       if (name !== GRADER && st.model === sc.stages[GRADER].model) bad(`the ${GRADER} stage shares its model with stage "${label(name)}": a grader must be a different model`);
     }
     // DRV-88: the grader may not be in the family of the agents that build (staff-pm, tests-pre, build) unless the top-level override is exactly true.
-    const familyOf = (st) => (st && st.provider !== undefined ? sc.providers[st.provider].family : undefined);
+    const familyOf = (st) => (st && st.provider !== undefined ? sc.providers[st.provider].family ?? protocolFamily(sc.providers[st.provider]) : undefined);
     const gf = familyOf(sc.stages[GRADER]);
     if (gf !== undefined && sc[INTERIM_KEY] !== true) {
       for (const n of ["staff-pm", "tests-pre", "build"]) if (familyOf(sc.stages[n]) === gf) bad(`the ${GRADER} stage is in the same model family (${label(gf)}) as stage "${n}": use a grader from another family`);
