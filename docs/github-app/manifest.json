@@ -1,0 +1,13 @@
+{
+  "name": "Studio repo settings",
+  "url": "https://github.com/holroydchase-afk/studio-agents",
+  "public": false,
+  "default_events": [],
+  "default_permissions": {
+    "administration": "write",
+    "pages": "write",
+    "environments": "write",
+    "contents": "read",
+    "metadata": "read"
+  }
+}
