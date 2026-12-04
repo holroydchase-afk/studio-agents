@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://api.github.com; form-action https://github.com; base-uri 'none'">
+<title>Set up the repo-settings GitHub App</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; background: #fff; }
+  button, a.button { display: inline-block; min-height: 48px; padding: 0.6rem 1.2rem; font: inherit; color: #fff; background: #0b5cad; border: 0; border-radius: 6px; text-decoration: none; cursor: pointer; }
+  [hidden] { display: none; }
+  #status { padding: 0.6rem 0.8rem; background: #eef3f8; border-radius: 6px; }
+  code { background: #f0f0f0; padding: 0 0.25rem; }
+</style>
+</head>
+<body>
+<h1>Set up the repo-settings GitHub App</h1>
+<p>This is a one-time setup. It runs only in your browser on this computer. The private key you get at the end is never committed to any repository and is not sent anywhere except GitHub.</p>
+<p id="status" role="status" aria-live="polite">Loading.</p>
+
+<section id="start-box" hidden>
+  <h2>Step 1. Create the App</h2>
+  <p>Tap the button. GitHub asks you to sign in and confirm, then brings you back here.</p>
+  <form id="start" method="post" action="https://github.com/settings/apps/new">
+    <input type="hidden" name="manifest" id="manifest">
+    <button type="submit">Create GitHub App</button>
+  </form>
+</section>
+
+<section id="result-box" hidden>
+  <h2>Your App</h2>
+  <p>App ID: <strong id="app-id"></strong></p>
+  <p>The private key is never shown on screen. Tap the button to copy it, then paste it into the secret in step 3.</p>
+  <p><button type="button" id="copy">Copy the key</button></p>
+  <h2>Step 2. Install it</h2>
+  <p><a class="button" id="install" href="https://github.com/settings/installations">Install the App</a> Choose <strong>All repositories</strong>.</p>
+  <h2>Step 3. Save two secrets</h2>
+  <p>Open <a href="https://github.com/holroydchase-afk/studio-agents/settings/environments">the studio-agents environments</a>, make an environment named <code>repo-settings</code> (only the main branch, you as required reviewer), and add the secrets <code>APP_ID</code> (the number above) and <code>APP_PRIVATE_KEY</code> (the key you copied).</p>
+</section>
+<script type="module" src="setup.js"></script>
+</body>
+</html>
