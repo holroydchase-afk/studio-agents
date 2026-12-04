@@ -32,17 +32,15 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { LEAKS } from "./check-story-entry.mjs";
 import { VERDICTS, SLUG } from "./check-agent-run.mjs";
+import { EXTRA_PROTOCOLS } from "./agent-protocols.mjs";
 
 const NOTE = "What leaves the machine: the system prompt, the task, tool results and the message history are sent to the provider host named in base_url. The transcript and run.md stay local. Use only synthetic or public tasks until the vendor's terms are cited (with date and URL).";
 const USAGE = `usage: agent-runner.mjs --config FILE --task FILE --out DIR [--tools FILE.mjs] [--allow-repo-out]\n${NOTE}`;
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_TRANSPORT_RETRIES = 2;
 const CLIP = 2000;
-// ANT-PR1 (docs/product/SPEC-MVP-ANTHROPIC.md): a provider speaks one of two protocols. openai-chat (the default) is /chat/completions with a
-// Bearer key; anthropic-messages is POST {base_url}/v1/messages with an x-api-key header. The version value is unverified (DRV-96).
-export const PROTOCOLS = ["openai-chat", "anthropic-messages"];
-export const ANTHROPIC_VERSION = "2023-06-01";
-export const DEFAULT_MAX_TOKENS = 8192;
+// A provider speaks one protocol, named by its `protocol` field: "openai-chat" (the default, built in below) or one the registry in
+// agent-protocols.mjs adds. Request and reply shape live in the protocol; this file names no vendor or model (RC-11).
 export const INTERIM_LABEL = "interim, same-family grader";
 const FAMILY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const INTERIM_KEY = "interim_same_family_grader";
@@ -91,7 +89,7 @@ function checkConfig(config, prices) {
   if (!["open", "closed-api"].includes(config.weights)) bad("config.weights must be open or closed-api");
   if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(config.api_key_env)) bad("config.api_key_env must be the NAME of an environment variable ending in _API_KEY");
   if (config.api_key_env === "ANTHROPIC_API_KEY") bad("config.api_key_env must not be ANTHROPIC_API_KEY (other tools on a machine read that name): use a dedicated name such as ANTHROPIC_MVP_API_KEY");
-  if (config.protocol !== undefined && !PROTOCOLS.includes(config.protocol)) bad(`config.protocol must be one of: ${PROTOCOLS.join(", ")}`);
+  if (config.protocol !== undefined && !knownProtocol(config.protocol)) bad(`config.protocol must be one of: ${protocolNames()}`);
   if (config.max_tokens !== undefined && (!Number.isInteger(config.max_tokens) || config.max_tokens < 1)) bad("config.max_tokens must be a positive whole number");
   checkBaseUrl(config.base_url);
   if (config.timeout_ms !== undefined && (!Number.isInteger(config.timeout_ms) || config.timeout_ms < 1)) bad("config.timeout_ms must be a positive integer (milliseconds)");
@@ -188,15 +186,33 @@ function chatUsage(body) {
   const u = body && body.usage;
   return u && count(u.prompt_tokens) && count(u.completion_tokens) ? { input: u.prompt_tokens, output: u.completion_tokens } : null;
 }
-// Cache token counts, when present, are charged as plain input: with the price table ignoring caching that only overstates cost.
-export function messagesUsage(body) {
-  const u = body && body.usage;
-  if (!u || !count(u.input_tokens) || !count(u.output_tokens)) return null;
-  let input = u.input_tokens;
-  for (const k of ["cache_creation_input_tokens", "cache_read_input_tokens"]) if (u[k] !== undefined && u[k] !== null) { if (!count(u[k])) return null; input += u[k]; }
-  return { input, output: u.output_tokens };
-}
-const inputOf = (a) => { try { const v = typeof a === "string" ? JSON.parse(a || "{}") : a; return TYPES.object(v) ? v : {}; } catch { return {}; } };
+// The built-in protocol: OpenAI-shape chat completions (default). Same interface as the registered ones (see agent-protocol-messages.mjs).
+const chat = {
+  name: "openai-chat",
+  systemInMessages: true,
+  cutField: "finish_reason",
+  toolSpec: (t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }),
+  url: (base) => `${base}/chat/completions`,
+  headers: (key) => ({ "Content-Type": "application/json", Authorization: `Bearer ${key}` }),
+  body: ({ config, messages }) => ({ model: config.model, messages }),
+  usage: chatUsage,
+  parse(body, { stripThink: strip, defs }) {
+    const msg = body.choices && body.choices[0] && body.choices[0].message;
+    if (!msg) return { error: "no message" };
+    let calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    if (calls.some((c) => !c || typeof c !== "object")) return { error: "malformed tool call" };
+    let text = textOf(msg.content);
+    if (text !== null) text = strip(text);
+    if (!calls.length && text && defs.size) { const e = embeddedCalls(text, defs); calls = e.calls; text = calls.length ? e.text : text; }
+    return { text, calls, reason: body.choices[0].finish_reason };
+  },
+  assistantMessage: (text, calls) => ({ role: "assistant", content: text === "" && calls.length ? null : text, ...(calls.length ? { tool_calls: calls } : {}) }),
+  cut: (reason) => reason === "length" || reason === "content_filter",
+  toolResults: (items) => items.map((x) => ({ role: "tool", tool_call_id: x.id, content: x.content })),
+};
+const PROTOCOL_TABLE = { [chat.name]: chat, ...EXTRA_PROTOCOLS };
+const knownProtocol = (n) => typeof n === "string" && Object.hasOwn(PROTOCOL_TABLE, n);
+const protocolNames = () => Object.keys(PROTOCOL_TABLE).join(", ");
 
 // Integer micro-dollars (1 USD per million tokens is exactly 1 micro-dollar per token): tokens times the price scaled by 1e6, summed as
 // integers, rounded UP once per call. No floating point reaches the total.
@@ -214,12 +230,12 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
   if (!key) bad(`environment variable ${config.api_key_env} is not set`);
   const redact = (s) => String(s).split(key).join("[redacted]");
   const defs = new Map((config.tools || []).map((t) => [t.name, t]));
-  const isMsg = config.protocol === "anthropic-messages";
-  const toolSpecs = (config.tools || []).map((t) => (isMsg ? { name: t.name, description: t.description, input_schema: t.parameters } : { type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  const url = `${config.base_url.replace(/\/+$/, "")}${isMsg ? "/v1/messages" : "/chat/completions"}`;
+  const proto = PROTOCOL_TABLE[config.protocol ?? chat.name];
+  const toolSpecs = (config.tools || []).map(proto.toolSpec);
+  const url = proto.url(config.base_url.replace(/\/+$/, ""));
 
   const messages = [];
-  if (config.system_prompt && !isMsg) messages.push({ role: "system", content: config.system_prompt });
+  if (config.system_prompt && proto.systemInMessages) messages.push({ role: "system", content: config.system_prompt });
   messages.push({ role: "user", content: task });
 
   const transcript = [];
@@ -233,12 +249,9 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
     if (steps >= config.max_steps) { finish("step-limit"); break; }
     steps++;
     log({ step: steps, kind: "request", model: config.model, messages: messages.length });
-    const body = isMsg
-      ? { model: config.model, max_tokens: config.max_tokens ?? DEFAULT_MAX_TOKENS, ...(config.system_prompt ? { system: config.system_prompt } : {}), messages }
-      : { model: config.model, messages };
+    const body = proto.body({ config, messages });
     if (toolSpecs.length) body.tools = toolSpecs;
-    const headers = isMsg ? { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION } : { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
-    const req = { url, method: "POST", headers, body, timeout_ms: config.timeout_ms || DEFAULT_TIMEOUT_MS };
+    const req = { url, method: "POST", headers: proto.headers(key), body, timeout_ms: config.timeout_ms || DEFAULT_TIMEOUT_MS };
 
     let res;
     for (let attempt = 0; ; attempt++) {
@@ -257,7 +270,7 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
       break;
     }
 
-    const u = isMsg ? messagesUsage(res.body) : chatUsage(res.body);
+    const u = proto.usage(res.body);
     if (!u) {
       log({ step: steps, kind: "response", error: "no usage" });
       finish("no-usage");
@@ -267,36 +280,19 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
     usage.output += u.output;
     cost += (u.input * price.input_per_mtok + u.output * price.output_per_mtok) / 1e6;
 
-    let calls, text, reason;
-    if (isMsg) {
-      const blocks = Array.isArray(res.body.content) ? res.body.content.filter((b) => b && typeof b === "object") : null;
-      if (!blocks) { log({ step: steps, kind: "response", usage: { input: u.input, output: u.output }, cost_usd: cost, error: "no message" }); finish("failed"); break; }
-      // thinking blocks are dropped like <think> text; only text and tool_use blocks are kept
-      text = stripThink(blocks.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text).join(""));
-      calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: b.input } }));
-      reason = res.body.stop_reason;
-    } else {
-      const msg = res.body.choices && res.body.choices[0] && res.body.choices[0].message;
-      if (!msg) { log({ step: steps, kind: "response", usage: { input: u.input, output: u.output }, cost_usd: cost, error: "no message" }); finish("failed"); break; }
-      calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      if (calls.some((c) => !c || typeof c !== "object")) { log({ step: steps, kind: "response", usage: { input: u.input, output: u.output }, cost_usd: cost, error: "malformed tool call" }); finish("failed"); break; }
-      text = textOf(msg.content);
-      if (text !== null) text = stripThink(text);
-      if (!calls.length && text && defs.size) { const e = embeddedCalls(text, defs); calls = e.calls; text = calls.length ? e.text : text; }
-      reason = res.body.choices[0].finish_reason;
-    }
+    const parsed = proto.parse(res.body, { stripThink, defs });
+    if (parsed.error) { log({ step: steps, kind: "response", usage: { input: u.input, output: u.output }, cost_usd: cost, error: parsed.error }); finish("failed"); break; }
+    let { calls, text, reason } = parsed;
     calls = normalizeCalls(calls, steps);
     final = text || "";
     log({
       step: steps, kind: "response", usage: { input: u.input, output: u.output }, cost_usd: cost,
       content: text === null || (text === "" && calls.length) ? null : redact(text).slice(0, CLIP), tool_calls: calls.map((c) => label(c.function && c.function.name)),
     });
-    if (isMsg) messages.push({ role: "assistant", content: [...(text ? [{ type: "text", text }] : []), ...calls.map((c) => ({ type: "tool_use", id: c.id, name: c.function && c.function.name, input: inputOf(c.function && c.function.arguments) }))] });
-    else messages.push({ role: "assistant", content: text === "" && calls.length ? null : text, ...(calls.length ? { tool_calls: calls } : {}) });
+    messages.push(proto.assistantMessage(text, calls));
 
     if (cost > config.max_cost_usd) { finish("cost-cap"); break; }
-    const cut = isMsg ? reason === "max_tokens" || reason === "refusal" : reason === "length" || reason === "content_filter";
-    if (!calls.length && cut) { log({ step: steps, kind: "response", error: `reply cut off (truncated): ${isMsg ? "stop_reason" : "finish_reason"} ${label(reason)}` }); finish("failed"); break; }
+    if (!calls.length && proto.cut(reason)) { log({ step: steps, kind: "response", error: `reply cut off (truncated): ${proto.cutField} ${label(reason)}` }); finish("failed"); break; }
     if (!calls.length) { finish("done"); break; }
 
     // Validate every call first: if any is invalid none run, and every call id still gets a reply.
@@ -309,8 +305,7 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
     });
     if (checked.some((x) => x.error)) {
       const said = (x) => (x.error ? `Invalid call, not run: ${x.error}. Send it again with valid arguments.` : "Not run: another call in this step was invalid. Send it again.");
-      if (isMsg) messages.push({ role: "user", content: checked.map((x) => ({ type: "tool_result", tool_use_id: x.c.id, content: said(x), is_error: true })) });
-      else for (const x of checked) messages.push({ role: "tool", tool_call_id: x.c.id, content: said(x) });
+      messages.push(...proto.toolResults(checked.map((x) => ({ id: x.c.id, content: said(x), isError: true }))));
       if (schemaRetried) { finish("invalid-args"); break; }
       schemaRetried = true;
       retries++;
@@ -318,7 +313,7 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
       continue;
     }
     schemaRetried = false;
-    const results = []; // Messages: every tool_result of one step goes back in ONE user message
+    const results = [];
     for (const x of checked) {
       let out, failed = false;
       try {
@@ -327,11 +322,10 @@ export async function runAgent({ config, prices, task, tools = {}, transport = d
         out = String(await fn(x.args));
       } catch (e) { out = safeError(e); failed = true; }
       out = redact(out);
-      if (isMsg) results.push({ type: "tool_result", tool_use_id: x.c.id, content: out, ...(failed ? { is_error: true } : {}) });
-      else messages.push({ role: "tool", tool_call_id: x.c.id, content: out });
+      results.push({ id: x.c.id, content: out, isError: failed });
       log({ step: steps, kind: "tool_result", tool: label(x.name), error: failed, content: out.slice(0, CLIP) });
     }
-    if (isMsg) messages.push({ role: "user", content: results });
+    messages.push(...proto.toolResults(results));
   }
   return { stop, steps, usage, cost_usd: cost, retries, final, transcript };
 }
@@ -374,7 +368,7 @@ export function loadStageConfig(file) {
     if (!TYPES.object(pv)) bad(`provider "${label(pn)}" must be an object`);
     if ("api_key" in pv) bad(`provider "${label(pn)}" has an api_key field: put the NAME of an env var in api_key_env instead`);
     if (INTERIM_KEY in pv) bad(`${INTERIM_KEY} belongs at the top level of the stages file, not in provider "${label(pn)}"`);
-    if (pv.protocol !== undefined && !PROTOCOLS.includes(pv.protocol)) bad(`provider "${label(pn)}" protocol must be one of: ${PROTOCOLS.join(", ")}`);
+    if (pv.protocol !== undefined && !knownProtocol(pv.protocol)) bad(`provider "${label(pn)}" protocol must be one of: ${protocolNames()}`);
     if (pv.family !== undefined && (typeof pv.family !== "string" || !FAMILY.test(pv.family))) bad(`provider "${label(pn)}" family must be a short lowercase name (lowercase letters, digits and hyphens)`);
     if (typeof pv.prices_file !== "string" || !pv.prices_file) bad(`provider "${label(pn)}" needs a prices_file`);
     pv.prices = readJson(rel(pv.prices_file), "a prices file");
@@ -387,9 +381,8 @@ export function loadStageConfig(file) {
     if (st.system_prompt_file) {
       try { st.system_prompt = readFileSync(rel(st.system_prompt_file), "utf8"); } catch { bad(`stage "${label(name)}": can't read the system prompt file`); }
     }
-    // A claude- model under any declared family but anthropic is a mislabel (DRV-93): refused, so the family check below can be trusted.
-    const fam = sc.providers[st.provider].family;
-    if (typeof st.model === "string" && st.model.startsWith("claude-") && fam !== undefined && fam !== "anthropic") bad(`stage "${label(name)}" uses a claude- model under provider family "${label(fam)}": a claude- model is family anthropic`);
+    // A model id whose family a registered protocol knows, under another declared family, is a mislabel (DRV-93).
+    for (const px of Object.values(EXTRA_PROTOCOLS)) if (px.checkModel) px.checkModel(st.model, sc.providers[st.provider].family, (m) => bad(`stage "${label(name)}": ${m}`));
     checkConfig(flatConfig(sc, name), sc.providers[st.provider].prices); // agent name, key env name, https host, caps, price entry
   }
   if (sc.stages[GRADER]) {
