@@ -16,7 +16,7 @@ A real agent has a goal, uses tools, makes decisions over several steps, and che
 | `release-captain` | agents (added from ccwatts, Nov 22) | Agent | Runs `check:release`, packs and installs the tarball, never publishes | None. Not in this repo yet |
 | `grandparent-ux` | Hearth only | Persona rubric | A persona and rules layered on `ux-reviewer` | None |
 | `focus-coach` | was agents | **Not an agent** | Reads one file and emits two lines. Moved: the `focus-check` skill already holds all of it | n/a |
-| `review-rounds`, `ux-review`, `staff-pm`, `story-and-positioning`, `focus-check`, `digest`, `night-prep`, `onboard`, `recruiter-review` | skills | Skill | Procedures with no autonomy. `ux-review`, `staff-pm`, `story-and-positioning`, `focus-check` mirror an agent for chats with no repo | n/a |
+| `review-rounds`, `ux-review`, `staff-pm`, `story-and-positioning`, `focus-check`, `digest`, `night-prep`, `onboard`, `recruiter-review`, `plan-sanity-check` | skills | Skill | Procedures with no autonomy. `ux-review`, `staff-pm`, `story-and-positioning`, `focus-check` mirror an agent for chats with no repo | n/a |
 | `docs/design-rules.md`, `docs/studio-standard.md`, `docs/session-rules.md` | docs | Rule | Reference text the agents read | n/a |
 
 What a product hiring manager wants for each agent: an eval score with a plain-session baseline, before and after examples from a real product, and a sample run log. Only qa-tdd and ux-reviewer have the first today; none ship a curated sample run.

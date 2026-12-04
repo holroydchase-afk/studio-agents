@@ -210,7 +210,7 @@ check "SYNCDEP-1 sync-tools of agent-guard copies its local imports transitively
 check "SYNCDEP-1 sync-tools of agent-memory copies ux-search, check-agent-run and check-story-entry" bash -c "d=\$(mktemp -d); bash '$root/scripts/sync-tools.sh' \"\$d\" agent-memory >/dev/null; for t in agent-memory ux-search check-agent-run check-story-entry; do test -f \"\$d/scripts/\$t.mjs\" || { echo \"missing \$t.mjs\"; exit 1; }; done"
 check "SYNCDEP-2 sync-tools names each dependency it added" bash -c "o=\$(bash '$root/scripts/sync-tools.sh' \"\$(mktemp -d)\" agent-guard); echo \"\$o\"; echo \"\$o\" | grep -qx 'synced check-agent-run (needed by agent-guard)' || { echo 'no check-agent-run needed-by line'; exit 1; }; echo \"\$o\" | grep -q 'synced check-story-entry (needed by ' || { echo 'no check-story-entry needed-by line'; exit 1; }"
 check "SYNCDEP-3 sync-tools of qa-run3 (no local imports) copies only itself" bash -c "d=\$(mktemp -d); o=\$(bash '$root/scripts/sync-tools.sh' \"\$d\" qa-run3); echo \"\$o\"; test \"\$(ls \"\$d/scripts\")\" = qa-run3.mjs || { echo \"extra files: \$(ls \"\$d/scripts\")\"; exit 1; }; ! echo \"\$o\" | grep -q needed"
-check "SYNCDEP-3 sync-tools with no names copies each tool exactly once, with no needed-by lines" bash -c "d=\$(mktemp -d); o=\$(bash '$root/scripts/sync-tools.sh' \"\$d\"); n=\$(ls '$root/tools'/*.mjs | wc -l); test \"\$(echo \"\$o\" | grep -c '^synced [a-z0-9-]*\$')\" = \"\$n\" || { echo \"expected \$n plain synced lines\"; echo \"\$o\"; exit 1; }; test \"\$(echo \"\$o\" | grep '^synced ' | sort | uniq -d | wc -l)\" = 0 || { echo duplicate; exit 1; }; ! echo \"\$o\" | grep -q needed"
+check "SYNCDEP-3 sync-tools with no names copies each tool exactly once, with no needed-by lines" bash -c "d=\$(mktemp -d); o=\$(bash '$root/scripts/sync-tools.sh' \"\$d\"); n=\$(ls '$root/tools'/*.mjs '$root/tools'/*.ts | wc -l); test \"\$(echo \"\$o\" | grep -c '^synced [a-z0-9-]*\$')\" = \"\$n\" || { echo \"expected \$n plain synced lines\"; echo \"\$o\"; exit 1; }; test \"\$(echo \"\$o\" | grep '^synced ' | sort | uniq -d | wc -l)\" = 0 || { echo duplicate; exit 1; }; ! echo \"\$o\" | grep -q needed"
 
 # Every tool is listed in the README; ux-shots passes its tests (browser cases skip without Playwright).
 for f in "$root"/tools/*.mjs; do
@@ -611,6 +611,8 @@ check "own kit: check-agents.sh passes this repo's CLAUDE.md and .claude/agents/
 check "STD-1 docs/studio-standard.md exists and CLAUDE-agents.md, CLAUDE.md, session-rules.md and README point at it" bash -c "test -f '$root/docs/studio-standard.md' && for f in templates/CLAUDE-agents.md CLAUDE.md docs/session-rules.md README.md; do grep -q 'studio-standard.md' \"$root/\$f\" || { echo \"no link in \$f\"; exit 1; }; done"
 check "STD-2 studio-standard.md covers every section an intake checks" bash -c "for h in 'Working with Chase' 'The team' 'Docs every repo keeps' 'How work gets built' 'Shipping and the queue' 'Keeping in sync' 'Token hygiene' 'Public repos' 'Adopting it'; do grep -q \"^## .*\$h\" '$root/docs/studio-standard.md' || { echo \"missing section: \$h\"; exit 1; }; done"
 check "STD-3 every thread opens the same way: the standard and the CLAUDE-agents template carry the opening line and the spec, tests, build, PR order" bash -c "grep -q '^## 2a. Every thread opens' '$root/docs/studio-standard.md' && for f in docs/studio-standard.md templates/CLAUDE-agents.md; do grep -q \"chief of staff for\" '$root/'\$f && grep -q 'First the staff PM writes up the spec, then tests, then the build' '$root/'\$f && grep -q \"I'll post the PR when it's ready\" '$root/'\$f || { echo \"opening rule missing in \$f\"; exit 1; }; done"
+check "NSC-1 studio-standard.md has section 5a No skipped checks with its four rules" bash -c "grep -q '^## 5a. No skipped checks' '$root/docs/studio-standard.md' && for p in 'No merge with any required check red' 'No faked evidence' 'fixed at the root' 'never edit a permission setting'; do grep -q \"\$p\" '$root/docs/studio-standard.md' || { echo \"5a missing phrase: \$p\"; exit 1; }; done"
+check "NSC-2 CLAUDE-agents.md carries the one-sentence No skipped checks rule pointing at studio-standard.md section 5a" bash -c "grep -i 'No skipped checks' '$root/templates/CLAUDE-agents.md' | grep -q 'studio-standard.md.*section 5a'"
 check "CLAUDE-agents.md, CLAUDE.md and session-rules.md carry the intro-by-role rule" bash -c "grep -q 'introduces itself by role' '$root/templates/CLAUDE-agents.md' && grep -q 'introduces itself by role' '$root/CLAUDE.md' && grep -q 'opens with who you are, by role' '$root/docs/session-rules.md'"
 
 # Repeat-prompt nudge: hook script, no prompt text in the log, nudges once at 3 similar prompts a day.
@@ -686,6 +688,16 @@ check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'clau
 
 # Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
 check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
+
+# Plan sanity check (docs/product/SPEC-PLAN-REVIEW.md, PLN-13..15). The checker tests are tests/check-plan-review.test.mjs.
+psc="$root/plugins/studio/skills/plan-sanity-check/SKILL.md"
+check "PLN-13 plan-sanity-check SKILL.md exists with both mentor seats, the plan-review block, the 3-fix cap and the run line" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in staff-pm-mentor principal-engineer-mentor '\`\`\`plan-review' 'at most 3' 'run:'; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-13 plan-sanity-check SKILL.md states the independence rules (fresh-context, challenge, never self or same-thread)" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in fresh-context challenge same-thread other-model; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-18 plan-sanity-check SKILL.md shows the good:, bad: and learn: lines" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in 'good:' 'bad:' 'learn:'; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-13 plan-sanity-check SKILL.md names the checker tools/check-plan-review.ts" bash -c "grep -qF 'check-plan-review.ts' '$psc'"
+check "PLN-14 studio-standard section 4 mentions plan-sanity-check" bash -c "awk '/^## /{on=(\$0 ~ /^## 4\\./)} on' '$root/docs/studio-standard.md' | grep -q 'plan-sanity-check'"
+check "PLN-15 README Skills line lists plan-sanity-check" bash -c "grep '^Skills' '$root/README.md' | grep -q 'plan-sanity-check'"
+check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c "grep -q '^|.*plan-sanity-check' '$aa'"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

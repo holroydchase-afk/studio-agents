@@ -36,7 +36,8 @@ async function atOutput() {
 test("FDX-UX-R1 card 1 asks 'Before it runs: full app or a quick web prototype?' and nothing asks 'What should I build?'", async () => {
   const { s } = await atOutput();
   assert.equal(last(s).settingKey, "output");
-  assert.equal(last(s).text, "Before it runs: full app or a quick web prototype?");
+  // FDP-6 (M6.2) replaces the title "Before it runs: full app or a quick web prototype?" with the shorter one below.
+  assert.equal(last(s).text, "Full app or a quick web prototype?");
   assert.doesNotMatch(lines(last(s)).join("\n"), /What should I build/);
 });
 
@@ -49,7 +50,8 @@ test("FDX-UX-R1 the other cards keep their titles (Which stack?, Where should it
 
 test("FDX-UX-R2 each note is its own sentence: the coming-later lines and the web-app note, with no run-on", async () => {
   const { s, go } = await atOutput();
-  assert.ok(last(s).lines.includes("Coming later: Prototype first, then full app."), JSON.stringify(last(s).lines));
+  // FDP-6: the output card no longer says "Coming later: Prototype first, then full app." (the host card keeps its coming-later line).
+  assert.ok(!last(s).lines.some((l) => /Coming later/.test(l)), JSON.stringify(last(s).lines));
   const host = await go(await go(s, "Full app"), "Plain HTML");
   assert.equal(last(host).settingKey, "hosting");
   assert.ok(last(host).lines.includes("Note: this is a web app, not a phone app."), JSON.stringify(last(host).lines));
@@ -95,12 +97,14 @@ test("FDX-UX-R3 'Use defaults and run' on card 1 runs once with the defaults; th
   assert.match(runner.submits[0], /\n## Settings\nOutput: Full app\nStack: Expo \/ React Native\nHosting: Hosted by us\n?$/);
 });
 
-test("FDX-UX-R3 on the chat adapter the label is the one quiet choice on cards 1 and 2, and the hosting card has no quiet choice", async () => {
+test("FDX-UX-R3 on the chat adapter the label is the one quiet choice on card 2 only (FDP-6: card 1 has it as the primary), and the hosting card has no quiet choice", async () => {
   const { s, go } = await atOutput();
   const { partsOf } = await import("../src/front-door.adapter.ts");
   const choicesOf = (c) => partsOf(c).find((p) => p.kind === "ChoiceButtons").payload.choices;
   const stack = await go(s, "Full app");
-  for (const c of [last(s), last(stack)]) assert.deepEqual(choicesOf(c).filter((x) => x.variant === "quiet").map((x) => x.label), [RUN]);
+  // FDP-6: on the output card "Use defaults and run" is the primary, so it is no longer quiet; it stays the one quiet choice on the stack card.
+  assert.deepEqual(choicesOf(last(s)).filter((x) => x.variant === "quiet").map((x) => x.label), []);
+  assert.deepEqual(choicesOf(last(stack)).filter((x) => x.variant === "quiet").map((x) => x.label), [RUN]);
   const host = choicesOf(last(await go(stack, "Expo / React Native")));
   assert.equal(host.length, 1);
   assert.equal(host[0].label, "Hosted by us");
