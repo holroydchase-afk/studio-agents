@@ -250,17 +250,17 @@ function cmdAgreement(f) {
   if (total < 1) throw bad("--total must be at least 1");
   if (agree > total) throw bad("--agree cannot be above --total");
   const [low, high] = wilson(agree, total);
-  const claim = total < 20 ? "model-graded" : agree * 5 >= total * 4 ? "consistent with" : null;
+  // Intake #229: the 16-of-20 bar is retired; the claim is always model-graded until the taste-sheet gate is set.
+  const claim = "model-graded", gate = "pending: taste-sheet agreement, threshold to be set once there are enough marks";
   if (f.json) {
-    say(JSON.stringify({ agree, total, low: +low.toFixed(4), high: +high.toFixed(4), claim }));
+    say(JSON.stringify({ agree, total, low: +low.toFixed(4), high: +high.toFixed(4), claim, gate }));
     return 0;
   }
   const pct = (x) => `${Math.round(x * 100)}%`;
-  say(`${agree} of ${total} agree (${pct(agree / total)}).`);
+  say(`${agree} of ${total} agree.`);
   say(`95% interval (Wilson): ${pct(low)} to ${pct(high)}.`);
-  if (claim === "model-graded") say("Claim: model-graded only (fewer than 20 marks).");
-  else if (claim) say("Claim: consistent with agreement between the grader and the marks.");
-  else say("No claim: agreement is under 80%, so the rubric is revised before any claim.");
+  say("Claim: model-graded only.");
+  say(`Agreement gate: ${gate}.`);
   return 0;
 }
 

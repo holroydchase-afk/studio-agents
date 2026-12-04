@@ -21,7 +21,7 @@
 //   - Receipts reach only lanes whose Reader includes B (TBR-R3); --lane selects one lane's prompt.
 //   - record input is JSON {n, arm, grader_model, generator_model, rubric_version, votes:"2-1", scores:{lane:int}}; votes is three votes (TBR-R4).
 //   - Model family is the vendor prefix of the name: claude*, gpt*, qwen*, llama*, gemini*, mistral*; a "vendor/" prefix and case are ignored.
-//   - agreement 95% interval is a standard binomial interval (Wilson or Clopper-Pearson, the test accepts either); --json gives {agree,total,low,high,claim}.
+//   - agreement 95% interval is a standard binomial interval (Wilson or Clopper-Pearson, the test accepts either); --json gives {agree,total,low,high,claim,gate}; claim is always model-graded (intake #229).
 //   - noise input is {runs:[{lane:score x7} x5]}; median input is {lane:[a,b,c]}; both exit 2 on the wrong run count.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -453,56 +453,57 @@ test("TBR-R5 median does not depend on the order of the three runs", () => {
 
 // ---- TBR-5 agreement and interval wording (TBR-R5, R8) ----
 
-test("TBR-5 15 of 20 says '15 of 20', shows the 95 percent interval, and refuses 'top bar' and 'calibrated'", () => {
+const GATE = "pending: taste-sheet agreement, threshold to be set once there are enough marks";
+// Intake #229 (Chase, Dec 2): the daily taste sheet replaces the 20 blind pairs; the 16-of-20 bar is retired.
+// The old tests asserting 16/19/20 of 20 => "consistent with" are replaced on purpose, by that decision (not a weakened test).
+
+test("TBR-5 15 of 20 says '15 of 20', shows the 95 percent interval, and refuses 'top bar', 'calibrated' and 'consistent with'", () => {
   const r = ok(run(["agreement", "--agree", "15", "--total", "20"]));
   assert.match(r.out, /15 of 20/);
   assert.match(r.out, /95\s?%/);
   assert.match(r.out, /\d{2}(\.\d+)?\s?%?\s*(to|-|–)\s*\d{2}(\.\d+)?\s?%/, `an interval like 53% to 89%: ${r.out}`);
   assert.doesNotMatch(r.out, /top bar|calibrated|consistent with|proven/i);
-  assert.match(r.out, /revis/i, "under 80 percent: the rubric is revised before any claim (TBR-R5)");
 });
 
-test("TBR-5 16 of 20 says 'consistent with', never 'proven'", () => {
-  const r = ok(run(["agreement", "--agree", "16", "--total", "20"]));
-  assert.match(r.out, /16 of 20/);
-  assert.match(r.out, /consistent with/i);
-  assert.match(r.out, /95\s?%/);
-  assert.doesNotMatch(r.out, /proven|calibrated|top bar/i);
+test("TBR-5 #229 text output prints the pending gate line, no 80 percent line, no 'rubric is revised'", () => {
+  for (const [a, t] of [[15, 20], [16, 20], [20, 20], [12, 12], [0, 20]]) {
+    const r = ok(run(["agreement", "--agree", String(a), "--total", String(t)]));
+    assert.ok(r.out.includes(`Agreement gate: ${GATE}.`), `${a}/${t}: ${r.out}`);
+    assert.match(r.out, new RegExp(`${a} of ${t}`));
+    assert.doesNotMatch(r.out, /consistent with|proven|calibrated|top bar/i, `${a}/${t}`);
+    assert.doesNotMatch(r.out, /revised/i, `${a}/${t}`);
+    assert.doesNotMatch(r.out, /80\s?(%|percent)/i, `${a}/${t}`);
+    assert.match(r.out, /model-graded/i, `${a}/${t}`);
+  }
 });
 
-test("TBR-5 --json gives the interval numbers and the claim; the interval brackets the point estimate and is wide at n=20", () => {
+test("TBR-5 --json gives the interval numbers, claim 'model-graded' and the exact gate string", () => {
   const j15 = JSON.parse(ok(run(["agreement", "--agree", "15", "--total", "20", "--json"])).out);
   assert.equal(j15.agree, 15);
   assert.equal(j15.total, 20);
   assert.ok(j15.low > 0.45 && j15.low < 0.56, `low ${j15.low}`);
   assert.ok(j15.high > 0.86 && j15.high < 0.93, `high ${j15.high}`);
-  assert.ok(!j15.claim, "no claim at 15 of 20");
   const j16 = JSON.parse(ok(run(["agreement", "--agree", "16", "--total", "20", "--json"])).out);
   assert.ok(j16.low > 0.54 && j16.low < 0.6, `low ${j16.low}`);
   assert.ok(j16.high > 0.91 && j16.high < 0.95, `high ${j16.high}`);
-  assert.match(j16.claim, /consistent with/i);
-  assert.ok(j16.low < 0.8 && 0.8 < j16.high, "16 of 20 is 80% and the interval straddles it");
+  for (const j of [j15, j16]) {
+    assert.equal(j.claim, "model-graded");
+    assert.equal(j.gate, GATE);
+  }
 });
 
-test("TBR-5 boundaries: 0, 19, 20 of 20 and the 80 percent line (16 yes, 15 no)", () => {
-  const claim = (a) => JSON.parse(ok(run(["agreement", "--agree", String(a), "--total", "20", "--json"])).out).claim;
-  assert.ok(!claim(0));
-  assert.ok(!claim(15));
-  assert.match(claim(16), /consistent with/i);
-  assert.match(claim(19), /consistent with/i);
-  assert.match(claim(20), /consistent with/i);
+test("TBR-5 boundaries: 0, 15, 16, 19, 20 of 20, 12 of 12, 1 of 1 never pass; claim always model-graded, interval sane", () => {
+  for (const [a, t] of [[0, 20], [15, 20], [16, 20], [19, 20], [20, 20], [12, 12], [1, 1], [25, 40]]) {
+    const j = JSON.parse(ok(run(["agreement", "--agree", String(a), "--total", String(t), "--json"])).out);
+    assert.equal(j.claim, "model-graded", `${a}/${t}`);
+    assert.equal(j.gate, GATE, `${a}/${t}`);
+    assert.ok(!/consistent with|proven|calibrated|top bar/i.test(JSON.stringify(j)), `${a}/${t}`);
+    assert.ok(j.low >= 0 && j.high <= 1 && j.low <= a / t && a / t <= j.high, JSON.stringify(j));
+  }
   const j = JSON.parse(ok(run(["agreement", "--agree", "20", "--total", "20", "--json"])).out);
-  assert.ok(j.high <= 1 && j.high > 0.99 && j.low > 0.8 && j.low < 0.87, JSON.stringify(j));
+  assert.ok(j.high > 0.99 && j.low > 0.8 && j.low < 0.87, JSON.stringify(j));
   const z = JSON.parse(ok(run(["agreement", "--agree", "0", "--total", "20", "--json"])).out);
   assert.ok(z.low >= 0 && z.low < 0.01 && z.high > 0.13 && z.high < 0.2, JSON.stringify(z));
-});
-
-test("TBR-R5 fewer than 20 marks means the claim is 'model-graded' only, even at 100 percent agreement", () => {
-  const r = ok(run(["agreement", "--agree", "12", "--total", "12"]));
-  assert.match(r.out, /model-graded/i);
-  assert.doesNotMatch(r.out, /consistent with|calibrated|top bar|proven/i);
-  const j = JSON.parse(ok(run(["agreement", "--agree", "19", "--total", "19", "--json"])).out);
-  assert.match(j.claim, /model-graded/i);
 });
 
 test("TBR-5 bad counts exit 2: negative, fractional, text, agree above total, zero total, missing flags", () => {

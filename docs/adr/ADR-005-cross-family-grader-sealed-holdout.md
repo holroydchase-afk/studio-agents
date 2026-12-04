@@ -11,7 +11,7 @@ The earlier Building Blocks v1 to v2 comparison came out "not proven": controls 
 - The held-out ideas are chosen and hashed (SHA-256 of idea text) before the dry run and before any fix round. `read-held-out` marks a set read once; fixing after reading spends it, and the spent set is reported as development. The final claim uses a second sealed set (TBR-R11).
 - Absolute 1 to 10 lane scores decide the bar; pairwise votes decide A/B and Chase's marks. Score = median of 3 grader runs, with min and max. Grader noise is measured first (one fixed input scored 5 times, lane spread at most 1 point) or the prompt is revised.
 - Where a tool can check a lane, the tool caps the grader (for example a red or flaky suite caps Test and CI rigor at 5).
-- Chase marks 20 blind pairs as the answer key; 16 of 20 is reported with its 95 percent interval (Wilson) and worded "consistent with", never "proven".
+- The daily taste sheet (Yes / Not yet per screen) replaces the 20 blind pairs as the calibration key (Chase, Dec 2, intake #229); the "16 of 20" claim is retired. Agreement is reported with its 95 percent interval (Wilson). Agreement gate: pending: taste-sheet agreement, threshold to be set once there are enough marks. Until then copy says "model-graded only". The calibration set is locked and never trained on, and the grader family is recorded on every score.
 - Graders get screenshots and the repo, never the author's description or the arm label; receipts reach only the engineer-reader lanes.
 
 ## Consequences
