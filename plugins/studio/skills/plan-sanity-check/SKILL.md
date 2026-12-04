@@ -41,7 +41,7 @@ PLN-R1 | fix (max 25 words) | done when (max 15 words)
 - `run:` is never empty. A build plan must give a command or a tap; only a plan with nothing runnable says `none: <reason>`.
 
 ## Check it
-Save the review to a file and run `node tools/check-plan-review.ts <review.md>` (add `--json` to parse it). Exit 0 means valid; 1 prints one reason per line, so fix and rerun. Hand Chase only a block that passes.
+Save the review to a file and run `node tools/check-plan-review.ts <review.md>` (in a synced product repo: `node scripts/check-plan-review.ts <review.md>`) (add `--json` to parse it). Exit 0 means valid; 1 prints one reason per line, so fix and rerun. Hand Chase only a block that passes.
 
 ## Learning-week log (Dec 4 to Dec 11)
 Run this on most plans and builds. After each review append one row to `docs/product/PLAN-REVIEW-LOG.md`: date, plan, verdict, reviewer, learn line, challenge, and whether Chase acted on it (fill that in later). No personal data (public repo). On Dec 11 staff-pm groups the rows into recurring gaps and gives Chase one card: keep running it everywhere, or only on big plans.
