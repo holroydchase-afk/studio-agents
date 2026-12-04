@@ -11,10 +11,10 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostRuleViolations, hostPrivacyViolations, flattenJobs, parseJobs, REFERENCE_HOST, GOOD_HOST } from "./fixtures/host-rules.mjs";
+import { hostRuleViolations, hostPrivacyViolations, flattenJobs, parseJobs, REFERENCE_HOST, GOOD_HOST, KEY_NAMES } from "./fixtures/host-rules.mjs";
 import { findUnpinned } from "../tools/check-actions-pinned.mjs";
 
-const HOST_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "hosts", "github-actions.yml");
+const HOST_FILE = process.env.HOST_FILE_UNDER_TEST || join(dirname(fileURLToPath(import.meta.url)), "..", "hosts", "github-actions.yml"); // env seam: QA runs these on a candidate host text
 
 // ---------- 1. the checker ----------
 test("PS-R17 the reference host (two jobs: driver, then push) passes both checkers and the action pins", () => {
@@ -133,6 +133,54 @@ for (const [name, [mut, id]] of Object.entries(MUTATIONS)) {
     assert.ok(v.includes(id), `expected ${id}, got ${JSON.stringify(v)}`);
   });
 }
+// ---------- DRV-94 key-slot pair: the ONE slot is MODEL_API_KEY or ANTHROPIC_MVP_API_KEY (CoS decision, Dec 4) ----------
+// Every key rule stays as strict for the Anthropic name as for the generic one: the same mutations, run on a reference host renamed to the pair's
+// other member, must still flag; and exactly one slot, never both, never another secret.
+const ANT = "ANTHROPIC_MVP_API_KEY";
+const ANT_HOST = REFERENCE_HOST.replaceAll("MODEL_API_KEY", ANT);
+test("DRV-94 the reference host renamed to ANTHROPIC_MVP_API_KEY passes both checkers (the pair is allowed, either name)", () => {
+  assert.notEqual(ANT_HOST, REFERENCE_HOST);
+  assert.deepEqual(KEY_NAMES, ["MODEL_API_KEY", ANT]);
+  assert.deepEqual(hostRuleViolations(ANT_HOST), []);
+  assert.deepEqual(hostPrivacyViolations(ANT_HOST), []);
+  assert.deepEqual(hostPrivacyViolations(ANT_HOST, { keyName: ANT }), []);
+  assert.deepEqual(hostPrivacyViolations(REFERENCE_HOST, { keyName: "MODEL_API_KEY" }), []);
+});
+test("DRV-94 the slot must be the stages file's api_key_env: ANTHROPIC_MVP_API_KEY in the host while the stages file reads MODEL_API_KEY (and the reverse) is flagged", () => {
+  assert.ok(hostPrivacyViolations(ANT_HOST, { keyName: "MODEL_API_KEY" }).includes("key-slot-not-stages-api-key-env"));
+  assert.ok(hostPrivacyViolations(REFERENCE_HOST, { keyName: ANT }).includes("key-slot-not-stages-api-key-env"));
+  assert.ok(hostPrivacyViolations(REFERENCE_HOST, { keyName: "ANTHROPIC_API_KEY" }).includes("key-name-not-allowed"), "the ambient name is never a slot");
+});
+const ANT_MUTATIONS = {
+  "the key in the run text (interpolated)": [(t) => t.replace('run: env -i PATH="$PATH"', `run: echo \${{ secrets.${ANT} }} && env -i PATH="$PATH"`), "expression-in-run-text"],
+  "the key moved to the job env": [(t) => t.replace("    timeout-minutes: 60\n", `    timeout-minutes: 60\n    env:\n      ${ANT}: \${{ secrets.${ANT} }}\n`), "secret-above-step-env"],
+  "the key in the checkout step": [(t) => t.replace("          persist-credentials: false\n      - name: Deny", `          persist-credentials: false\n        env:\n          K: \${{ secrets.${ANT} }}\n      - name: Deny`), "key-outside-driver-step"],
+  "the key not in the driver step's env": [(t) => t.replace(/^ +ANTHROPIC_MVP_API_KEY: \$\{\{ inputs.*\n/m, ""), "key-not-in-driver-step-env"],
+  "the key in the push job": [(t) => t.replace("          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n", `          REPO_TOKEN: \${{ secrets.GITHUB_TOKEN }}\n          ${ANT}: \${{ secrets.${ANT} }}\n`), "push-job-sees-key"],
+  "a second key slot beside the first (both names in one driver step env)": [(t) => t.replace("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}\n"), "two-key-slots"],
+  "a second key slot in the env of the driver step is not trimmed-clean either": [(t) => t.replace("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}\n"), "driver-step-env-not-trimmed"],
+  "the other name smuggled through env -i": [(t) => t.replace(`${ANT}="$${ANT}"`, `${ANT}="$${ANT}" MODEL_API_KEY="$${ANT}"`), "driver-env-not-trimmed"],
+  "an unlisted secret": [(t) => t.replace("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          X: ${{ secrets.OTHER_KEY }}\n"), "other-secret"],
+  "the ambient ANTHROPIC_API_KEY as a secret": [(t) => t.replace("          SLUG: ${{ inputs.slug }}\n", "          SLUG: ${{ inputs.slug }}\n          X: ${{ secrets.ANTHROPIC_API_KEY }}\n"), "other-secret"],
+  "no canary in the slot (the real key always)": [(t) => t.replace(/ANTHROPIC_MVP_API_KEY: \$\{\{ inputs.*\}\}\n/, `${ANT}: \${{ secrets.${ANT} }}\n`), "no-canary-in-key-slot"],
+  "the canary with no literal fallback (an empty canary secret falls through to the real key, PS-R21)": [(t) => t.replace(" || 'canary-secret-not-set')", ")"), "canary-falls-back-to-real-key"],
+  "the real key as the canary fallback (PS-R21)": [(t) => t.replace("'canary-secret-not-set'", `secrets.${ANT}`), "canary-falls-back-to-real-key"],
+  "the key written into the fake model file": [rep(`'"happy"'`, `"$${ANT}"`), "fake-writer-not-a-script"],
+  "the fake writer holding the key in its env": [rep("        if: ${{ inputs.dry_run }}\n        run: printf", `        if: \${{ inputs.dry_run }}\n        env:\n          K: \${{ secrets.${ANT} }}\n        run: printf`), "fake-writer-holds-secret"],
+};
+for (const [name, [mut, id]] of Object.entries(ANT_MUTATIONS)) {
+  test(`DRV-94 (ANTHROPIC_MVP_API_KEY slot) the checker flags ${name} as ${id}`, () => {
+    const text = mut(ANT_HOST);
+    assert.notEqual(text, ANT_HOST, "premise: the mutation changed the text");
+    const v = hostPrivacyViolations(text);
+    assert.ok(v.includes(id), `expected ${id}, got ${JSON.stringify(v)}`);
+  });
+}
+test("DRV-94 the generic-slot mutations still flag on MODEL_API_KEY: a second slot ANTHROPIC_MVP_API_KEY beside it is two-key-slots", () => {
+  const t = REFERENCE_HOST.replace("          SLUG: ${{ inputs.slug }}\n", `          SLUG: \${{ inputs.slug }}\n          ${ANT}: \${{ secrets.${ANT} }}\n`);
+  assert.ok(hostPrivacyViolations(t).includes("two-key-slots"));
+});
+
 test("PS-R17 a driver step line is where the reference puts the run (premise for the mutations)", () => {
   assert.ok(DRIVER_RUN && /--max-minutes 45/.test(DRIVER_RUN) && /env -i/.test(DRIVER_RUN));
 });
@@ -164,13 +212,16 @@ for (const [name, ids] of Object.entries(GROUPS)) {
 }
 const OLD_DRIVER_RUN = 'run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"';
 const FLAG = ' --fake-model-if-present "$RUNNER_TEMP/fake.json"';
+const SPEND = ' --spend-ledger "$RUNNER_TEMP/spend-ledger.json"'; // ANT-PR4 (DRV-94) may add this one flag, and only this one
+const slotName = (t) => KEY_NAMES.filter((n) => new RegExp(`\\b${n}\\b`).test(t)).join("+");
 test("DRV-73 the driver step is unchanged in shape beyond the flag: its run line minus the flag is exactly the line of before, and its env is still the key slot and the slug only", () => {
   const t = real();
   const line = t.split("\n").find((l) => l.includes("tools/mvp-driver.mjs run"));
   assert.ok(line.includes("--fake-model-if-present"), "the driver line carries the flag");
-  assert.equal(line.replace(FLAG, "").trim(), OLD_DRIVER_RUN);
+  assert.ok(KEY_NAMES.includes(slotName(t)), `exactly one slot name of the pair, got ${slotName(t)}`);
+  assert.equal(line.replace(FLAG, "").replace(SPEND, "").trim().replaceAll(slotName(t), "MODEL_API_KEY"), OLD_DRIVER_RUN, "the run line is the old one but for the pair's name, the optional --spend-ledger and the fake-model flag");
   const driver = parseJobs(t).jobs.find((j) => j.name === "driver").steps.find((s) => s.includes("tools/mvp-driver.mjs run"));
-  assert.match(driver, /^\s+MODEL_API_KEY: \$\{\{ inputs\.dry_run && \(secrets\.CANARY_KEY \|\| '[^']+'\) \|\| secrets\.MODEL_API_KEY \}\}$/m);
+  assert.match(driver, /^\s+(MODEL_API_KEY|ANTHROPIC_MVP_API_KEY): \$\{\{ inputs\.dry_run && \(secrets\.CANARY_KEY \|\| '[^']+'\) \|\| secrets\.\1 \}\}$/m);
   assert.match(driver, /^\s+SLUG: \$\{\{ inputs\.slug \}\}$/m);
   assert.equal([...driver.matchAll(/^ {10}([A-Z_]+):/gm)].length, 2, "exactly two env variables on the driver step");
   assert.doesNotMatch(driver, /^\s+if:/m, "the driver step itself has no if: (the toggle is the earlier step)");
