@@ -4,7 +4,7 @@
 // PINNED (spec leaves open):
 //   PS-R3 setup.js: no element (textContent, value, innerHTML, attributes) ever holds the pem; click on #copy writes the pem
 //         to navigator.clipboard once, sets #status to a message containing "copied", then drops the pem (a second click copies nothing).
-//   PS-R6 run() writes `::add-mask::<value>` lines through its `out` when env.GITHUB_ACTIONS is set, before the table.
+//   PS-R6 run() writes `::add-mask::<value>` lines through its `err` (stderr, not `out`: stdout is posted to a public issue) when env.GITHUB_ACTIONS is set (changed by PS-R6b, tests/repo-settings-maskleak.test.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -129,13 +129,13 @@ test("PS-R6 under GITHUB_ACTIONS the installation token and the App JWT are each
   const gh = fakeGitHub({ alpha: convergedState("alpha") });
   const seen = {};
   const r = await runTool(mod, { config: baseConfig(["alpha"]), argv: [], env: mintEnv({ GITHUB_ACTIONS: "true" }), fetch: mintFetch(gh, seen) });
-  const lines = r.stdout.split("\n");
+  // PS-R6b: masks moved from stdout (posted to a public issue) to the err channel (stderr).
+  const lines = r.stderr.split("\n");
   const mask = (v) => lines.findIndex((l) => l === `::add-mask::${v}`);
   assert.match(seen.jwt, /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/);
   assert.ok(mask(fakeToken()) >= 0, "installation token not masked");
   assert.ok(mask(seen.jwt) >= 0, "App JWT not masked");
-  const table = lines.findIndex((l) => l.startsWith("| repo"));
-  assert.ok(table > mask(fakeToken()) && table > mask(seen.jwt), "masks must come before any other output");
+  assert.ok(r.stdout.split("\n").some((l) => l.startsWith("| repo")), "table still on stdout");
 });
 test("PS-R6 outside GITHUB_ACTIONS no ::add-mask:: line is printed", async () => {
   const gh = fakeGitHub({ alpha: convergedState("alpha") });

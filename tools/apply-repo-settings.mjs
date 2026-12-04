@@ -302,7 +302,7 @@ function table(rows) {
   return lines.join("\n");
 }
 
-export async function run({ configText, argv = [], env = {}, fetch = globalThis.fetch, out = console.log, err = console.error }) {
+export async function run({ configText, argv = [], env = {}, fetch = globalThis.fetch, out = console.log, err = console.error, mask = err }) {
   const held = [env.GH_TOKEN, env.APP_PRIVATE_KEY].filter(Boolean);
   const emit = (code, lines, rows = [], to = out) => {
     const text = redact(lines.join("\n"), held);
@@ -343,8 +343,9 @@ export async function run({ configText, argv = [], env = {}, fetch = globalThis.
       let token = env.GH_TOKEN;
       if (!token) {
         token = await mintInstallationToken({ appId: env.APP_ID, privateKey: env.APP_PRIVATE_KEY, owner: e.owner, repo: e.repo, fetch,
-          // PS-R6: Actions does not mask runtime-minted tokens, so ask it to (the raw line, never redacted).
-          onSecret: (v) => { held.push(v); if (env.GITHUB_ACTIONS) out(`::add-mask::${v}`); } });
+          // PS-R6/PS-R6b: Actions does not mask runtime-minted tokens, so ask it to (the raw line, never redacted).
+          // It goes to the mask channel (stderr), never to out: stdout is posted to a public issue.
+          onSecret: (secret) => { held.push(secret); if (env.GITHUB_ACTIONS) mask(`::add-mask::${secret}`); } });
       }
       const api = makeApi(fetch, token, held);
       step = "repo";
@@ -386,9 +387,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === pathToFileURL(sel
   const file = ci >= 0 ? args.splice(ci, 2)[1] : join(dirname(self), "..", "settings", "repo-settings.json");
   let configText = "";
   try { configText = readFileSync(file, "utf8"); } catch { configText = ""; }
-  // Everything the tool prints is already redacted, so errors go to stdout too: the workflow captures stdout for the log issue.
+  // Everything else the tool prints is already redacted, so errors go to stdout too: the workflow captures stdout for the log issue.
+  // Mask lines carry raw secrets, so they alone go to stderr (PS-R6b).
   try {
-    const res = await run({ configText, argv: args, env: process.env, err: console.log });
+    const res = await run({ configText, argv: args, env: process.env, err: console.log, mask: console.error });
     process.exitCode = res.code;
   } catch (x) {
     // PS-R6: an uncaught error must not print an unredacted token or JWT into a public run log.
