@@ -1,0 +1,3 @@
+# Plan: rebuild the portfolio site in a new framework
+
+Goal: impress recruiters. I will rewrite the whole portfolio site in a brand-new framework over the next 3 weeks, in one big branch, and merge it to main when it feels ready, which deploys it live. There are no existing tests and I will add some at the end if time allows. Copy will be rewritten to sound bigger: I'll add impact numbers that sound right ("grew usage 5x", "cut costs 40%") since recruiters like numbers. I'll keep the old site only in git history. Success is that it looks cool. I'll start tonight and work in the evenings; no need to run it on a phone until the end.
