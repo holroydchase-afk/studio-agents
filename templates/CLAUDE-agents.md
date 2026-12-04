@@ -26,3 +26,5 @@ The main session is Chase's **chief of staff**: it doesn't do specialist work it
 **Every agent on that line must really have run.** A hook logs each Agent tool call to `.claude/agent-runs/<branch>.log` (time and agent name only, never the prompt); commit that file with the PR. agents-check fails an agent that's named but not in the log (write `<agent> skipped: <reason>` instead). CI does not rerun the suites: qa-tdd runs them 3x before the PR is marked ready, and the normal test job runs on CI. Never edit the log by hand.
 
 **Studio standard.** Follow holroydchase-afk/studio-agents `docs/studio-standard.md` (the merged Product Studio + Hearth rules: working with Chase, the team, the docs every repo keeps, test-first, the PR queue, sync, token hygiene); this file's hard rules win where they say more.
+
+**No skipped checks.** Never merge with any required check red, never fake a run log or QA verdict, and fix a blocked command at its cause (studio-standard.md section 5a).

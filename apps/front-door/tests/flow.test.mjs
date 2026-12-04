@@ -42,8 +42,9 @@ const SCRIPT = ["queued", "specifying", "building", "checking", "done"];
 const PANTRY = "A pantry list app for my wife. She can add items, check them off and share the list. She keeps forgetting what we already have at home."; // gaps: success, notIn
 const FULL = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap."; // 0 gaps
 const ONE_GAP = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing."; // gap: success
-const TIDE = "A tide chart. Not in v1: sign-in. It is hard to find tide times."; // gaps: success, user, features
-const BARE = "A pantry list."; // 5 gaps, only 3 asked: success, user, features
+// FDP-7: an idea with no user and no feature is now the vague card, not the restate card, so these two have a user (spec M6.3).
+const TIDE = "A tide chart for my dad. Not in v1: sign-in."; // gaps: success, features, problem (FDP-7: was "A tide chart. Not in v1: sign-in. ..." with no user or feature)
+const BARE = "A pantry list for my wife."; // FDP-7: 4 gaps (user filled), only 3 asked: success, features, problem. Was "A pantry list." (5 gaps), which is now the vague card
 const TOO_BIG = "A pantry app that needs accounts and payments for my wife.";
 const SECRET = "sk-abcdefghijklmnopqrstuvwx";
 
@@ -236,19 +237,19 @@ test("FDS-4 the githubQueueRunner path writes exactly one idea file", async () =
 // ---- FDS-5 ----
 test("FDS-5 a draft missing 5 fields shows 3 question cards, one per card, in the order success, user, features", async () => {
   const f = await make();
-  assert.equal(restate(BARE).gaps.length, 5);
+  assert.equal(restate(BARE).gaps.length, 4); // FDP-7: was 5
   const { ids, state } = await questionIds(f, BARE);
-  assert.deepEqual(ids, ["success", "user", "features"]);
+  assert.deepEqual(ids, ["success", "features", "problem"]); // FDP-7: was success, user, features
   assert.equal(cardsOf(state, "question").length, 3);
   assert.ok(cardsOf(state, "question").every((c) => c.kind === "ChoiceButtons"));
   assert.equal(last(state).step, "assumed");
 });
 
-test("FDS-5 gap boundaries: 0, 1, 3 and 5 gaps ask 0, 1, 3 and 3 questions", async () => {
+test("FDS-5 gap boundaries: 0, 1, 3 and 4 gaps ask 0, 1, 3 and 3 questions (FDP-7: 5 gaps is the vague card now)", async () => {
   const f = await make();
   const counts = {};
-  for (const [name, text] of [["0", FULL], ["1", ONE_GAP], ["3", TIDE], ["5", BARE]]) counts[name] = (await questionIds(f, text)).ids.length;
-  assert.deepEqual(counts, { 0: 0, 1: 1, 3: 3, 5: 3 });
+  for (const [name, text] of [["0", FULL], ["1", ONE_GAP], ["3", TIDE], ["4", BARE]]) counts[name] = (await questionIds(f, text)).ids.length;
+  assert.deepEqual(counts, { 0: 0, 1: 1, 3: 3, 4: 3 });
 });
 
 // ---- FDS-6 ----
@@ -464,7 +465,7 @@ test("FDS-13 an idea needing accounts and payments gives a No card with 1 reason
   assert.equal(no.kind, "InfoCard");
   assert.equal(no.tone, "warning");
   assert.equal(no.lines.length, 1);
-  assert.match(no.lines[0], /accounts and payments/);
+  assert.match(no.lines[0], /sign-in and payments/); // FDP-8 (M6.3): the reason says "sign-in", not "accounts", and is shown at send
   assert.equal(last(s).step, "no-choice");
   assert.equal(last(s).kind, "ChoiceButtons");
   assert.ok(last(s).buttons.includes("Try the smaller version"));

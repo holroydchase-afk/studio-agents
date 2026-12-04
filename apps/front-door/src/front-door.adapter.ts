@@ -2,11 +2,17 @@
 // It never imports a fake chat adapter. It keeps the flow state of this conversation in memory only, never in storage.
 // Each user message is turned into one flow event; each flow card is shown through the chat registry's built-in kinds.
 import type { ChatAdapter, ChatEvent, ChatMessage } from '@holroyd/building-blocks/chat';
-import { createFlow, type Card, type Flow, type FlowEvent, type FlowOptions, type FlowState } from './flow';
+import { COPIED_LABEL, COPY_FAILED, COPY_FEEDBACK_MS, COPY_LABEL, FILE_HEADING, PH_DETAIL, PH_RUNNING, PRETEND_NOTE, createFlow, type Card, type Flow, type FlowEvent, type FlowOptions, type FlowState } from './flow';
 import { timelineCard, type TimelineCard } from './cards';
 import { settingsLine } from './settings';
 
-type Part = { kind: 'InfoCard' | 'ChoiceButtons' | 'SimpleForm'; payload: unknown };
+type Part = { kind: string; payload: unknown; id?: string };
+const CHANGE_IDEA = 'Change the idea';
+const START_OVER = 'Start over';
+const HEAD_BODY = 'Written from your words and what I assumed.';
+const NOTE_TITLE = 'About this run';
+/** The custom kind for the first card's examples: a ChoiceButtons label is at most 40 characters, an example is a whole sentence. */
+export const EXAMPLE_KIND = 'ExampleButtons';
 const MAX_BODY = 600;
 const MAX_TITLE = 80;
 // Spec 3.3: a card must stay under about 480 px at 360 by 640, and the restate card plus its two buttons must fit above the
@@ -27,7 +33,7 @@ const shorten = (s: string, n: number): string => {
 };
 
 const CHOICE_PROMPT: Partial<Record<Card['step'], string>> = {
-  restate: 'Is that right?', assumed: 'Ready to run it?', result: 'What next?', refused: 'What now?', running: 'What now?', fix: 'Or choose one of these.',
+  first: 'Or try an example:', restate: 'Is that right?', assumed: 'Ready to run it?', result: 'What next?', refused: 'What now?', running: 'What now?', fix: 'Or choose one of these.',
 };
 
 /** The restate card's lines: one per filled field, then one "Not said:" line naming the others. Never a placeholder, never "...". */
@@ -46,20 +52,46 @@ function restateLines(card: Card): string[] {
 /** The most a SimpleForm field may be pre-filled with (Building Blocks: 1 to 200 characters). */
 const DEFAULT_MAX = 200;
 
-/** On a settings card, Use defaults is the one quiet choice and the card's default is the one primary (Building Blocks 7309636). */
+/** One primary per card (FDP-5): the flow's `primary` label. On a settings card, Use defaults is quiet unless it is the primary. */
 const choiceExtras = (card: Card, label: string): { variant?: 'quiet'; primary?: true } => {
-  if (card.step !== 'settings') return {};
-  if (label === 'Use defaults and run') return { variant: 'quiet' };
-  return label === card.primary ? { primary: true } : {};
+  if (label === card.primary) return { primary: true };
+  return card.step === 'settings' && label === 'Use defaults and run' ? { variant: 'quiet' } : {};
+};
+
+/** A pretend result's idea file as the body of its own card. The kit's InfoCard body is at most 600 characters (QA-R5): a longer
+ *  file shows its first lines and says the copy is whole; Copy idea file always copies all of it. */
+const FILE_CAP = MAX_BODY - 60;
+const COPY_WHOLE = '(Copy idea file copies the whole file.)';
+const shownFile = (file: string): string => {
+  if (file.length <= MAX_BODY) return file;
+  const head = file.slice(0, FILE_CAP);
+  const at = head.lastIndexOf('\n');
+  return `${(at > 0 ? head.slice(0, at) : head).trimEnd()}\n${COPY_WHOLE}`;
 };
 
 /** One flow card as the registry's parts: an info card, choice buttons, a simple form, or a pair of them. */
-export function partsOf(card: Card): Part[] {
+export function partsOf(card: Card, copied = false): Part[] {
   // Building Blocks 8bfd45d allows 1 to 6 choices, so a single label is a real button.
   const choices = (labels: string[], prompt: string): Part[] =>
     labels.length >= 1 ? [{ kind: 'ChoiceButtons', payload: { prompt: cut(prompt, 300), choices: labels.map((label, i) => ({ id: `${card.id}-${i}`, label, ...choiceExtras(card, label) })) } }] : [];
   if (card.kind === 'ChoiceButtons') {
     return choices(card.buttons, [card.text, ...card.lines].join('\n'));
+  }
+  if (card.step === 'first' && card.buttons.length) {
+    const info: Part = { kind: 'InfoCard', payload: tonePayload(cut(card.text, MAX_TITLE), cut(card.lines.join('\n') || 'Nothing else to add.', MAX_BODY), card.tone ?? 'info') };
+    return [info, { kind: EXAMPLE_KIND, payload: { prompt: CHOICE_PROMPT.first, examples: card.buttons } }];
+  }
+  if (card.step === 'result' && card.file !== undefined) {
+    // FDP-4: the headline, the file itself under its own heading, the one honest note, then the buttons.
+    const rest = card.lines.filter((l) => l !== PRETEND_NOTE);
+    const labels = card.buttons.map((b) => (copied && b === COPY_LABEL ? COPIED_LABEL : b));
+    const buttons = choices(labels, CHOICE_PROMPT.result ?? 'What next?').map((p) => ({ ...p, id: `${card.id}-buttons` }));
+    return [
+      { kind: 'InfoCard', payload: tonePayload(cut(card.text, MAX_TITLE), cut(rest.join('\n') || HEAD_BODY, MAX_BODY), card.tone ?? 'info') },
+      { kind: 'InfoCard', payload: tonePayload(FILE_HEADING, shownFile(card.file), 'info') },
+      { kind: 'InfoCard', payload: tonePayload(NOTE_TITLE, PRETEND_NOTE, 'info') },
+      ...buttons,
+    ];
   }
   if (card.kind === 'SimpleForm') {
     const form: Part = {
@@ -86,7 +118,7 @@ export function eventFor(state: FlowState, text: string): FlowEvent {
   const cur = state.cards[state.cards.length - 1];
   if (!cur) return {};
   if (cur.buttons.includes(text) || (cur.step === 'restate' && text === 'Run it now')) return { type: 'tap', label: text };
-  if (cur.step === 'first' || cur.step === 'refused') return { type: 'send', text };
+  if (cur.step === 'first' || cur.step === 'refused' || cur.step === 'vague') return { type: 'send', text };
   if (cur.step === 'question') return { type: 'answer', text };
   if (cur.step === 'fix') {
     // The form sends one "Label: value" line per field.
@@ -142,7 +174,8 @@ const POLL_PAUSE_MS = 50;
 const SETTLE_MS = 100;
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: number) => Promise<void> }): ChatAdapter {
+/** onPlaceholder: told what the composer should say after each turn (FDP-3); the screen owns the composer. */
+export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: number) => Promise<void>; onPlaceholder?: (text: string) => void }): ChatAdapter {
   const sleep = options.sleep ?? realSleep;
   // What the run reported, read by watching the runner the flow polls. Nothing is stored anywhere.
   let ideaSent = '';
@@ -164,10 +197,19 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
   let timelineCount = 0;
   let first: FlowState = flow.start();
 
-  const componentsOf = (c: Card): ChatEvent[] => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload }));
+  const say = (state: FlowState | undefined): void => { const p = state?.cards.at(-1)?.placeholder; if (p) options.onPlaceholder?.(p); };
+  const componentsOf = (c: Card): ChatEvent[] => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload, ...(p.id ? { id: p.id } : {}) }) as ChatEvent);
+  /** FDP-4: the reply to a tap on Copy idea file. The result's own buttons are read only once this tap is on screen, so the Copied
+   *  label goes on that part in place (then back after COPY_FEEDBACK_MS), and the other two buttons come again in a fresh card. */
+  const copyReply = (card: Card, ok: boolean): ChatEvent[] => {
+    const buttons = partsOf(card)[3] as Part;
+    const solo = (label: string): ChatEvent => ({ type: 'component-update', id: buttons.id as string, kind: 'ChoiceButtons', payload: { prompt: FILE_HEADING, choices: [{ id: `${card.id}-copy`, label, ...(label === COPY_LABEL ? { primary: true as const } : {}) }] } }) as ChatEvent;
+    const next: ChatEvent = { type: 'component', kind: 'ChoiceButtons', payload: { prompt: 'What next?', choices: [{ id: `${card.id}-next-0`, label: CHANGE_IDEA, primary: true }, { id: `${card.id}-next-1`, label: START_OVER }] } };
+    return ok ? [solo(COPIED_LABEL), next] : [{ type: 'component', kind: 'InfoCard', payload: { title: 'Not copied', body: COPY_FAILED, tone: 'warning' } }, next];
+  };
   const eventsFor = (before: FlowState, after: FlowState): ChatEvent[] => {
     const fresh = after.cards.length > before.cards.length ? after.cards.slice(before.cards.length) : after.cards.slice(-1);
-    return [...fresh.flatMap((c) => partsOf(c).map((p): ChatEvent => ({ type: 'component', kind: p.kind, payload: p.payload }))), { type: 'done' }];
+    return [...fresh.flatMap(componentsOf), { type: 'done' }];
   };
 
   return {
@@ -180,6 +222,7 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
         flow = createFlow(watched);
         first = flow.start();
         done = [];
+        say(first);
       }
       if (!retry) {
         const fresh = texts.length > done.length;
@@ -196,6 +239,7 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             // Waiting), then each polled state replaces it in place. The runner states only ever move forward (the flow stops a run
             // that goes backwards), so rows move Waiting, Working, Done in order; Done is only reached after Checking.
             // An empty 'Nothing assumed' card says nothing new and costs about 140 px of a 480 px screen, so it is not repeated here.
+            say(stepped);
             const head = (stepped.cards.length > before.cards.length ? stepped.cards.slice(before.cards.length, -1) : []).filter((c) => !(c.step === 'assumed' && c.lines.length === 0));
             const seen: string[] = [];
             const runSettings = stepped.draft?.settings ? settingsLine(stepped.draft.settings) : undefined;
@@ -230,6 +274,20 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             // list already scrolled up a little, it leaves the result card at the top, so its headline and first button both show.
             for (const part of tail.flatMap(componentsOf)) { yield* sink([part]); await sleep(SETTLE_MS); }
             yield* sink([{ type: 'done' }]);
+          } else if (stepped.cards.length === before.cards.length && stepped.cards.at(-1)?.step === 'result' && texts[i] === COPY_LABEL && stepped.cards.at(-1)?.file !== undefined) {
+            const card = stepped.cards.at(-1) as Card;
+            const ok = !card.lines.includes(COPY_FAILED);
+            const [now1, ...rest] = copyReply(card, ok) as [ChatEvent, ...ChatEvent[]];
+            yield* sink([now1, ...rest]);
+            if (ok) {
+              await (options.sleep ? options.sleep(COPY_FEEDBACK_MS) : realSleep(COPY_FEEDBACK_MS));
+              const buttons = partsOf(card)[3] as Part;
+              yield* sink([{ type: 'component-update', id: buttons.id as string, kind: 'ChoiceButtons', payload: { prompt: FILE_HEADING, choices: [{ id: `${card.id}-copy`, label: COPY_LABEL, primary: true }] } } as ChatEvent]);
+            }
+            yield* sink([{ type: 'done' }]);
+          } else if (stepped.cards.length === before.cards.length && stepped.cards.at(-1)?.step === 'vague' && stepped.cards.at(-1)?.placeholder === PH_DETAIL && texts[i] === 'Add detail') {
+            // Add detail: the vague card stays as it was; one short line says where to type.
+            yield* sink([{ type: 'component', kind: 'InfoCard', payload: tonePayload('Add detail', PH_DETAIL, 'info') } as ChatEvent, { type: 'done' }]);
           } else {
             const shownNow = eventsFor(before, state);
             yield* sink(shownNow.slice(0, -1));
@@ -237,9 +295,11 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
             yield* sink(shownNow.slice(-1));
           }
           done.push({ text: texts[i] as string, state, events });
+          say(state);
         }
         if (fresh) return;
       }
+      say(done[done.length - 1]?.state);
       for (const e of (done[done.length - 1]?.events ?? [{ type: 'done' } as ChatEvent])) yield e;
     },
   };
@@ -249,9 +309,8 @@ export function createFrontDoorAdapter(options: FlowOptions & { sleep?: (ms: num
 export function openingMessage(options: FlowOptions, id: string): ChatMessage {
   const flow = createFlow(options);
   const card = flow.start().cards[0] as Card;
-  const part = partsOf(card)[0] as Part;
   return {
     id, role: 'assistant', status: 'done', at: options.now(),
-    parts: [{ type: 'component', kind: part.kind, payload: part.payload, fallbackText: `${card.text} ${card.lines.join(' ')}`.trim() }],
+    parts: partsOf(card).map((part, i) => ({ type: 'component' as const, kind: part.kind, payload: part.payload, fallbackText: i === 0 ? `${card.text} ${card.lines.join(' ')}`.trim() : `${card.buttons.join('. ')}` })),
   };
 }

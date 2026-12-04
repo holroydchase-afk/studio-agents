@@ -154,10 +154,12 @@ test("FDT-13 a stopped receipt still shows its headline and Start over", async (
 // This receipt is what apps/front-door/src/App.tsx hands the runner (kept in step with its RECEIPT by hand, see the source test below).
 const DEMO = { idea: "demo", outcome: "complete", stopped: false, stop_reason: null, totals: { tokens: 0, rounds: null }, elapsed_min: null, dependencies_added: [], outcome_reason: "demo", gates: [], pretend: true };
 
-test("UX-R13 the demo receipt headline is 'Pretend run finished. No app was built.' with the acted-out note and no invented numbers", async () => {
+// FDP-4 (M6.4) replaces the pretend result headline "Pretend run finished. No app was built." with "Your idea file is ready"
+// and the note "Demo: these steps are acted out..." with COPY-11; the rest of UX-R13 (no invented numbers) is unchanged.
+test("UX-R13 the demo receipt headline is 'Your idea file is ready' (FDP-4) with the acted-out note and no invented numbers", async () => {
   const r = result(await run(DEMO));
-  assert.equal(r.infos[0].payload.title, "Pretend run finished. No app was built.");
-  assert.match(r.text, /these steps are acted out/, "the note says the steps are acted out");
+  assert.equal(r.infos[0].payload.title, "Your idea file is ready");
+  assert.match(r.text, /Pretend run: the steps were acted out, so no app was built and no timing, token count or check is real\./, "COPY-11 note");
   assert.doesNotMatch(r.text, /about \d+ min/i, "no invented time (UX-R13)");
   assert.doesNotMatch(r.text, /\d+ rounds?/i, "no invented rounds (UX-R13)");
   assert.doesNotMatch(r.text, /\bpass /i, "no invented passing checks (UX-R15)");

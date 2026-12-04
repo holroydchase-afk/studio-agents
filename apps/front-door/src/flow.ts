@@ -12,7 +12,7 @@ import {
 } from "./settings.ts";
 
 export type CardKind = "InfoCard" | "ChoiceButtons" | "SimpleForm";
-export type CardStep = "first" | "restate" | "question" | "fix" | "assumed" | "settings" | "running" | "result" | "no" | "no-choice" | "refused";
+export type CardStep = "first" | "vague" | "restate" | "question" | "fix" | "assumed" | "settings" | "running" | "result" | "no" | "no-choice" | "refused";
 export interface Field { id: string; label: string; value: string }
 export interface Card {
   id: string;
@@ -30,6 +30,11 @@ export interface Card {
   states?: string[];
   settingKey?: SettingKey;
   primary?: string;
+  /** FDP-3: what the composer says while this is the newest card. */
+  placeholder?: string;
+  /** FDP-4: the idea file of a pretend result, whole. Copy writes it to the clipboard; nothing stores it. */
+  file?: string;
+  copiedAt?: number;
 }
 export interface Runner { submit(text: string): unknown; status(id: string): unknown; result(id: string): unknown }
 export interface Answer { id: string; value: string | null; skipped?: boolean }
@@ -49,7 +54,8 @@ export interface FlowState { cards: Card[]; queued: number; turn: number; seq: n
 export interface FlowEvent { type?: "send" | "tap" | "answer" | "save" | "poll"; text?: unknown; label?: unknown; cardId?: string; values?: Record<string, unknown> }
 // settings: an object (for example {} or { capabilities: ["expo"] }) turns the settings step on; absent, null or undefined is the flow as it was.
 export interface SettingsConfig { capabilities?: readonly string[] }
-export interface FlowOptions { runner: Runner; sender: string; allowedSenders: string[]; now: () => number; settings?: SettingsConfig | null }
+export interface Clipboard { writeText(text: string): Promise<unknown> | unknown }
+export interface FlowOptions { runner: Runner; sender: string; allowedSenders: string[]; now: () => number; settings?: SettingsConfig | null; clipboard?: Clipboard | null }
 // onState runs once for each new run state (before the result is read); pause runs after each poll that is not final.
 export interface SettleOptions { maxPolls?: number; onState?: (state: string, label: string) => void | Promise<void>; pause?: () => void | Promise<void> }
 export interface Flow {
@@ -78,6 +84,39 @@ const resultOf = resultCard as unknown as (receipt: unknown, gates: unknown) => 
 const submitFor = guardedSubmit as unknown as (o: { runner: Runner; allowedSenders: string[] }) => (sender: string, text: string) => Promise<{ ok: boolean; id?: string; reason?: string }>;
 
 export const PROMPT = "Tell me your idea in a few sentences.";
+// FDP-2: the three examples (COPY-4, 5, 6). The label is the whole sentence and that same sentence is what is sent.
+export const EXAMPLES = [
+  "A pantry list for my wife that can add items, check them off and show what we are low on.",
+  "A habit tracker for my own mornings that can log a habit, show a weekly streak and remind me at night.",
+  "A job-site timesheet for my small crew that can record start times, list hours per job and total each week.",
+];
+export const SUBTITLE = "Describe an app. A pretend pipeline acts out the build and gives you an idea file."; // COPY-1
+// FDP-3 composer placeholders (COPY-2, COPY-3a to 3d).
+export const PH_OWN = "Or describe your own idea";
+export const PH_DETAIL = "Say who it is for and what it does";
+export const PH_ANSWER = "Type your answer, or tap Skip";
+export const PH_ABOVE = "Tap a button above";
+export const PH_RUNNING = "Running. Nothing to type yet";
+// FDP-4 result card (COPY-7, 8, 10, 11).
+export const RESULT_HEADLINE = "Your idea file is ready";
+export const FILE_HEADING = "Idea file";
+export const COPY_LABEL = "Copy idea file";
+export const COPIED_LABEL = "Copied";
+export const COPY_FAILED = "Could not copy. Select the text and copy it yourself.";
+export const PRETEND_NOTE = "Pretend run: the steps were acted out, so no app was built and no timing, token count or check is real.";
+export const COPY_FEEDBACK_MS = 2000;
+/** The label of the Copy button at a moment: Copied for COPY_FEEDBACK_MS after a successful copy, else Copy idea file. */
+export function copyButtonLabel(card: { copiedAt?: number }, nowMs: number): string {
+  return typeof card.copiedAt === "number" && nowMs - card.copiedAt < COPY_FEEDBACK_MS ? COPIED_LABEL : COPY_LABEL;
+}
+// FDP-7 vague card (COPY-13, 14, 15) and FDP-8 too-big card (COPY-16 to 19).
+const VAGUE_HEAD = "I need a bit more";
+const VAGUE_LINES = ["I could not tell who it is for or what it should do.", `Try one sentence, like: ${EXAMPLES[0]}`];
+const ADD_DETAIL = "Add detail";
+const BIG_HEAD = "This is too big for a first version";
+const BIG_SMALLER = "I can write up a smaller first version that leaves out sign-in, payments, sharing and anything that needs the internet.";
+const TRY_SMALLER = "Try the smaller version";
+const BIG_NAMES: Record<string, string> = { accounts: "sign-in", payments: "payments", backend: "a server and a database" };
 const DEMO_LINE = "A demo: the build is pretend."; // the one place the word demo is said on the first card
 const KEYS_LINE = "Please do not paste keys or passwords.";
 const RUN_NOW = "Run it now";
@@ -103,7 +142,7 @@ const TERMINAL = new Set(["done", "partial", "no"]);
 // A runner that sends nothing: lets the contract's own sender check run at send time (before any restatement), with no queue write.
 const PROBE: Runner = { submit: () => ({ id: "probe" }), status: () => ({ state: "queued" }), result: () => null };
 
-export function createFlow({ runner, sender, allowedSenders, now, settings: settingsConfig }: FlowOptions): Flow {
+export function createFlow({ runner, sender, allowedSenders, now, settings: settingsConfig, clipboard }: FlowOptions): Flow {
   const settingsOn = settingsConfig !== null && typeof settingsConfig === "object";
   const capabilities = settingsOn && Array.isArray(settingsConfig.capabilities) ? settingsConfig.capabilities : undefined;
   const sentTurns = new Set<string>();
@@ -114,7 +153,8 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
 
   // ---- cards ----
   function make(state: FlowState, step: CardStep, kind: CardKind, text: string, extra: Partial<Card> = {}): Card {
-    return { id: `card-${state.seq}`, kind, step, text, lines: [], buttons: [], readOnly: false, at: now(), ...extra };
+    const card: Card = { id: `card-${state.seq}`, kind, step, text, lines: [], buttons: [], readOnly: false, at: now(), ...extra };
+    return { ...card, placeholder: extra.placeholder ?? (step === "running" ? PH_RUNNING : step === "question" ? PH_ANSWER : step === "refused" && card.buttons.length === 0 ? PH_OWN : PH_ABOVE) };
   }
   // Adds cards after the old ones; every card but the newest turns read only.
   function push(state: FlowState, build: (seq: number) => Card[], patch: Partial<FlowState> = {}): FlowState {
@@ -134,7 +174,7 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
   }
   const firstCard = (state: FlowState, seq = state.seq): Card => ({
     id: `card-${seq}`, kind: "InfoCard", step: "first", text: PROMPT, lines: [DEMO_LINE, KEYS_LINE],
-    buttons: [], readOnly: false, at: now(), input: true,
+    buttons: [...EXAMPLES], readOnly: false, at: now(), input: true, placeholder: PH_OWN,
   });
   const refusedCard = (state: FlowState, reason: string, buttons: string[] = []): Card => make(state, "refused", "InfoCard", reason, { tone: "warning", buttons });
 
@@ -156,8 +196,8 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
   // ---- send ----
   async function onSend(state: FlowState, raw: unknown): Promise<FlowState> {
     const step = state.cards.at(-1)?.step;
-    if (step !== "first" && step !== "refused") return state;
-    if (state.cards.at(-1)?.buttons.length) return state; // a refusal that offers buttons waits for a tap
+    if (step !== "first" && step !== "refused" && step !== "vague") return state;
+    if (step !== "first" && state.cards.at(-1)?.buttons.length) return state; // a refusal or the vague card that offers buttons waits for a tap
     if (!canSend(raw)) return state;
     const text = raw as string;
     const who = await senderCheck(sender, "probe");
@@ -165,21 +205,26 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     const r = restateOf(text);
     if (!r.ok) return push(state, () => [refusedCard(state, r.reason ?? "Tell me a few sentences about the idea.")]);
     const qs = questionsOf(r);
-    return push(state, () => [restateCard(state, r)], { draft: { text, restated: r, qs, qi: 0, answers: [], labels: [] } });
+    const draft: Draft = { text, restated: r, qs, qi: 0, answers: [], labels: [] };
+    // FDP-8: too big is said at send, with no restate card first. It comes before vague (a too-big idea with no user is too big).
+    if (r.tooBig) return tooBigCards(state, r, draft);
+    // FDP-7: neither a user nor any feature ("app", "a thing") is too little to restate.
+    if (r.user === null && r.features.length === 0) return push(state, () => [make(state, "vague", "InfoCard", VAGUE_HEAD, { tone: "warning", lines: VAGUE_LINES, buttons: [ADD_DETAIL, START_OVER], primary: ADD_DETAIL })]);
+    return push(state, () => [restateCard(state, r)], { draft });
   }
   function restateCard(state: FlowState, r: Restated): Card {
     const fields = fieldsOf(r, false);
     const missing = FIELD_ORDER.filter((id) => !fields.some((f) => f.id === id)).map((id) => FIELD_LABEL[id] ?? id);
     return make(state, "restate", "InfoCard", "Here is what I heard", {
       fields, lines: [...fields.map((f) => `${f.label}: ${f.value}`), ...(missing.length ? [`Not said: ${missing.join(", ")}`] : [])],
-      buttons: ["Looks right", "Fix it"],
+      buttons: ["Looks right", "Fix it"], primary: "Looks right",
     });
   }
 
   // ---- questions and the assumed list ----
   function questionCard(state: FlowState, d: Draft): Card {
     const q = d.qs[d.qi] as { id: string; text: string };
-    return make(state, "question", "ChoiceButtons", q.text, { questionId: q.id, lines: ["Type your answer below, or tap Skip."], buttons: [SKIP, START_OVER] });
+    return make(state, "question", "ChoiceButtons", q.text, { questionId: q.id, lines: ["Type your answer below, or tap Skip."], buttons: [SKIP, START_OVER], primary: SKIP });
   }
   function nextQuestionOrAssumed(state: FlowState, d: Draft): FlowState {
     if (d.qi < d.qs.length) return push(state, () => [questionCard(state, d)], { draft: d });
@@ -191,13 +236,22 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     if (!applied.ok) return push(state, () => [refusedCard(state, applied.reason ?? "Something went wrong.")], { draft: d });
     const lines = applied.assumed;
     return push(state, () => [make(state, "assumed", "InfoCard", lines.length ? "Here is what I assumed" : "Nothing assumed: every part is in your words.", {
-      lines, buttons: [RUN_NOW, START_OVER],
+      lines, buttons: [RUN_NOW, START_OVER], primary: RUN_NOW,
     })], { draft: { ...d, restated } });
+  }
+  /** COPY-16 to 19, filled from the contract's reason: its names (accounts, payments, backend) become plain words. */
+  function tooBigCards(state: FlowState, r: Restated, draft: Draft): FlowState {
+    const named = /needs (.+?), which/.exec(r.tooBig?.reason ?? "")?.[1]?.split(/,\s*|\s+and\s+/).map((n) => BIG_NAMES[n.trim()] ?? n.trim()).filter(Boolean) ?? [];
+    const joined = named.length <= 1 ? (named[0] ?? "more than that") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+    return push(state, (seq) => [
+      make({ ...state, seq }, "no", "InfoCard", BIG_HEAD, { tone: "warning", lines: [`It needs ${joined}, which is more than a first version can do.`] }),
+      make({ ...state, seq: seq + 1 }, "no-choice", "ChoiceButtons", BIG_SMALLER, { buttons: [TRY_SMALLER, START_OVER], primary: TRY_SMALLER }),
+    ], { draft });
   }
   function noCards(state: FlowState, c: ResultLike): FlowState {
     return push(state, (seq) => [
       { ...make({ ...state, seq }, "no", "InfoCard", c.headline, { tone: "warning", lines: [c.reason ?? ""] }) },
-      { ...make({ ...state, seq: seq + 1 }, "no-choice", "ChoiceButtons", c.smallerVersion ?? "", { buttons: ["Try the smaller version", START_OVER] }) },
+      { ...make({ ...state, seq: seq + 1 }, "no-choice", "ChoiceButtons", c.smallerVersion ?? "", { buttons: [TRY_SMALLER, START_OVER], primary: TRY_SMALLER }) },
     ]);
   }
 
@@ -254,7 +308,7 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
   async function runNow(state: FlowState): Promise<FlowState> {
     const d = state.draft;
     if (!d) return state;
-    if (d.restated.tooBig) return noCards(state, noCardOf({ reason: d.restated.tooBig.reason, smaller: d.restated.tooBig.smaller }));
+    if (d.restated.tooBig) return tooBigCards(state, d.restated, d);
     const key = `${state.turn}:run`;
     if (sentTurns.has(key)) return state;
     sentTurns.add(key); // before the first await: a second tap in the same moment finds it
@@ -277,8 +331,8 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
   const NO_STACK = "This runner cannot build any app yet.";
   function settingsCard(state: FlowState, key: SettingKey, st: Settings, note = false): Card {
     if (key === "output") {
-      return make(state, "settings", "ChoiceButtons", "Before it runs: full app or a quick web prototype?", {
-        settingKey: key, lines: [DEFAULTS_LINE, later(LABEL.output["prototype-first"])], buttons: [LABEL.output["full-app"], LABEL.output["web-prototype"], USE_DEFAULTS], primary: LABEL.output["full-app"],
+      return make(state, "settings", "ChoiceButtons", "Full app or a quick web prototype?", {
+        settingKey: key, lines: [DEFAULTS_LINE], buttons: [LABEL.output["full-app"], LABEL.output["web-prototype"], USE_DEFAULTS], primary: USE_DEFAULTS,
       });
     }
     if (key === "stack") {
@@ -388,8 +442,6 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     return show("Still running: not finished yet.");
   }
   // The runner hands back the receipt (with its gates); a finished card (it has a headline) is still accepted.
-  const DEMO_HEADLINE = "Pretend run finished. No app was built.";
-  const DEMO_NOTE = "Demo: these steps are acted out, so there are no real timings, tokens or checks.";
   function morningCards(state: FlowState, receipt: Record<string, unknown>): FlowState {
     const m = morningCard(receipt);
     const r = m.receipt;
@@ -405,7 +457,7 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     const pending = r.gates.filter((g) => g.startsWith("pending ")).length;
     const checks = r.gates.length ? `${passed} of ${r.gates.length} passed${pending ? `, ${pending} pending` : ""}` : "";
     // Compact receipt rows (UX-R15): a row whose value is unknown is left out; the phone-proof line is said once.
-    const rows = demo ? [DEMO_NOTE] : [
+    const rows = [
       ...(unknown(r.timeLine) ? [] : [`Time: ${r.timeLine}`]),
       ...(unknown(r.roundsLine) ? [] : [`Rounds: ${r.roundsLine.replace(/ rounds?$/, "")}`]),
       ...(unknown(r.tokensLine) ? [] : [r.tokensLine]),
@@ -414,6 +466,15 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
       ...(unknown(m.runLine) ? [] : [m.runLine]),
       m.phoneLine,
     ];
+    if (demo) {
+      // FDP-4: the idea file itself is the result: headline, the whole file, one honest note. No time, token or check line.
+      const d = state.draft;
+      const applied = d ? applyOf(d.restated, d.answers) : null;
+      const file = applied && applied.ok ? fileOf(applied) : undefined;
+      return push(state, () => [make(state, "result", "InfoCard", RESULT_HEADLINE, {
+        lines: [...preLines(d), PRETEND_NOTE], tone: "success", ...(file ? { file, buttons: [COPY_LABEL, CHANGE_IDEA, START_OVER], primary: COPY_LABEL } : { buttons: [CHANGE_IDEA, START_OVER] }),
+      })]);
+    }
     const lines = [
       ...ideaLines(state),
       ...m.shots.map((s) => (s.theme && !s.description.toLowerCase().includes(s.theme.toLowerCase()) ? `${s.description} (${s.theme})` : s.description)),
@@ -422,7 +483,7 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     const stopped = receipt.stopped === true || receipt.outcome !== "complete" || r.gates.some((g) => g.startsWith("fail "));
     // A second real action next to Start over, so the card always has buttons (QA-R3).
     const buttons = [...m.actions.filter((a) => a !== START_OVER), CHANGE_IDEA, START_OVER];
-    return push(state, () => [make(state, "result", "InfoCard", demo ? DEMO_HEADLINE : m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
+    return push(state, () => [make(state, "result", "InfoCard", m.headline, { lines, tone: stopped ? "warning" : "success", buttons })]);
   }
   /** The Left out line and the I assumed lines of the idea this run was started with (none when the draft is gone). */
   function ideaLines(state: FlowState): string[] {
@@ -450,6 +511,14 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     return push(state, () => [make(state, "result", "InfoCard", c.headline, { lines, tone, buttons: ["Open the app", START_OVER] })]);
   }
 
+  // ---- copy (FDP-4): clipboard only, nothing is stored ----
+  async function copyFile(state: FlowState, cur: Card): Promise<FlowState> {
+    let ok = false;
+    try { if (clipboard) { await clipboard.writeText(cur.file as string); ok = true; } } catch { ok = false; }
+    if (ok) return replaceLast(state, { copiedAt: now(), lines: cur.lines.filter((l) => l !== COPY_FAILED) });
+    return cur.lines.includes(COPY_FAILED) ? state : replaceLast(state, { lines: [...cur.lines, COPY_FAILED] });
+  }
+
   // ---- tap ----
   async function onTap(state: FlowState, label: unknown, cardId?: string): Promise<FlowState> {
     const cur = state.cards.at(-1);
@@ -459,7 +528,10 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     if (!cur.buttons.includes(label) && !(label === RUN_NOW && cur.step === "restate")) return state;
     const d = state.draft;
     if (label === START_OVER) return startOver(state);
+    if (cur.step === "first") return EXAMPLES.includes(label) ? onSend(state, label) : state; // FDP-2: an example is the same as typing it
+    if (cur.step === "vague") return label === ADD_DETAIL ? replaceLast(state, { buttons: [], primary: undefined, placeholder: PH_DETAIL }) : state;
     if (cur.step === "result") {
+      if (label === COPY_LABEL && cur.file) return copyFile(state, cur);
       if (label === CHANGE_IDEA && d) return changeIdea(state, d);
       if (label !== "Open the app" || cur.lines.includes(NO_APP)) return state;
       return replaceLast(state, { lines: [...cur.lines, NO_APP] });
@@ -472,7 +544,7 @@ export function createFlow({ runner, sender, allowedSenders, now, settings: sett
     if (cur.step === "restate" || cur.step === "fix") {
       if (label === "Fix it") return push(state, () => [fixCard(state, d.restated)]);
       if (label === "Looks right" || label === "Keep it as it was") {
-        if (d.restated.tooBig) return noCards(state, noCardOf({ reason: d.restated.tooBig.reason, smaller: d.restated.tooBig.smaller }));
+        if (d.restated.tooBig) return tooBigCards(state, d.restated, d);
         return nextQuestionOrAssumed(state, d);
       }
       return state;
