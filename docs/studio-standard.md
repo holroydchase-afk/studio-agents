@@ -21,6 +21,7 @@ A repo's own `CLAUDE.md` hard rules still win where they say more (privacy invar
 - **Project facts live in the repo, not in the agents** (Hearth `AGENT-NOTES.md`). If an agent needs product-specific knowledge, keep it in one notes file in the repo (`docs/eng/AGENT-NOTES.md`, a section per agent) and re-apply it after every `sync.sh`, so a studio upgrade never wipes it. Don't hand-edit `.claude/agents/`.
 - **Roster rule.** Adding, renaming or removing an agent updates the CLAUDE.md table in the same commit; `scripts/check-agents.sh` fails CI otherwise.
 - **The `Agents:` line** in every PR body, checked against `.claude/agent-runs/<branch>.log`. Relay qa-tdd's ```qa block verbatim; never call a red or flaky verdict green.
+- **Repo settings are code, not clicks.** Description, topics, merge options, Pages source, environments and the no-force-push ruleset for every public repo live in `settings/repo-settings.json` and are applied by a GitHub App from the `repo-settings` workflow (`docs/product/SPEC-REPO-SETTINGS.md`). Change the JSON in a PR; never ask Chase to click a setting. Until the App is installed and a first dry run is recorded, the tool is built and tested on fakes only.
 
 ## 2a. Every thread opens the same way (Hearth's pattern; Chase, Nov 19: "I want everyone to behave the same")
 Every project builds like Hearth: **chief of staff first, then spec, tests, build, PR, in that visible order.** No project gets its own variant.
