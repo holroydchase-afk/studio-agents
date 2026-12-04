@@ -1,0 +1,3 @@
+# Plan: add a "Last updated" line to each product page
+
+Goal: recruiters see at a glance that each product page is current. Scope: one line under each product page title, filled from the page's own date field in tools/build.py; nothing else changes. Done means: (1) every product page shows the line, (2) a failing test written first asserts the line exists and uses the date field, (3) tests pass 3 times in a row, (4) the page renders at 390px width without wrapping badly (screenshot checked). Rollback: revert the one commit; nothing deploys until the owner says go. Run it: `python3 tools/build.py && python3 -m http.server -d _site 8000`. Cost: about one evening. Cut: no relative dates, no per-page editing UI.
