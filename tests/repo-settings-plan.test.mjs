@@ -15,7 +15,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { baseConfig, repoEntry, convergedState, driftedState, fakeGitHub, runTool, isWrite, OWNER } from "./fixtures/repo-settings-kit.mjs";
+import { baseConfig, convergedState, driftedState, fakeGitHub, runTool, OWNER } from "./fixtures/repo-settings-kit.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const mod = await import(pathToFileURL(join(root, "tools", "apply-repo-settings.mjs")).href).catch((e) => ({ __missing: e.message }));

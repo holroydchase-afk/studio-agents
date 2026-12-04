@@ -113,7 +113,7 @@ function job(text, id) {
   const start = lines.findIndex((l) => new RegExp(`^  ${id}:\\s*$`).test(l));
   assert.ok(start >= 0, `workflow has a job "${id}"`);
   let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) if (/^  [\w-]+:\s*$/.test(lines[i])) { end = i; break; }
+  for (let i = start + 1; i < lines.length; i++) if (/^ {2}[\w-]+:\s*$/.test(lines[i])) { end = i; break; }
   return lines.slice(start, end).join("\n");
 }
 test("RSA-24 the plan job (pull_request) references 0 secrets and runs only --offline", () => {
