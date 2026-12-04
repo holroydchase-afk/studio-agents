@@ -682,6 +682,16 @@ check "no claude.ai links or trigger/environment ids" bash -c "! grep -rnE 'clau
 # Greeting examples in templates and docs use <product>, never one product's name (intake from ccwatts, Nov 22).
 check "GREET-1 templates and docs say \"<product>'s chief of staff\", not Charlie's" bash -c "cd '$root' && ! grep -n \"Charlie's chief\" templates/CLAUDE-agents.md docs/studio-standard.md docs/session-rules.md && grep -q \"<product>'s chief of staff\" templates/CLAUDE-agents.md"
 
+# Plan sanity check (docs/product/SPEC-PLAN-REVIEW.md, PLN-13..15). The checker tests are tests/check-plan-review.test.mjs.
+psc="$root/plugins/studio/skills/plan-sanity-check/SKILL.md"
+check "PLN-13 plan-sanity-check SKILL.md exists with both mentor seats, the plan-review block, the 3-fix cap and the run line" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in staff-pm-mentor principal-engineer-mentor '\`\`\`plan-review' 'at most 3' 'run:'; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-13 plan-sanity-check SKILL.md states the independence rules (fresh-context, challenge, never self or same-thread)" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in fresh-context challenge same-thread other-model; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-18 plan-sanity-check SKILL.md shows the good:, bad: and learn: lines" bash -c "test -f '$psc' || { echo 'missing $psc'; exit 1; }; for k in 'good:' 'bad:' 'learn:'; do grep -qF -- \"\$k\" '$psc' || { echo \"missing: \$k\"; exit 1; }; done"
+check "PLN-13 plan-sanity-check SKILL.md names the checker tools/check-plan-review.ts" bash -c "grep -qF 'check-plan-review.ts' '$psc'"
+check "PLN-14 studio-standard section 4 mentions plan-sanity-check" bash -c "awk '/^## /{on=(\$0 ~ /^## 4\\./)} on' '$root/docs/studio-standard.md' | grep -q 'plan-sanity-check'"
+check "PLN-15 README Skills line lists plan-sanity-check" bash -c "grep '^Skills' '$root/README.md' | grep -q 'plan-sanity-check'"
+check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c "grep -q '^|.*plan-sanity-check' '$aa'"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
