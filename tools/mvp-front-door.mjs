@@ -260,8 +260,20 @@ export function resultCard(receipt, gates) {
   if (mins === null) notMeasured.push("time");
   const deps = Array.isArray(receipt.dependencies_added) ? receipt.dependencies_added.slice(0, 20).filter((d) => d && typeof d === "object")
     .map((d) => ({ name: clip(shown(d.name), 80), reason: clip(shown(d.reason), 200) })) : [];
+  // ANT-PR2/3: the cost to the cent, rounded half-up once from whole micro-dollars (never summed from rounded parts), and the grader's score
+  // with its interim label beside it. Both only when the receipt has them.
+  const mic = receipt.spend && receipt.spend.run_micro_usd;
+  let costLine;
+  if (Number.isSafeInteger(mic) && mic >= 0) {
+    const cents = Math.floor((mic + 5000) / 10000);
+    costLine = `cost: $${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}${receipt.prices_verified === false ? " (cost estimated from unverified prices)" : ""}`;
+  }
+  const gr = receipt.grader;
+  const graderLine = gr && typeof gr === "object" && typeof gr.score === "number" && Number.isFinite(gr.score)
+    ? `grader score: ${Math.round(gr.score)}${gr.interim === true ? " (interim, same-family grader)" : ""}` : undefined;
   return {
     outcome, headline, reason,
+    ...(costLine !== undefined ? { costLine } : {}), ...(graderLine !== undefined ? { graderLine } : {}),
     timeLine: mins === null ? "time not measured" : mins === 0 ? "under a minute" : `about ${mins} min`,
     tokensLine: measured ? `tokens: ${Math.round(tokens).toLocaleString("en-US")}` : "tokens: not measured",
     rounds: Number.isFinite(receipt.totals.rounds) ? receipt.totals.rounds : null,

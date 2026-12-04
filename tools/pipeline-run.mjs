@@ -112,11 +112,13 @@ const LEDGER_FIELD_OK = {
   cost_usd: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0),
   retries: isCount,
   stop: isSafeStop,
+  label: (v) => v === "interim, same-family grader", // ANT-PR3: a stage run under the interim same-family grader override is labeled (SPEC-MVP-ANTHROPIC 3.6)
 };
 const DONE_FLAGS = new Set(["ledger", "block", "tokens", "budget", "root", "json", "receipt", "provider", "weights", "model", "cost-usd", "retries", "stop"]);
 const REASON = {
   provider: "one plain name, no path, URL or key, up to 100 characters", model: "an id with no path, URL, key, spaces or control characters, up to 100 characters",
   weights: "open or closed-api", cost_usd: "a number from 0, or null", retries: "a whole number from 0", stop: "one plain word, no path, URL or key, up to 40 characters",
+  label: "exactly the words: interim, same-family grader",
   tokens: "a whole number from 0, or null", stage: "the stage on the command line",
 };
 
@@ -309,7 +311,7 @@ function cmdDone({ flags, pos }) {
   st.finished_at = now;
   if (stage === "verify") st.verdict = note;
   if (tokens !== undefined) st.tokens = tokens;
-  for (const k of ["provider", "weights", "model", "cost_usd", "retries", "stop"]) if (inputs[k] !== undefined) st[k] = inputs[k];
+  for (const k of ["provider", "weights", "model", "cost_usd", "retries", "stop", "label"]) if (inputs[k] !== undefined) st[k] = inputs[k];
   if (budget !== undefined && tokens !== null && tokens > BUDGET_FACTOR * budget) {
     trip(path, ledger, `${stage} used ${tokens} tokens, over ${BUDGET_FACTOR}x its budget of ${budget}`, { stop: true });
   }

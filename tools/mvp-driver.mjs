@@ -76,14 +76,14 @@
 // one line). A listed path that fails badPathName() stops the run "bad-path-name" (CLI exit 1, commit []); node_modules/, dist/ and run/ are never
 // listed and not checked. .gitignore gets node_modules/, dist/, run/. A sandbox whose .git/config holds a git credential is refused before request 1.
 // Not here (later PRs, see HANDOFF): real GitHub io (PR5).
-import { readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, statSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync, readSync, readlinkSync, realpathSync, constants as fsc } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, lstatSync, statSync, mkdtempSync, rmSync, existsSync, readdirSync, chmodSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync, readSync, readlinkSync, realpathSync, constants as fsc } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadStageConfig, runStage, defaultTransport } from "./agent-runner.mjs";
+import { loadStageConfig, runStage, defaultTransport, costMicro, worstCaseMicro, messagesUsage, INTERIM_LABEL, DEFAULT_MAX_TOKENS } from "./agent-runner.mjs";
 import { confinedTools, TOOL_DEFS } from "./mvp-confined-tools.mjs";
 import { settingsOf } from "./mvp-intake.mjs";
 import { STAGES } from "./pipeline-run.mjs";
@@ -268,6 +268,58 @@ function startHolder(dir, canary) {
   });
 }
 
+// ---------- spend (ANT-PR2, docs/product/SPEC-MVP-ANTHROPIC.md 3.4 and 3.5) ----------
+// A stage on the Messages protocol is metered: a weekly cap and a per-run cap (both in the stages file's `spend` block), a start gate, a worst-case
+// gate before every request, integer micro-dollar accounting, and a ledger FILE (one JSON file per ISO week, outside the sandbox) that the
+// host fetches and pushes. The driver reads and writes that file by path and never holds a repo token.
+const MICRO = 1e6;
+const WEEKLY_CEILING_USD = 100; // Chase's ceiling: a weekly cap of 100 or more is refused
+export function isoWeekOf(d) {
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7)); // the Thursday of this ISO week decides its year
+  const y = t.getUTCFullYear();
+  const w = Math.ceil(((t.getTime() - Date.UTC(y, 0, 1)) / 86400000 + 1) / 7);
+  return `${y}-W${String(w).padStart(2, "0")}`;
+}
+// The `spend` block: numbers only. Weekly 0 is the rollback switch (every run refused, exit 1); a missing, non-number, negative or 100+ value is a usage error.
+function checkSpend(sp) {
+  const num = (v) => typeof v === "number" && Number.isFinite(v);
+  if (!isObj(sp) || !num(sp.weekly_usd) || !num(sp.per_run_usd)) throw usage("the stages file needs spend.weekly_usd and spend.per_run_usd as numbers for a stage on the Messages protocol");
+  if (sp.weekly_usd === 0) throw refuse("cost-cap: spend.weekly_usd is 0, so runs are switched off");
+  if (sp.weekly_usd < 0 || sp.weekly_usd >= WEEKLY_CEILING_USD) throw usage(`spend.weekly_usd must be above 0 and below ${WEEKLY_CEILING_USD}`);
+  if (!(sp.per_run_usd > 0) || sp.per_run_usd > sp.weekly_usd) throw usage("spend.per_run_usd must be above 0 and no more than spend.weekly_usd");
+  return { weeklyUsd: sp.weekly_usd, perRunUsd: sp.per_run_usd };
+}
+// The ledger file must not be inside the sandbox (the code user and a commit could reach it there), by real path.
+function ledgerOutsideRoot(file, root) {
+  const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const abs = resolve(file);
+  return !underDir(join(real(dirname(abs)), abs.slice(dirname(abs).length + 1)), real(root));
+}
+// Reads this week's ledger. Fail closed (exit 1, one line, no content echoed): missing, not a regular file, not JSON, wrong shape, another week,
+// or a cost that is not a whole non-negative number of micro-dollars. A new week's file is the host's empty { week, entries: [] }.
+function readSpendLedger(file, week) {
+  const st = lst(file);
+  if (!st || !st.isFile()) throw refuse("cost-cap: the spend ledger is missing or is not a plain file, so no run starts");
+  const j = readJson(file);
+  if (!isObj(j) || typeof j.week !== "string" || !Array.isArray(j.entries)) throw refuse("cost-cap: the spend ledger is not readable, so no run starts");
+  if (j.week !== week) throw refuse(`cost-cap: the spend ledger is for another week than ${week}, so no run starts`);
+  let micro = 0;
+  for (const e of j.entries) {
+    if (!isObj(e) || !Number.isSafeInteger(e.cost_micro_usd) || e.cost_micro_usd < 0) throw refuse("cost-cap: the spend ledger holds a cost that is not a whole number of micro-dollars, so no run starts");
+    micro += e.cost_micro_usd;
+  }
+  if (!Number.isSafeInteger(micro)) throw refuse("cost-cap: the spend ledger total is not usable, so no run starts");
+  return { entries: j.entries, micro };
+}
+function writeSpendLedger(file, week, entries) {
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ week, entries }, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) { try { unlinkSync(tmp); } catch { /* nothing to clean up */ } throw e; }
+}
+
 export async function runDriver(opts = {}) {
   const { exec = defaultExec, transport, adapters = {}, now = () => new Date(), env = process.env, tools, io, resume = false, buildTarget = {} } = opts;
   const mark = opts.markFake === true ? { fake_model: true } : {}; // set only by the CLI's fake-model path: the receipt says so, always
@@ -300,9 +352,19 @@ export async function runDriver(opts = {}) {
     keyNames.add(pv.api_key_env);
   }
   for (const k of keyNames) if (typeof env[k] !== "string" || !env[k]) throw usage(`environment variable ${k} is not set`);
+  // ANT-PR2: the stages on the Messages protocol are metered. Their spend block, the ledger option and its place are usage errors (exit 2).
+  const metered = new Set(STAGES.filter((n) => sc.stages[n].adapter === undefined && sc.providers[sc.stages[n].provider].protocol === "anthropic-messages"));
+  const spend = metered.size ? checkSpend(sc.spend) : null;
+  if (spend) {
+    if (typeof opts.spendLedger !== "string" || !opts.spendLedger) throw usage("--spend-ledger FILE is required for a stage on the Messages protocol");
+    if (!ledgerOutsideRoot(opts.spendLedger, opts.root)) throw usage("--spend-ledger must be a file outside the sandbox (not inside ideas/SLUG or the sandbox tree)");
+  }
+  const interim = sc.interim_same_family_grader === true;
   const modelKeys = [...keyNames].map((k) => env[k]);
   const redact = (t) => modelKeys.reduce((a, k) => a.split(k).join("[redacted]"), String(t ?? ""));
-  const maxTotalUsd = maxTotalOpt ?? stageCaps;
+  // The per-run cap in the stages file wins; --max-total-usd may only lower it.
+  const perRunUsd = spend ? Math.min(spend.perRunUsd, maxTotalOpt ?? Infinity) : null;
+  const maxTotalUsd = spend ? Math.min(perRunUsd, maxTotalOpt ?? stageCaps) : maxTotalOpt ?? stageCaps;
 
   // ---- 2. the sandbox, the target and the idea: refusals (exit 1), nothing written yet ----
   const root = resolve(opts.root);
@@ -341,6 +403,21 @@ export async function runDriver(opts = {}) {
   const killed = () => [root, process.cwd()].some((b) => lst(join(b, ".claude", "agents.off")) !== null);
   const killedAtStart = killed();
   if (!confined && transport === undefined && !killedAtStart) throw refuse("children are not confined: pass --confine-prefix-file (the real model transport needs it)");
+
+  // ANT-PR2 start gate (DRV-82, 83, 86): the ISO week in UTC from the injected clock, the ledger read before any write, and no run when what is
+  // already spent this week plus the per-run cap would pass the weekly cap (this also bounds the loss of a run cancelled before its ledger is pushed).
+  let ledgerWeek = null;
+  let weekRows = [];
+  let weekMicro = 0;
+  const weeklyMicro = spend ? Math.round(spend.weeklyUsd * MICRO) : 0;
+  const perRunMicro = spend ? Math.max(1, Math.round(perRunUsd * MICRO)) : 0;
+  if (spend && !killedAtStart) {
+    ledgerWeek = isoWeekOf(now());
+    const r = readSpendLedger(resolve(opts.spendLedger), ledgerWeek);
+    weekRows = r.entries;
+    weekMicro = r.micro;
+    if (weekMicro + perRunMicro > weeklyMicro) throw refuse("cost-cap: what is spent this week plus the per-run cap would pass the weekly cap, so no run starts");
+  }
 
   // PS-R4: the host's checkout must not leave the repo token in .git/config, where generated code can read it. Refused before request 1.
   if (gitConfigHoldsCredential(root)) throw refuse("the checkout holds a git credential in .git/config: check out with persist-credentials: false");
@@ -598,10 +675,35 @@ export async function runDriver(opts = {}) {
 
     let tripped = null;
     const egress = egressGuard({ hosts: [...hosts], transport: transport ?? defaultTransport });
+    // ANT-PR2: the metered transport. Before a request: the worst case (request bytes over 3 at the input price, plus max_tokens at the output price)
+    // must fit the weekly cap with what is spent, and the per-run cap with what this run spent; if not, nothing is sent and the run stops
+    // "cost-cap" (DRV-84). After a 200 reply: the call's cost in integer micro-dollars, rounded up, is on the ledger file BEFORE the next call (DRV-85,
+    // 87); a reply with no usable usage is charged its worst case (DRV-86). Errors and retried replies carry no charge.
+    let curStage = null;
+    let runMicro = 0;
+    const runId = createHash("sha256").update(slug).digest("hex").slice(0, 12);
+    const priceOf = (stage) => sc.providers[sc.stages[stage].provider].prices[sc.stages[stage].model];
     const wrapped = async (req) => {
       const g = guard();
       if (g) { tripped = tripped ?? g; throw new Error("the run is stopping"); }
-      return egress(req);
+      if (!(spend && ledgerWeek && metered.has(curStage))) return egress(req);
+      const price = priceOf(curStage);
+      const body = isObj(req && req.body) ? req.body : {};
+      const worst = worstCaseMicro(Buffer.byteLength(JSON.stringify(body)), Number.isInteger(body.max_tokens) ? body.max_tokens : DEFAULT_MAX_TOKENS, price);
+      if (weekMicro + runMicro + worst > weeklyMicro || runMicro + worst > perRunMicro) { tripped = tripped ?? "cost-cap"; throw new Error("the run is stopping"); }
+      const res = await egress(req);
+      if (res && res.status === 200) {
+        const u = messagesUsage(res.body);
+        const micro = u ? costMicro(u.input, u.output, price) : worst;
+        runMicro += micro;
+        weekRows.push({
+          week: ledgerWeek, run: runId, stage: curStage, provider: sc.stages[curStage].provider, model: sc.stages[curStage].model, protocol: "anthropic-messages",
+          cost_micro_usd: micro, input_tokens: u ? u.input : 0, output_tokens: u ? u.output : 0, prices_as_of: price.as_of, prices_verified: price.verified === true,
+          ...(interim ? { interim_same_family_grader: true, label: INTERIM_LABEL } : {}),
+        });
+        try { writeSpendLedger(resolve(opts.spendLedger), ledgerWeek, weekRows); } catch { tripped = tripped ?? "spend-ledger-failed"; }
+      }
+      return res;
     };
 
 
@@ -622,6 +724,7 @@ export async function runDriver(opts = {}) {
         if (s.status !== 0) { const again = guard(); await stopRun(again || "pipeline-refused"); return stop; }
       }
       tripped = null;
+      curStage = name;
       // PS-R12: the stage's cap is the smaller of its own and what the total leaves (overshoot is bounded to one request).
       const left = maxTotalUsd - spent(led);
       if (!(left > 0)) { await stopRun("cost-cap"); return "cost-cap"; }
@@ -647,7 +750,7 @@ export async function runDriver(opts = {}) {
       const blockFile = join(runDir, `${name}.block.md`);
       const rowFile = join(runDir, `${name}.row.json`);
       put(`run/${name}.block.md`, `${block}\n`);
-      putJson(`run/${name}.row.json`, res.receipt);
+      putJson(`run/${name}.row.json`, interim ? { ...res.receipt, label: INTERIM_LABEL } : res.receipt);
       const d = await pr(["done", name, "--ledger", ledgerPath, "--block", blockFile, "--receipt", rowFile]);
       if (d.status === 0) {
         if (name === "staff-pm") put("spec.md", `${block}\n`);
@@ -807,7 +910,15 @@ export async function runDriver(opts = {}) {
         outcome = "no";
         outcomeReason = oneLine(safe !== why || !safe.trim() || safe.includes("[redacted]") ? "the staff PM cut this idea" : safe, 200);
       }
-      let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}), ...mark };
+      const g = sc.stages.grader;
+      const gProvider = g && g.provider !== undefined ? sc.providers[g.provider] : null;
+      // The grader block: the interim words and flag only on an override run (without it, no output holds the word "interim": DRV-90, 91).
+      const grader = g ? { ...(gProvider && gProvider.family !== undefined ? { family: gProvider.family } : {}), model: g.model, ...(interim ? { interim: true, label: INTERIM_LABEL } : {}), public_claim: false } : null;
+      const metering = spend && ledgerWeek ? {
+        spend: { week: ledgerWeek, run_usd: runMicro / MICRO, run_micro_usd: runMicro, week_usd_after: (weekMicro + runMicro) / MICRO, weekly_cap_usd: spend.weeklyUsd, per_run_cap_usd: perRunUsd },
+        prices_as_of: [...metered].map((n) => priceOf(n).as_of).sort()[0], prices_verified: [...metered].every((n) => priceOf(n).verified === true),
+      } : {};
+      let receipt = { ...rc, outcome, outcome_reason: outcomeReason, ...(stopped ? { stop_reason: reason } : {}), target, artifact, ...(settings ? { settings } : {}), ...metering, ...(grader ? { grader } : {}), ...mark };
       if (leaks(JSON.stringify(receipt, null, 2), matcher, false)) {
         leaked = true;
         stop = "secret-in-output";
@@ -839,7 +950,7 @@ export async function runDriver(opts = {}) {
       }
       const finalStopped = leaked || lateReason ? true : stopped;
       const finalReason = leaked ? "secret-in-output" : lateReason ?? reason;
-      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || tooLarge || escaped || badLate ? [] : commitList() };
+      return { outcome, stopped: finalStopped, stop_reason: finalReason, commit: leaked || tooLarge || escaped || badLate ? [] : commitList(), ...(interim ? { interim: true } : {}) };
     }
     // The final paths to commit: relative to --root, "/"-separated, sorted with the plain default sort of the whole path (not folder by folder).
     function commitList() {
@@ -1396,7 +1507,7 @@ function verifyListCli(args) {
 
 // ---------- CLI ----------
 const USAGE = "usage: mvp-driver.mjs run SLUG --root DIR --stages FILE [--resume] [--max-total-usd N] [--max-minutes N] [--target web|native] [--confine-prefix-file FILE] [--fake-model-if-present FILE] [--commit-list FILE] | verify-list FILE --root DIR";
-const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file", "commit-list", "fake-model-if-present"]);
+const VALUE_FLAGS = new Set(["root", "stages", "max-total-usd", "max-minutes", "target", "confine-prefix-file", "commit-list", "fake-model-if-present", "spend-ledger"]);
 
 function parseRun(argv) {
   const flags = {};
@@ -1418,6 +1529,7 @@ function parseRun(argv) {
 export async function main(argv, deps = {}) {
   if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
   if (argv[0] === "verify-list") return verifyListCli(argv.slice(1));
+  if (argv[0] === "verify-receipt") return verifyReceiptCli(argv.slice(1));
   const fail = (m, code) => { process.stderr.write(`${oneLine(m)}\n`); return code; };
   if (argv[0] !== "run") return fail(USAGE, 2);
   const { flags, pos, error } = parseRun(argv);
@@ -1433,6 +1545,20 @@ export async function main(argv, deps = {}) {
   const code = await mainRun({ flags, pos, error }, spot, deps, fail);
   if (code !== 0 && spot) dropList(spot);
   return code;
+}
+
+// verify-receipt FILE (DRV-92): a receipt from an interim, same-family grader may never be a public claim. Exit 0 fine, 1 refused, 2 unreadable.
+// A public_claim that is not exactly false on an interim receipt is refused too: it never passes as 0.
+function verifyReceiptCli(args) {
+  const fail = (m, code) => { process.stderr.write(`${oneLine(m)}\n`); return code; };
+  if (args.length !== 1) return fail("verify-receipt needs exactly one receipt file", 2);
+  const j = readJson(args[0]);
+  if (!isObj(j)) return fail("verify-receipt: the receipt is missing, too large or not a JSON object", 2);
+  const g = j.grader;
+  if (isObj(g) && g.interim === true && g.public_claim !== false) {
+    return fail(`verify-receipt: a receipt with an ${INTERIM_LABEL} must say public_claim false: its score is never a public claim`, 1);
+  }
+  return 0;
 }
 
 // Returns null when FILE is absent, { error } (a fixed line: never the file's content) when it is refused, else { transport, env }.
@@ -1499,7 +1625,7 @@ async function mainRun({ flags, pos, error }, spot, deps, fail) {
   try {
     const r = await runDriver({
       ...(fake ? { markFake: true } : {}),
-      root: flags.root, ...(confinePrefix ? { confinePrefix } : {}), slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
+      root: flags.root, ...(confinePrefix ? { confinePrefix } : {}), ...(flags["spend-ledger"] !== undefined ? { spendLedger: flags["spend-ledger"] } : {}), slug: pos[0], stages: flags.stages, resume: flags.resume === true, maxTotalUsd: flags["max-total-usd"], maxMinutes: flags["max-minutes"],
       target: flags.target, ...(fake ? { ...deps, transport: fake.transport, env: fake.env } : deps),
     });
     if (r.stop_reason === "secret-in-output") return fail("a secret was found in the output: the receipt is written, nothing may be committed", 1);
@@ -1509,7 +1635,7 @@ async function mainRun({ flags, pos, error }, spot, deps, fail) {
     if (spot) {
       try { writeList(spot, resolve(flags.root), r.commit ?? []); } catch { return fail("the commit list could not be written: nothing may be committed", 1); }
     }
-    process.stdout.write(`${fake ? "fake model: " : ""}${r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})` : r.outcome}\n`);
+    process.stdout.write(`${fake ? "fake model: " : ""}${r.stopped ? `partial: stopped (${oneLine(r.stop_reason, 80)})` : r.outcome}${r.interim ? ` (${INTERIM_LABEL})` : ""}\n`);
     return 0;
   } catch (e) {
     if (e instanceof DriverError) return fail(e.message, e.exitCode);
