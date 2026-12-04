@@ -1,0 +1,79 @@
+name: repo-settings
+# Repo settings as code (docs/product/SPEC-REPO-SETTINGS.md). settings/repo-settings.json is the source.
+# A pull request only prints the intended calls (no secrets, no network). A merge to main runs the tool online:
+# a dry run while apply_enabled is false, real writes once it is true. The App key lives only in the repo-settings
+# environment (main only, Chase as required reviewer), so a merged workflow edit cannot read it without his Approve tap.
+# Every run posts the tool's redacted table to the "Repo settings log" issue, because a thread cannot read run logs.
+on:
+  pull_request:
+    paths:
+      - settings/**
+      - tools/apply-repo-settings.mjs
+      - tools/gh-app-token.mjs
+      - .github/workflows/repo-settings.yml
+  push:
+    branches: [main]
+    paths:
+      - settings/**
+      - tools/apply-repo-settings.mjs
+      - tools/gh-app-token.mjs
+      - .github/workflows/repo-settings.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Print the intended calls (offline)
+        run: node tools/apply-repo-settings.mjs --offline
+  apply:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: repo-settings
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: repo-settings
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Run the tool
+        id: tool
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set +e
+          node tools/apply-repo-settings.mjs --apply > "$RUNNER_TEMP/table.md"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: Post the table to the Repo settings log issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          url=$(gh issue list --state open --search '"Repo settings log" in:title' --json url --jq '.[0].url')
+          if [ -z "$url" ]; then
+            url=$(gh issue create --title "Repo settings log" --body "One comment per run: the redacted plan table from tools/apply-repo-settings.mjs.")
+          fi
+          gh issue comment "$url" --body-file "$RUNNER_TEMP/table.md"
+      - name: Fail the run on an error row
+        if: always()
+        env:
+          CODE: ${{ steps.tool.outputs.code }}
+        run: exit "${CODE:-1}"

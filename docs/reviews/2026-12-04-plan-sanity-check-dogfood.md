@@ -13,5 +13,5 @@ learn: A quality gate is only worth trusting once it has caught a known-bad inpu
 run: node /home/user/studio-agents/tools/check-plan-review.ts /tmp/claude-0/dogfood/review.md
 PLN-R1 | Run the reviewer on two seeded plans (one flawed, one sound); record whether verdicts differ and challenges are genuine | Flawed plan gets Stop or Fix first; sound plan gets Go
 PLN-R2 | Add a log column for whether Chase acted on the verdict, so the Dec 11 card measures usefulness, not volume | Log header has an acted-on column
-PLN-R3 | Run the other-model reviewer on at least a third of reviews, since same-model independence is untested | Dec 11 card reports agreement rate between reviewers
+PLN-R3 | Use an other-model reviewer when one is available (optional, no quota), since same-model independence is untested | Dec 11 card reports agreement rate between reviewers
 ```

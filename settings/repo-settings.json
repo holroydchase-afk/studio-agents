@@ -1,0 +1,391 @@
+{
+  "apply_enabled": false,
+  "repos": [
+    {
+      "owner": "holroydchase-afk",
+      "repo": "studio-agents",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "The studio's shared Claude Code kit: agents, skills, templates and the session rules every product repo installs.",
+        "topics": [
+          "claude-code",
+          "ai-agents",
+          "developer-tools"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "pm-tools",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "Product management tools and templates, with a sample-data demo build.",
+        "topics": [
+          "product-management",
+          "templates"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "persona-twins",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "Show screenshots of a product to AI twins of a user, customer, skeptic or CFO and ask what they think. Answers are hypotheses, not research.",
+        "topics": [
+          "personas",
+          "product-management",
+          "claude"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "hero-backgrounds",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "Animated canvas backgrounds for a hero section, in one small file. No dependencies, no network calls.",
+        "topics": [
+          "canvas",
+          "javascript",
+          "web-design"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "fruit-palettes",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A single-file HTML tool that turns a cut-open fruit into an app color palette, with a WCAG contrast check.",
+        "topics": [
+          "color-palette",
+          "accessibility",
+          "web-design"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "ccwatts",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A CLI that reads local Claude Code logs and estimates the electricity that usage consumed, always as a range with sourced assumptions.",
+        "topics": [
+          "claude-code",
+          "energy",
+          "cli"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "role-radar",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A job-search radar: a weekday scan scores senior and staff product roles against editable criteria and tracks applications in one page.",
+        "topics": [
+          "job-search",
+          "product-management",
+          "claude"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "hearth",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A private family photo app for split families and grandparents who avoid social media: explicit audiences, US data, no ads or trackers.",
+        "topics": [
+          "react-native",
+          "privacy",
+          "family"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "crew-clock",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "GPS clock-in and clock-out for a small construction crew: three taps, works with no signal, a fair geofence, and a map for the boss.",
+        "topics": [
+          "pwa",
+          "offline-first",
+          "typescript"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "charlie",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A circle-of-competence stock and options idea helper that turns a profile into paper-trade ideas. Paper trading and education only.",
+        "topics": [
+          "paper-trading",
+          "education",
+          "python"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "energy-scanner",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "Take or upload a photo of a person and render their energy as an aura around them. Everything runs in the browser.",
+        "topics": [
+          "browser",
+          "photo",
+          "creative-coding"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "holroydchase-afk.github.io",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "The source for chaseholroyd.com, a portfolio site of small working demos.",
+        "topics": [
+          "portfolio",
+          "github-pages"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    },
+    {
+      "owner": "holroydchase-afk",
+      "repo": "building-blocks",
+      "expect_visibility": "public",
+      "edit": {
+        "description": "A shared React Native base: tokens, theme and accessible components, with a Storybook catalog.",
+        "topics": [
+          "react-native",
+          "design-system",
+          "accessibility"
+        ],
+        "delete_branch_on_merge": true,
+        "allow_auto_merge": true,
+        "merge_commit_only": true
+      },
+      "vulnerability_alerts": true,
+      "automated_security_fixes": true,
+      "security_and_analysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled"
+      },
+      "pages": {
+        "build_type": "workflow"
+      },
+      "environments": [
+        {
+          "name": "github-pages",
+          "deployment_branches": [
+            "main"
+          ]
+        }
+      ],
+      "ruleset": {
+        "name": "protect-default",
+        "rules": [
+          "deletion",
+          "non_fast_forward"
+        ]
+      }
+    }
+  ]
+}

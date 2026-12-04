@@ -154,3 +154,38 @@ test("one reason per broken rule, one per line (bad verdict + missing run + miss
   assert.ok(l.length >= 3, r.err);
   for (const k of [/verdict/i, /run/i, /challenge/i]) assert.ok(l.some((x) => k.test(x)), `no line for ${k}: ${r.err}`);
 });
+
+// ---- Independent QA pass (qa-tdd, Dec 4). Append-only; tool not fixed. ----
+test("QA-PLN-R1 a trailing unclosed plan-review block after a valid one fails (the last block counts)", () =>
+  invalid(cli(GO() + `\nRevised, but I forgot to close it:\n${FENCE}plan-review\nverdict: Stop\n`), /plan-review|close/i));
+test("QA-PLN-R2 an unclosed earlier block must not swallow a valid last block", () =>
+  valid(cli(`${FENCE}plan-review\nverdict: Stop\n\nDraft abandoned.\n\n` + GO())));
+test("QA-PLN-R3 many unclosed fences finish fast (no quadratic scan)", () => {
+  const f = path.join(tmp, "huge.md"); fs.writeFileSync(f, `${FENCE}plan-review\n`.repeat(40000));
+  const t0 = Date.now(); const r = run([f]);
+  assert.equal(r.code, 1);
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms for a ~600 KB file`);
+});
+test("QA-PLN-R4 a seats line naming no known mentor seat fails", () =>
+  invalid(cli(review({ seats: "banana" })), /seats/i));
+test("QA-PLN-R5 reviewer 'other-model self' is not independent and fails", () =>
+  invalid(cli(review({ reviewer: "other-model self" })), /reviewer/i));
+test("QA-PLN-R6 a file saved with a UTF-8 BOM still has its block found", () =>
+  valid(cli("\ufeff" + GO().replace(/^Plan review\.\n\n/, ""))));
+test("QA-PLN-R7 a learn line that is only a hedge fails (spec: no hedging like 'could be' alone)", () =>
+  invalid(cli(review({ learn: "could be" })), /learn|hedg/i));
+
+// PLN-19 (SPM-R1): canary records. Expected green at the time of writing (records already exist).
+test("PLN-19 canary reviews pass the checker; flawed is Stop, sound is not Stop with at most 1 fix; README table exists", () => {
+  const dir = path.join(ROOT, "docs", "reviews", "canary");
+  const flawed = run([path.join(dir, "flawed-review.md"), "--json"]);
+  const sound = run([path.join(dir, "sound-review.md"), "--json"]);
+  assert.equal(flawed.code, 0, flawed.err);
+  assert.equal(sound.code, 0, sound.err);
+  assert.equal(JSON.parse(flawed.out).verdict, "Stop");
+  const s = JSON.parse(sound.out);
+  assert.notEqual(s.verdict, "Stop");
+  assert.ok(s.fixes.length <= 1);
+  const readme = fs.readFileSync(path.join(dir, "README.md"), "utf8");
+  assert.match(readme, /^\| Plan \| Review \| Expected \| Got \|/m);
+});
