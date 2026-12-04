@@ -150,7 +150,11 @@ jobs:
 //   for that uid and the metadata and private ranges come before the driver step
 const RANGES = ["169.254.169.254", "168.63.129.16", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 const PREFIX_WORDS = ["sudo", "-n", "unshare", "--pid", "--fork", "--kill-child", "--mount-proc", "setpriv", "--clear-groups", "--no-new-privs", "--"];
-const ENV_OK = new Set(["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "MODEL_API_KEY"]);
+const ENV_BASE = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE"];
+// The ONE key slot is exactly one of this pair (never both, never another name): MODEL_API_KEY (the generic slot) or ANTHROPIC_MVP_API_KEY (the
+// dedicated Anthropic key of SPEC-MVP-ANTHROPIC 3.2, DRV-94). Every key rule below is as strict as before for whichever name the driver step uses;
+// pass { keyName } (the stages file api_key_env) to pin which one that must be.
+export const KEY_NAMES = ["MODEL_API_KEY", "ANTHROPIC_MVP_API_KEY"];
 const CODE_UID = "65534";
 
 export function parseJobs(text) {
@@ -237,7 +241,7 @@ const topBlock = (top, key) => {
   return out.join("\n");
 };
 
-export function hostPrivacyViolations(text) {
+export function hostPrivacyViolations(text, opts = {}) {
   const v = [];
   const add = (id) => { if (!v.includes(id)) v.push(id); };
   const { top, jobs } = parseJobs(text);
@@ -295,27 +299,38 @@ export function hostPrivacyViolations(text) {
 
   // the key: only in the env of the driver step, never in run text, nothing else secret
   const secretNames = [...flat.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
-  const keySlot = driverStep ? stepEnv(driverStep).MODEL_API_KEY : undefined;
-  if (!keySlot || !/secrets\.MODEL_API_KEY\b/.test(keySlot)) add("key-not-in-driver-step-env");
+  const mentioned = KEY_NAMES.filter((n) => new RegExp(`\\b${n}\\b`).test(flat));
+  const inDriverEnv = driverStep ? KEY_NAMES.filter((n) => n in stepEnv(driverStep)) : [];
+  if (mentioned.length > 1) add("two-key-slots"); // exactly one slot name in the whole file
+  const KEY = inDriverEnv.length === 1 ? inDriverEnv[0] : (mentioned[0] ?? KEY_NAMES[0]);
+  if (opts.keyName !== undefined) {
+    if (!KEY_NAMES.includes(opts.keyName)) add("key-name-not-allowed");
+    else if (KEY !== opts.keyName) add("key-slot-not-stages-api-key-env");
+  }
+  const KEYRE = new RegExp(`\\b${KEY}\\b`);
+  const keySlot = driverStep ? stepEnv(driverStep)[KEY] : undefined;
+  if (!keySlot || !new RegExp(`secrets\\.${KEY}\\b`).test(keySlot)) add("key-not-in-driver-step-env");
   for (const j of jobs) for (const s of j.steps) if (/\$\{\{/.test(runBody(s))) add("expression-in-run-text");
-  if (/\bMODEL_API_KEY\b/.test(flat) && jobs.some((j) => j !== driverJob && j.text.includes("MODEL_API_KEY"))) add("key-outside-driver-job");
-  if (driverJob && driverJob.steps.some((s) => s !== driverStep && /secrets\.(MODEL_API_KEY|\w*CANARY\w*)/.test(s))) add("key-outside-driver-step");
+  if (KEYRE.test(flat) && jobs.some((j) => j !== driverJob && KEYRE.test(j.text))) add("key-outside-driver-job");
+  if (driverJob && driverJob.steps.some((s) => s !== driverStep && new RegExp(`secrets\\.(${KEY}|\\w*CANARY\\w*)`).test(s))) add("key-outside-driver-step");
   if (/secrets\./.test(top) || jobs.some((j) => /secrets\.|github\.token/.test(j.header))) add("secret-above-step-env");
   if (/\bEXPO_TOKEN\b/.test(flat)) add("expo-token");
   if (/\$\{\{\s*secrets\s*\}\}|toJSON\(\s*secrets|secrets:\s*inherit/.test(flat)) add("all-secrets");
   const repoTok = (n) => /TOKEN/.test(n) || /(^|_)PAT($|_)/.test(n);
-  if (secretNames.some((n) => n !== "MODEL_API_KEY" && !/CANARY/.test(n) && !repoTok(n))) add("other-secret");
+  if (secretNames.some((n) => n !== KEY && !/CANARY/.test(n) && !repoTok(n))) add("other-secret");
   if (driverStep) {
-    const extra = Object.keys(stepEnv(driverStep)).filter((k) => k !== "MODEL_API_KEY" && k !== "SLUG");
+    const extra = Object.keys(stepEnv(driverStep)).filter((k) => k !== KEY && k !== "SLUG");
     if (extra.length) add("driver-step-env-not-trimmed");
     const run = runBody(driverStep);
     const m = /\benv\s+-i\s+((?:[A-Za-z_]\w*=\S*\s+)*)node\s+tools\/mvp-driver\.mjs\s+run\b/.exec(run.replace(/\\\n\s*/g, " "));
     if (!m) add("driver-env-not-trimmed");
-    else if (m[1].trim().split(/\s+/).filter(Boolean).some((a) => !ENV_OK.has(a.split("=")[0]))) add("driver-env-not-trimmed");
+    else if (m[1].trim().split(/\s+/).filter(Boolean).some((a) => ![...ENV_BASE, KEY].includes(a.split("=")[0]))) add("driver-env-not-trimmed");
   }
 
   // dry run: the canary in the slot of the key (DRV-31)
-  if (!keySlot || !/inputs\.dry_run\b/.test(keySlot) || !/secrets\.\w*CANARY\w*/.test(keySlot) || !/secrets\.MODEL_API_KEY\b/.test(keySlot)) add("no-canary-in-key-slot");
+  if (!keySlot || !/inputs\.dry_run\b/.test(keySlot) || !/secrets\.\w*CANARY\w*/.test(keySlot) || !new RegExp(`secrets\\.${KEY}\\b`).test(keySlot)) add("no-canary-in-key-slot");
+  // PS-R21: an empty canary secret must not fall through to the real key (`a && b || c` yields c when b is empty): a literal fallback inside the parentheses.
+  else if (!new RegExp(`inputs\\.dry_run\\s*&&\\s*\\(\\s*secrets\\.\\w*CANARY\\w*\\s*\\|\\|\\s*'[^']+'\\s*\\)\\s*\\|\\|\\s*secrets\\.${KEY}\\b`).test(keySlot)) add("canary-falls-back-to-real-key");
 
   // confinement
   const before = driverJob && driverStep ? driverJob.steps.slice(0, driverJob.steps.indexOf(driverStep)).join("\n") : "";
@@ -339,10 +354,40 @@ export function hostPrivacyViolations(text) {
   if (!denyOk) add("no-deny-rules-before-driver");
   if (/iptables\b[^\n]*--uid-owner\s+(?!65534\b)\d+/.test(flat)) add("deny-uid-not-code-uid");
 
+  // DRV-73 (SPEC 13.6 decision 30): the dry run reaches the fake model through an OPTIONAL file. The driver step carries --fake-model-if-present
+  // "$RUNNER_TEMP/NAME" in its run text, always (the toggle is not in that step: an expression in the run text and an extra step env are refused
+  // above); ONE earlier step of the driver job writes NAME, only when inputs.dry_run is true (if: inputs.dry_run, not negated), after the actor
+  // check, and holds no secret; the path is under $RUNNER_TEMP (never the checkout, which the code user can write); and nothing else writes it.
+  if (driverStep) {
+    const run = runBody(driverStep).replace(/\\\n\s*/g, " ");
+    const fm = /--fake-model-if-present\s+"\$RUNNER_TEMP\/([\w.-]+)"/.exec(run);
+    if (!fm) add("no-fake-model-flag");
+    else {
+      const name = fm[1];
+      const steps = driverJob.steps;
+      const di = steps.indexOf(driverStep);
+      const mentions = steps.map((s, i) => [s, i]).filter(([s]) => runBody(s).includes(name) && s !== driverStep);
+      const writers = mentions.filter(([s]) => new RegExp(`>>?\\s*"?\\$RUNNER_TEMP/${name.replace(/\./g, "\\.")}`).test(runBody(s)) || new RegExp(`\\btee\\b[^\n]*${name.replace(/\./g, "\\.")}`).test(runBody(s)));
+      if (!writers.length) add("fake-file-no-writer");
+      if (writers.some(([, i]) => i > di)) add("fake-file-written-after-driver");
+      if (writers.length > 1 || new RegExp(`>>?\\s*"?\\$RUNNER_TEMP/${name.replace(/\./g, "\\.")}`).test(runBody(driverStep))) add("fake-file-many-writers");
+      for (const [s, i] of writers) {
+        if (i === 0) add("fake-writer-before-actor-check");
+        if (!/^\s*(?:-\s*)?if:\s*(?:\$\{\{\s*)?inputs\.dry_run\s*(?:\}\})?\s*$/m.test(s)) add("fake-writer-not-gated-on-dry-run");
+        if (/secrets\.|MODEL_API_KEY|ANTHROPIC_MVP_API_KEY|CANARY/.test(s) || /^\s*env:\s*$/m.test(s)) add("fake-writer-holds-secret");
+        if (/\$\{\{/.test(runBody(s))) add("expression-in-run-text");
+        if (!/"happy"|\bhappy\b/.test(runBody(s))) add("fake-writer-not-a-script");
+      }
+    }
+    // the path must be under RUNNER_TEMP: the same flag aimed anywhere else (the checkout, a relative path, a \${{ }} path) is not the pinned shape
+    if (/--fake-model-if-present(?!\s+"\$RUNNER_TEMP\/[\w.-]+")/.test(run)) add("fake-file-path-not-runner-temp");
+    if ((run.match(/--fake-model-if-present/g) || []).length > 1) add("fake-model-flag-twice");
+  }
+
   // the push job never sees the key and never runs generated code
   if (pushJob && pushJob !== driverJob) {
     if (/tools\/mvp-driver\.mjs\s+run\b|\bnpm\b|\bnpx\b|pipeline-run|mvp-gates/.test(pushJob.text)) add("push-job-runs-generated-code");
-    if (/MODEL_API_KEY|CANARY/.test(pushJob.text)) add("push-job-sees-key");
+    if (new RegExp(`${KEY_NAMES.join("|")}|CANARY`).test(pushJob.text)) add("push-job-sees-key");
   }
   // the artifact hop: the driver job uploads, the push job downloads
   if (!driverJob || !/uses:\s*actions\/upload-artifact@/.test(driverJob.text)) add("no-artifact-upload");
@@ -396,11 +441,14 @@ jobs:
       - name: Write the confine prefix
         run: |
           printf '%s\\n' '["sudo","-n","unshare","--pid","--fork","--kill-child","--mount-proc","setpriv","--reuid=65534","--regid=65534","--clear-groups","--no-new-privs","--"]' > "$RUNNER_TEMP/prefix.json"
+      - name: Write the fake model script (dry run only)
+        if: \${{ inputs.dry_run }}
+        run: printf '%s\\n' '"happy"' > "$RUNNER_TEMP/fake.json"
       - name: Run the driver
         env:
-          MODEL_API_KEY: \${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
+          MODEL_API_KEY: \${{ inputs.dry_run && (secrets.CANARY_KEY || 'canary-secret-not-set') || secrets.MODEL_API_KEY }}
           SLUG: \${{ inputs.slug }}
-        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list "$RUNNER_TEMP/commit.txt"
       - name: Verify the list and commit exactly it
         env:
           GIT_LITERAL_PATHSPECS: "1"

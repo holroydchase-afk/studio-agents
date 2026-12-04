@@ -1,8 +1,14 @@
 # GitHub Actions host entry for tools/mvp-driver.mjs (docs/product/SPEC-MVP-DRIVER.md sections 12-13; PS-R17 in
 # docs/reviews/2026-12-03-privacy-security-mvp-driver.md). Copy into the private sandbox repo as .github/workflows/mvp-driver.yml.
 # Two jobs: "driver" runs the model and generated code with a read-only token; "push" holds the only repo token and never sees the key.
-# The commit crosses as a git bundle in a workflow artifact. Secrets used: MODEL_API_KEY, CANARY_KEY (a fake, for the dry run; DRV-31).
-# Repository variable needed: ALLOWED_ACTOR. stages.json lives in the sandbox repo root. Checked as text by tests/mvp-driver-host.test.mjs.
+# The commit crosses as a git bundle in a workflow artifact. Secrets used: ANTHROPIC_MVP_API_KEY (a key made in its own console workspace
+# with its own spend limit, never the ambient ANTHROPIC_API_KEY; DRV-94, SPEC-MVP-ANTHROPIC 3.2), CANARY_KEY (a fake, for the dry run; DRV-31).
+# Repository variable needed: ALLOWED_ACTOR. stages.json (copy of hosts/stages.anthropic.json plus prices.anthropic.json) lives in the sandbox repo root.
+# Spend ledger (SPEC-MVP-ANTHROPIC 3.5, DRV-94): the driver job reads this week's file from the branch spend-ledger (a checkout with no credentials),
+# keeps it under RUNNER_TEMP (outside the sandbox tree) and hands it on as an artifact in a step that always runs, so a failed or cancelled run still
+# reports its spend. The push job runs on always(); it writes only that ledger file to the spend-ledger branch (QA-R3) and pushes the idea commit only
+# when the driver job succeeded. The workflow-wide concurrency group of one keeps two runs from appending to the same ledger file (QA-R5).
+# Checked as text by tests/mvp-driver-host.test.mjs and tests/mvp-anthropic-ship.test.mjs.
 name: mvp-driver
 on:
   workflow_dispatch:
@@ -37,6 +43,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Fetch the spend ledger branch (no credentials kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1.0.1
+        with:
+          ref: spend-ledger
+          path: .spend-ledger-branch
+          persist-credentials: false
+      - name: Put this week's spend ledger outside the sandbox tree
+        run: |
+          week="$(date -u +%G-W%V)"
+          if [ -f ".spend-ledger-branch/$week.json" ]; then
+            cp ".spend-ledger-branch/$week.json" "$RUNNER_TEMP/spend-ledger.json"
+          else
+            printf '{"week":"%s","entries":[]}\n' "$week" > "$RUNNER_TEMP/spend-ledger.json"
+          fi
+          rm -rf .spend-ledger-branch
       - name: Let the code user read the checkout
         run: chmod -R a+rX "$GITHUB_WORKSPACE"
       - name: Deny the metadata and private ranges to the code user
@@ -47,11 +68,15 @@ jobs:
       - name: Write the confine prefix
         run: |
           printf '%s\n' '["sudo","-n","unshare","--pid","--fork","--kill-child","--mount-proc","setpriv","--reuid=65534","--regid=65534","--clear-groups","--no-new-privs","--"]' > "$RUNNER_TEMP/prefix.json"
+      - name: Write the fake model script
+        if: ${{ inputs.dry_run }}
+        run: |
+          printf '%s\n' '"happy"' > "$RUNNER_TEMP/fake.json"
       - name: Run the driver
         env:
-          MODEL_API_KEY: ${{ inputs.dry_run && secrets.CANARY_KEY || secrets.MODEL_API_KEY }}
+          ANTHROPIC_MVP_API_KEY: ${{ inputs.dry_run && (secrets.CANARY_KEY || 'canary-secret-not-set') || secrets.ANTHROPIC_MVP_API_KEY }}
           SLUG: ${{ inputs.slug }}
-        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 MODEL_API_KEY="$MODEL_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --commit-list "$RUNNER_TEMP/commit.txt"
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" LC_ALL=C.UTF-8 ANTHROPIC_MVP_API_KEY="$ANTHROPIC_MVP_API_KEY" node tools/mvp-driver.mjs run "$SLUG" --root . --stages stages.json --max-minutes 45 --confine-prefix-file "$RUNNER_TEMP/prefix.json" --fake-model-if-present "$RUNNER_TEMP/fake.json" --commit-list "$RUNNER_TEMP/commit.txt" --spend-ledger "$RUNNER_TEMP/spend-ledger.json"
       - name: Verify the list and commit exactly it
         env:
           GIT_LITERAL_PATHSPECS: "1"
@@ -71,8 +96,16 @@ jobs:
         with:
           name: idea-bundle
           path: ${{ runner.temp }}/idea.bundle
+      - name: Hand the spend ledger to the push job (runs even when the run failed or was cancelled)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spend-ledger
+          path: ${{ runner.temp }}/spend-ledger.json
+          if-no-files-found: ignore
   push:
     needs: driver
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -82,14 +115,63 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Fetch the spend ledger
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spend-ledger
+          path: ${{ runner.temp }}
       - name: Fetch the commit
+        if: needs.driver.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: idea-bundle
           path: ${{ runner.temp }}
       - name: Push
+        if: needs.driver.result == 'success'
         env:
           REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch "$RUNNER_TEMP/idea.bundle" HEAD
           git push "https://x-access-token:${REPO_TOKEN}@github.com/$GITHUB_REPOSITORY.git" FETCH_HEAD:"$GITHUB_REF_NAME"
+      - name: Write the spend ledger to the spend-ledger branch (the ledger file only, never the idea)
+        if: always()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const branch = 'spend-ledger';
+            const file = process.env.RUNNER_TEMP + '/spend-ledger.json';
+            if (!fs.existsSync(file)) {
+              // No ledger came from the driver job. Only a missing branch is made here (first run), with a note file and no entries.
+              try { await github.rest.repos.getBranch({ owner, repo, branch }); core.info('no ledger file this run; nothing to write'); return; }
+              catch (e) { if (e.status !== 404) throw e; }
+              const blob = await github.rest.git.createBlob({ owner, repo, content: 'Spend ledger: one JSON file per ISO week, numbers and model names only.\n', encoding: 'utf-8' });
+              const tree = await github.rest.git.createTree({ owner, repo, tree: [{ path: 'README.md', mode: '100644', type: 'blob', sha: blob.data.sha }] });
+              const first = await github.rest.git.createCommit({ owner, repo, message: 'start the spend ledger branch', tree: tree.data.sha, parents: [] });
+              await github.rest.git.createRef({ owner, repo, ref: 'refs/heads/' + branch, sha: first.data.sha });
+              core.info('made the spend-ledger branch; start the run again');
+              return;
+            }
+            const text = fs.readFileSync(file, 'utf8');
+            // PS-R28: the ledger only ever grows. A file that is too big, has a bad shape or cost, or does not keep every earlier entry unchanged is never written.
+            if (text.length > 1000000) { core.setFailed('the ledger file is too large'); return; }
+            let led;
+            try { led = JSON.parse(text); } catch (e) { core.setFailed('the ledger file is not JSON'); return; }
+            if (led === null || typeof led !== 'object' || typeof led.week !== 'string' || !/^\d{4}-W\d{2}$/.test(led.week) || !Array.isArray(led.entries)) { core.setFailed('the ledger file has no week or entries'); return; }
+            if (!led.entries.every((e) => e !== null && typeof e === 'object' && !Array.isArray(e) && Number.isSafeInteger(e.cost_micro_usd) && e.cost_micro_usd >= 0)) { core.setFailed('the ledger file holds an entry that is not an object with a whole non-negative cost'); return; }
+            const path = led.week + '.json';
+            let sha;
+            try {
+              const cur = await github.rest.repos.getContent({ owner, repo, path, ref: branch });
+              const before = Buffer.from(cur.data.content, 'base64').toString('utf8');
+              if (before === text) { core.info('ledger unchanged'); return; }
+              let old;
+              try { old = JSON.parse(before); } catch (e) { core.setFailed('the ledger on the branch is not JSON: not overwritten'); return; }
+              const keep = Array.isArray(old.entries) && old.entries.length <= led.entries.length && old.entries.every((e, i) => JSON.stringify(e) === JSON.stringify(led.entries[i]));
+              if (!keep) { core.setFailed('the new ledger does not keep every earlier entry unchanged: not written'); return; }
+              sha = cur.data.sha;
+            } catch (e) { if (e.status !== 404) throw e; }
+            await github.rest.repos.createOrUpdateFileContents({ owner, repo, path, branch, message: 'spend ledger ' + led.week, content: Buffer.from(text).toString('base64'), ...(sha ? { sha } : {}) });

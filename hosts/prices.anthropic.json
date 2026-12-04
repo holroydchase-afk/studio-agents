@@ -1,0 +1,30 @@
+{
+  "claude-fable-5-2": {
+    "input_per_mtok": 8,
+    "output_per_mtok": 40,
+    "source": "Anthropic pricing page https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04 (standard global rates, no cache, batch, fast mode or US-only 1.1x)",
+    "as_of": "2026-12-04",
+    "verified": false
+  },
+  "claude-opus-5-5": {
+    "input_per_mtok": 4,
+    "output_per_mtok": 20,
+    "source": "Anthropic pricing page https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04 (standard global rates, no cache, batch, fast mode or US-only 1.1x)",
+    "as_of": "2026-12-04",
+    "verified": false
+  },
+  "claude-sonnet-5-5": {
+    "input_per_mtok": 2,
+    "output_per_mtok": 10,
+    "source": "Anthropic pricing page https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04 (standard global rates, no cache, batch, fast mode or US-only 1.1x)",
+    "as_of": "2026-12-04",
+    "verified": false
+  },
+  "claude-haiku-5-5": {
+    "input_per_mtok": 0.5,
+    "output_per_mtok": 2.5,
+    "source": "Anthropic pricing page https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04 (standard global rates, no cache, batch, fast mode or US-only 1.1x); Haiku 5.5 is priced by prompt length, this row holds the over-100,000-token tier (the up-to-100,000 tier is 0.10 and 0.50) so cost can only be overstated",
+    "as_of": "2026-12-04",
+    "verified": false
+  }
+}
