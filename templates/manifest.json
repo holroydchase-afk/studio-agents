@@ -298,6 +298,8 @@
     }
   ],
   "ignore": [
-    "templates/scripts/feedback-gate.mjs"
+    "templates/scripts/feedback-gate.mjs",
+    "tools/agent-protocol-messages.mjs",
+    "tools/agent-protocols.mjs"
   ]
 }
