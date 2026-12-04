@@ -32,7 +32,7 @@ const RECEIPT = { idea: "demo", outcome: "complete", stopped: false, stop_reason
 const GATES = { gates: ["typecheck", "tests"].map((name) => ({ name, status: "pass", detail: "demo" })).concat([{ name: "phone-proof", status: "pending", detail: "" }]) };
 const CARD = resultCard(RECEIPT, GATES);
 const FULL = "A pantry list app for my wife. She can add items, see the list and remove items. She keeps forgetting what we already have at home. Not in v1: sharing. It works when she can check an item off in one tap."; // 0 gaps
-const BARE = "A pantry list."; // 5 gaps, 3 asked
+const BARE = "A pantry list for my wife."; // FDP-7: "A pantry list." is now the vague card; with a user it is 4 gaps, 3 asked
 const RUN_NOW = "Run it now";
 // FDX-UX-R3: the label says it runs; the hosting card has no such button (see settings-ux.test.mjs).
 const USE_DEFAULTS = "Use defaults and run";
@@ -115,7 +115,8 @@ test("FDX-9 each settings card has 4 choices or fewer, the first (the default) i
       assert.equal(c.buttons.at(-1), USE_DEFAULTS, `${c.settingKey}: Use defaults is last`);
       assert.equal(c.buttons.filter((b) => b === USE_DEFAULTS).length, 1);
     }
-    assert.equal(c.primary, c.buttons[0], `${c.settingKey}: the default is first and is the primary`);
+    // FDP-6 (M6.2): on the output card "Use defaults and run" is the primary (and stays last); the other cards keep "first is primary".
+    assert.equal(c.primary, c.settingKey === "output" ? USE_DEFAULTS : c.buttons[0], `${c.settingKey}: the primary`);
     assert.equal(new Set(c.buttons).size, c.buttons.length, "no repeated choice");
     s = await tp.go(s, c.buttons[0]);
   }
@@ -139,7 +140,8 @@ test("FDX-9 an unbuilt choice is named as coming later in the text and has no bu
   const { flow } = await make(SET);
   const tp = tapper(flow);
   let s = await tp.go(await toRunNow(flow, tp, FULL), RUN_NOW);
-  assert.match(textOf(last(s)), /Coming later: Prototype first, then full app\./); // FDX-UX-R2 wording
+  // FDP-6: the output card no longer carries a "Coming later" line; the prototype-first choice just has no button.
+  assert.doesNotMatch(textOf(last(s)), /Coming later/);
   const output = last(s);
   s = await tp.go(s, "Full app");
   s = await tp.go(s, "Expo / React Native");
@@ -181,11 +183,13 @@ test("FDX-9 on the chat adapter, Use defaults is the one quiet choice and the ot
     const choices = parts[0].payload.choices;
     assert.ok(choices.length <= 4);
     const hosting = last(s).settingKey === "hosting"; // FDX-UX-R3: no Use defaults button there
+    // FDP-6: on the output card Use defaults and run is the primary, not quiet; on the stack card it stays the one quiet choice.
+    const output = last(s).settingKey === "output";
     if (!hosting) {
       assert.equal(choices.at(-1).label, USE_DEFAULTS);
-      assert.equal(choices.at(-1).variant, "quiet");
+      assert.equal(choices.at(-1).variant, output ? undefined : "quiet");
     }
-    for (const c of hosting ? choices : choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
+    for (const c of hosting || output ? choices : choices.slice(0, -1)) assert.notEqual(c.variant, "quiet", `${c.label} must not be quiet`);
     for (const c of choices) assert.ok(c.label.length >= 1 && c.label.length <= 40, `label length ${c.label}`);
     s = await tp.go(s, last(s).buttons[0]);
   }
