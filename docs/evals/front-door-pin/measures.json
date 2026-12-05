@@ -1,0 +1,501 @@
+{
+ "m": {
+  "360x640-light|first": {
+   "newestTop": -23,
+   "listTop": 196,
+   "gap": -219,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "example1": {
+    "top": 149,
+    "bottom": 239,
+    "h": 90,
+    "visible": true
+   },
+   "placeholder": "Or describe your own idea"
+  },
+  "360x640-light|typed": {
+   "h": 64,
+   "scrollH": 236
+  },
+  "360x640-light|vague": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nWarning\nI need a bit more\nI could not tell who it is for or what it should do.\nTry one sentence, like: A pantry list for my wife that can add items, check them off and show what we are low on.\nWhat next?\nAdd detail\nStart over"
+  },
+  "360x640-light|toobig": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nWarning\nThis is too big for a first version\nIt needs sign-in, payments and a server and a database, which is more than a first version can do.\nI can write up a smaller first version that leaves out sign-in, payments, sharing and anything that needs the internet.\nTry the smaller version\nStart over"
+  },
+  "360x640-light|restate": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328
+  },
+  "360x640-light|question": [
+   {
+    "newestTop": 315,
+    "listTop": 196,
+    "gap": 119,
+    "docH": 640,
+    "wideMax": 0,
+    "h1": 12,
+    "cardLeft": 16,
+    "cardW": 328
+   }
+  ],
+  "360x640-light|assumed": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328
+  },
+  "360x640-light|settings": {
+   "newestTop": 239,
+   "listTop": 196,
+   "gap": 43,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nFull app or a quick web prototype?\nDefaults: Full app, Expo / React Native, hosted by us.\nFull app\nQuick web prototype\nUse defaults and run"
+  },
+  "360x640-light|running": {
+   "newestTop": 227,
+   "listTop": 196,
+   "gap": 31,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nRun timeline\nSettings: Full app, Expo / React Native, hosted by us.\n\nQueued: Working\nSpecifying: Waiting\nBuilding: Waiting\nChecking: Waiting\nDone: Waiting",
+   "placeholder": "Running. Nothing to type yet"
+  },
+  "360x640-light|result": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nYour idea file is ready\nSettings: Full app, Expo / React Native, hosted by us.\nWhat next?\nCopy idea file\nChange the idea\nStart over\nIdea file\n# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to get wrong\n\n## Features\n1. add items\n2. check them off\n3. show what we are low on\n\nNot in v1: sign-in, payments, sharing and anything that needs the internet\nSuccess: you can finish the main task in under a minute\n\n## I assumed\n- I assumed the problem is that doing this by hand is slow and easy to get wrong.\n- I assumed v1 leaves out sign-in, payments, sharing and anything that needs the internet.\n- I assumed success means you can finish the main task in under a minute.\n\nAbout this run\nPretend run: the steps were acted out, so no app was built and no timing, token count or check is real.",
+   "buttons": [
+    "Copy idea file",
+    "Change the idea",
+    "Start over"
+   ]
+  },
+  "360x640-light|copyBtn": [
+   "Copied"
+  ],
+  "360x640-light|copied": {
+   "buttons": [
+    "Change the idea",
+    "Start over"
+   ],
+   "clip": "# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to ge"
+  },
+  "360x640-dark|first": {
+   "newestTop": -23,
+   "listTop": 196,
+   "gap": -219,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "example1": {
+    "top": 149,
+    "bottom": 239,
+    "h": 90,
+    "visible": true
+   },
+   "placeholder": "Or describe your own idea"
+  },
+  "360x640-dark|typed": {
+   "h": 64,
+   "scrollH": 236
+  },
+  "360x640-dark|vague": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nWarning\nI need a bit more\nI could not tell who it is for or what it should do.\nTry one sentence, like: A pantry list for my wife that can add items, check them off and show what we are low on.\nWhat next?\nAdd detail\nStart over"
+  },
+  "360x640-dark|toobig": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nWarning\nThis is too big for a first version\nIt needs sign-in, payments and a server and a database, which is more than a first version can do.\nI can write up a smaller first version that leaves out sign-in, payments, sharing and anything that needs the internet.\nTry the smaller version\nStart over"
+  },
+  "360x640-dark|restate": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328
+  },
+  "360x640-dark|question": [
+   {
+    "newestTop": 315,
+    "listTop": 196,
+    "gap": 119,
+    "docH": 640,
+    "wideMax": 0,
+    "h1": 12,
+    "cardLeft": 16,
+    "cardW": 328
+   }
+  ],
+  "360x640-dark|assumed": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328
+  },
+  "360x640-dark|settings": {
+   "newestTop": 239,
+   "listTop": 196,
+   "gap": 43,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nFull app or a quick web prototype?\nDefaults: Full app, Expo / React Native, hosted by us.\nFull app\nQuick web prototype\nUse defaults and run"
+  },
+  "360x640-dark|running": {
+   "newestTop": 227,
+   "listTop": 196,
+   "gap": 31,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nRun timeline\nSettings: Full app, Expo / React Native, hosted by us.\n\nQueued: Working\nSpecifying: Waiting\nBuilding: Waiting\nChecking: Waiting\nDone: Waiting",
+   "placeholder": "Running. Nothing to type yet"
+  },
+  "360x640-dark|result": {
+   "newestTop": 196,
+   "listTop": 196,
+   "gap": 0,
+   "docH": 640,
+   "wideMax": 0,
+   "h1": 12,
+   "cardLeft": 16,
+   "cardW": 328,
+   "text": "Assistant\nYour idea file is ready\nSettings: Full app, Expo / React Native, hosted by us.\nWhat next?\nCopy idea file\nChange the idea\nStart over\nIdea file\n# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to get wrong\n\n## Features\n1. add items\n2. check them off\n3. show what we are low on\n\nNot in v1: sign-in, payments, sharing and anything that needs the internet\nSuccess: you can finish the main task in under a minute\n\n## I assumed\n- I assumed the problem is that doing this by hand is slow and easy to get wrong.\n- I assumed v1 leaves out sign-in, payments, sharing and anything that needs the internet.\n- I assumed success means you can finish the main task in under a minute.\n\nAbout this run\nPretend run: the steps were acted out, so no app was built and no timing, token count or check is real.",
+   "buttons": [
+    "Copy idea file",
+    "Change the idea",
+    "Start over"
+   ]
+  },
+  "360x640-dark|copyBtn": [
+   "Copied"
+  ],
+  "360x640-dark|copied": {
+   "buttons": [
+    "Change the idea",
+    "Start over"
+   ],
+   "clip": "# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to ge"
+  },
+  "1280x800-light|first": {
+   "newestTop": 188,
+   "listTop": null,
+   "gap": null,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "example1": {
+    "top": 316,
+    "bottom": 384,
+    "h": 68,
+    "visible": true
+   },
+   "placeholder": "Or describe your own idea"
+  },
+  "1280x800-light|typed": {
+   "h": 64,
+   "scrollH": 82
+  },
+  "1280x800-light|vague": {
+   "newestTop": 323,
+   "listTop": 176,
+   "gap": 147,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nWarning\nI need a bit more\nI could not tell who it is for or what it should do.\nTry one sentence, like: A pantry list for my wife that can add items, check them off and show what we are low on.\nWhat next?\nAdd detail\nStart over"
+  },
+  "1280x800-light|toobig": {
+   "newestTop": 323,
+   "listTop": 176,
+   "gap": 147,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nWarning\nThis is too big for a first version\nIt needs sign-in, payments and a server and a database, which is more than a first version can do.\nI can write up a smaller first version that leaves out sign-in, payments, sharing and anything that needs the internet.\nTry the smaller version\nStart over"
+  },
+  "1280x800-light|restate": {
+   "newestTop": 359,
+   "listTop": 176,
+   "gap": 183,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688
+  },
+  "1280x800-light|question": [
+   {
+    "newestTop": 475,
+    "listTop": 176,
+    "gap": 299,
+    "docH": 800,
+    "wideMax": 0,
+    "h1": 292,
+    "cardLeft": 296,
+    "cardW": 688
+   }
+  ],
+  "1280x800-light|assumed": {
+   "newestTop": 315,
+   "listTop": 176,
+   "gap": 139,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688
+  },
+  "1280x800-light|settings": {
+   "newestTop": 421,
+   "listTop": 176,
+   "gap": 245,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nFull app or a quick web prototype?\nDefaults: Full app, Expo / React Native, hosted by us.\nFull app\nQuick web prototype\nUse defaults and run"
+  },
+  "1280x800-light|running": {
+   "newestTop": 409,
+   "listTop": 176,
+   "gap": 233,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nRun timeline\nSettings: Full app, Expo / React Native, hosted by us.\n\nQueued: Working\nSpecifying: Waiting\nBuilding: Waiting\nChecking: Waiting\nDone: Waiting",
+   "placeholder": "Running. Nothing to type yet"
+  },
+  "1280x800-light|result": {
+   "newestTop": 176,
+   "listTop": 176,
+   "gap": 0,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nYour idea file is ready\nSettings: Full app, Expo / React Native, hosted by us.\nWhat next?\nCopy idea file\nChange the idea\nStart over\nIdea file\n# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to get wrong\n\n## Features\n1. add items\n2. check them off\n3. show what we are low on\n\nNot in v1: sign-in, payments, sharing and anything that needs the internet\nSuccess: you can finish the main task in under a minute\n\n## I assumed\n- I assumed the problem is that doing this by hand is slow and easy to get wrong.\n- I assumed v1 leaves out sign-in, payments, sharing and anything that needs the internet.\n- I assumed success means you can finish the main task in under a minute.\n\nAbout this run\nPretend run: the steps were acted out, so no app was built and no timing, token count or check is real.",
+   "buttons": [
+    "Copy idea file",
+    "Change the idea",
+    "Start over"
+   ]
+  },
+  "1280x800-light|copyBtn": [
+   "Copied"
+  ],
+  "1280x800-light|copied": {
+   "buttons": [
+    "Change the idea",
+    "Start over"
+   ],
+   "clip": "# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to ge"
+  },
+  "1280x800-dark|first": {
+   "newestTop": 188,
+   "listTop": null,
+   "gap": null,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "example1": {
+    "top": 316,
+    "bottom": 384,
+    "h": 68,
+    "visible": true
+   },
+   "placeholder": "Or describe your own idea"
+  },
+  "1280x800-dark|typed": {
+   "h": 64,
+   "scrollH": 82
+  },
+  "1280x800-dark|vague": {
+   "newestTop": 323,
+   "listTop": 176,
+   "gap": 147,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nWarning\nI need a bit more\nI could not tell who it is for or what it should do.\nTry one sentence, like: A pantry list for my wife that can add items, check them off and show what we are low on.\nWhat next?\nAdd detail\nStart over"
+  },
+  "1280x800-dark|toobig": {
+   "newestTop": 323,
+   "listTop": 176,
+   "gap": 147,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nWarning\nThis is too big for a first version\nIt needs sign-in, payments and a server and a database, which is more than a first version can do.\nI can write up a smaller first version that leaves out sign-in, payments, sharing and anything that needs the internet.\nTry the smaller version\nStart over"
+  },
+  "1280x800-dark|restate": {
+   "newestTop": 359,
+   "listTop": 176,
+   "gap": 183,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688
+  },
+  "1280x800-dark|question": [
+   {
+    "newestTop": 475,
+    "listTop": 176,
+    "gap": 299,
+    "docH": 800,
+    "wideMax": 0,
+    "h1": 292,
+    "cardLeft": 296,
+    "cardW": 688
+   }
+  ],
+  "1280x800-dark|assumed": {
+   "newestTop": 315,
+   "listTop": 176,
+   "gap": 139,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688
+  },
+  "1280x800-dark|settings": {
+   "newestTop": 421,
+   "listTop": 176,
+   "gap": 245,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nFull app or a quick web prototype?\nDefaults: Full app, Expo / React Native, hosted by us.\nFull app\nQuick web prototype\nUse defaults and run"
+  },
+  "1280x800-dark|running": {
+   "newestTop": 409,
+   "listTop": 176,
+   "gap": 233,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nRun timeline\nSettings: Full app, Expo / React Native, hosted by us.\n\nQueued: Working\nSpecifying: Waiting\nBuilding: Waiting\nChecking: Waiting\nDone: Waiting",
+   "placeholder": "Running. Nothing to type yet"
+  },
+  "1280x800-dark|result": {
+   "newestTop": 176,
+   "listTop": 176,
+   "gap": 0,
+   "docH": 800,
+   "wideMax": 0,
+   "h1": 292,
+   "cardLeft": 296,
+   "cardW": 688,
+   "text": "Assistant\nYour idea file is ready\nSettings: Full app, Expo / React Native, hosted by us.\nWhat next?\nCopy idea file\nChange the idea\nStart over\nIdea file\n# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to get wrong\n\n## Features\n1. add items\n2. check them off\n3. show what we are low on\n\nNot in v1: sign-in, payments, sharing and anything that needs the internet\nSuccess: you can finish the main task in under a minute\n\n## I assumed\n- I assumed the problem is that doing this by hand is slow and easy to get wrong.\n- I assumed v1 leaves out sign-in, payments, sharing and anything that needs the internet.\n- I assumed success means you can finish the main task in under a minute.\n\nAbout this run\nPretend run: the steps were acted out, so no app was built and no timing, token count or check is real.",
+   "buttons": [
+    "Copy idea file",
+    "Change the idea",
+    "Start over"
+   ]
+  },
+  "1280x800-dark|copyBtn": [
+   "Copied"
+  ],
+  "1280x800-dark|copied": {
+   "buttons": [
+    "Change the idea",
+    "Start over"
+   ],
+   "clip": "# A pantry list\nUser: my wife\nProblem: doing this by hand is slow and easy to ge"
+  }
+ },
+ "errors": []
+}
