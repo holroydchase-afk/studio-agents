@@ -183,7 +183,7 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     // M4.4 (spec 3.3, FDT-10): FDT-10 is per card: when each new card appears, its top edge is at or below the header bottom
     // and its height is at most 480 px. Each card's own top was measured the moment it appeared, after the scroll settled.
     // The whole run bubble (timeline + result + choices) must also fit 480 px.
-    // Resolved by Building Blocks fa2d047 (asserted below). It used to be: after the result is appended, the run bubble's FIRST card sat above the header (about 10 px top), because
+    // Resolved by Building Blocks fa2d047 and later (asserted below). It used to be: after the result is appended, the run bubble's FIRST card sat above the header (about 10 px top), because
     // Building Blocks pins the settled bubble bottom (about 490 px) and the chat port puts timeline + result + choices in one
     // bubble. Reported to the Building Blocks thread. That is why only the whole-bubble top is not asserted; the measured
     // top is printed below so a regression is visible.
@@ -257,16 +257,12 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     else {
       const bb = await firstButton.boundingBox();
       console.log(`UX-R1 measured: ${vis}; headline ${settled.found ? `${Math.round(settled.top)} to ${Math.round(settled.bottom)}` : "?"} px; first button ${bb ? `${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)}` : "?"} px`);
-      // STILL A KNOWN LIMIT at Building Blocks fa2d047 (measured: first button 1056 to 1102 px, 599 px past the list bottom): the kit
-      // places an appended card by its measured box, but on web the content-size change fires before the new card's onLayout, so the
-      // box is missing and the list falls back to the bubble top (tests/front-door-scroll-follow.test.mjs is red for the same reason).
-      // KNOWN LIMIT (QA-R1 of this run, P1): measured red. The first result button sits below the list's visible bottom (about
-      // 14 px of its top edge past it, its whole height past the composer top), so a person must scroll to reach it. It is a
-      // Building Blocks scroll margin issue (the list bottom is 53 px above the composer top), not an app-layer one. Only this one
-      // check is a printed limit; the headline check above still fails. Turn it back into a failure when Building Blocks fixes it.
+      // UX-R1 first result button is now a real assertion: Building Blocks 7563347 (PR 127, includes 116) waits for an appended card's
+      // own layout before scrolling, and the measured first button sits inside the visible list area (it was 599 px past the list
+      // bottom at fa2d047, and before that about 14 px past it).
       if (!bb) fails.push("UX-R1: the first result button has no box");
       else if (bb.y < visibleArea.top - 0.5) fails.push(`UX-R1: the first result button top ${Math.round(bb.y)} px is above the header bottom ${Math.round(visibleArea.top)} px`);
-      else if (bb.y + bb.height > visibleArea.bottom + 0.5) console.log(`UX-R1 KNOWN LIMIT: the first result button is at ${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)} px, outside the ${vis} (${Math.round(bb.y + bb.height - visibleArea.bottom)} px past the list bottom)`);
+      else if (bb.y + bb.height > visibleArea.bottom + 0.5) fails.push(`UX-R1: the first result button is at ${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)} px, outside the ${vis} (${Math.round(bb.y + bb.height - visibleArea.bottom)} px past the list bottom)`);
     }
     assert.deepEqual([...early, ...fails], [], "FDT-10 / FDT-11 / UX-R1 / UX-R6 on screen at 360x640");
   } finally {
