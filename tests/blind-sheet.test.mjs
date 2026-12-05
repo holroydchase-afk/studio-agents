@@ -688,8 +688,8 @@ globalThis.fetch = boom; for (const m of [http, https]) { m.request = boom; m.ge
 test("BLS-20 a 110-packet synthetic set of 3 screens at 390x844 builds in under 20 seconds", () => {
   const base = tmp(), packets = path.join(base, "packets"); const key = {}, grades = {};
   const screens = ["mobile-light", "mobile-dark", "desktop-light"].map((n, i) => { const b = solid(390, 844, [235 - i, 235, 235]); return [n, b, png(b, { filter: 1 })]; });
-  const variants = [0, 1, 2, 3, 4].map((v) => screens.map(([n, b]) => png(blockChange(b, 40 + v * 20, 60 + v * 30, 120, 90 + v * 10), { filter: 1 })));
-  const tiny = screens.map(([n, b]) => png(pixelsChange(b, 100), { filter: 1 })); // 100 / 329160 = 0.0003: held back
+  const variants = [0, 1, 2, 3, 4].map((v) => screens.map(([_n, b]) => png(blockChange(b, 40 + v * 20, 60 + v * 30, 120, 90 + v * 10), { filter: 1 })));
+  const tiny = screens.map(([_n, b]) => png(pixelsChange(b, 100), { filter: 1 })); // 100 / 329160 = 0.0003: held back
   for (let i = 0; i < 110; i++) {
     const id = `pk-perf-${String(i).padStart(3, "0")}`; key[id] = { X: ARM_X, Y: ARM_Y }; grades[id] = i % 4 === 0 ? TIE : DECISIVE;
     screens.forEach(([name, , xb], si) => {

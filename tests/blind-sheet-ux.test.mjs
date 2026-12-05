@@ -103,7 +103,7 @@ function matchesSel(e, sel) {
 function parse(html) {
   const root = new El("#root"); let cur = root;
   const src = html.replace(/<!doctype[^>]*>|<!--[\s\S]*?-->/gi, "").replace(/<script[\s\S]*?<\/script>/gi, "<script></script>").replace(/<style[\s\S]*?<\/style>/gi, "<style></style>");
-  const re = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g; let m;
+  const re = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g; let m;
   while ((m = re.exec(src))) {
     if (m[5] !== undefined) { cur.appendChild(decode(m[5])); continue; }
     const tag = m[2].toLowerCase();
@@ -238,7 +238,7 @@ test("UX-R2 Copy results with a working clipboard writes the line once and shows
   assert.match(pageText(p.doc), /\bCopied\b/, "no visible Copied confirmation");
 });
 for (const [mode, label] of [["none", "navigator.clipboard is missing"], ["reject", "writeText rejects"], ["throw", "writeText throws"]]) {
-  test(`UX-R2 when ${label}: no \"Copied\" claim, and a visible text field holds the exact line`, async () => {
+  test(`UX-R2 when ${label}: no "Copied" claim, and a visible text field holds the exact line`, async () => {
     const p = loadPage(makeSheet(3), { clipboard: mode }); await p.api.ready;
     await tapClick(p, 0, "X"); await tapClick(p, 1, "tie"); await tapClick(p, 2, "Y");
     const line = p.api.state().copyLine; assert.match(line, /:XTY$/);
