@@ -300,6 +300,7 @@
   "ignore": [
     "templates/scripts/feedback-gate.mjs",
     "tools/agent-protocol-messages.mjs",
-    "tools/agent-protocols.mjs"
+    "tools/agent-protocols.mjs",
+    "tools/blind-sheet.mjs"
   ]
 }
