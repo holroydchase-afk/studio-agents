@@ -183,25 +183,36 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     // M4.4 (spec 3.3, FDT-10): FDT-10 is per card: when each new card appears, its top edge is at or below the header bottom
     // and its height is at most 480 px. Each card's own top was measured the moment it appeared, after the scroll settled.
     // The whole run bubble (timeline + result + choices) must also fit 480 px.
-    // KNOWN LIMIT: after the result is appended, the run bubble's FIRST card sits above the header (about 10 px top), because
+    // Resolved by Building Blocks fa2d047 and later (asserted below). It used to be: after the result is appended, the run bubble's FIRST card sat above the header (about 10 px top), because
     // Building Blocks pins the settled bubble bottom (about 490 px) and the chat port puts timeline + result + choices in one
     // bubble. Reported to the Building Blocks thread. That is why only the whole-bubble top is not asserted; the measured
     // top is printed below so a regression is visible.
     const newCards = await page.evaluate(() => window.__newCards);
     // FDP-11 / FDP-13: the opening bubble now holds the three examples and is judged by FDP-13 (the first example is visible, at most
     // two screens), not here. For the other bubbles, a card that overshoots the header by up to 20 px is the Building Blocks scroll
-    // limit (kit ask K1, manual FDP-11: the subtitle's second line takes 20 px of the list): printed as a KNOWN LIMIT, not hidden.
-    // More than 20 px still fails.
+    // limit (kit ask K1): fixed in fa2d047, so any overshoot now fails.
     for (const c of newCards) if (c.top < headerBottom - 0.5 && c.i === 0) console.log(`FDP-13: the opening bubble top is ${Math.round(c.top)} px (it holds the examples; FDP-13 judges it)`);
-    for (const c of newCards) if (c.top < headerBottom - 0.5 && c.i !== 0 && c.top >= headerBottom - 20) console.log(`FDP-11 KNOWN LIMIT: bubble ${c.i} card ${c.k} appeared ${Math.round(headerBottom - c.top)} px above the header bottom (kit K1)`);
-    for (const c of newCards) if (c.top < headerBottom - 20 && c.i !== 0) fails.push(`FDT-10: bubble ${c.i} card ${c.k} appeared with its top at ${Math.round(c.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(c.text)}`);
+    // FDP-11 is now a real assertion: with Building Blocks fa2d047 no card appears above the header bottom (the 20 px tolerance and
+    // its KNOWN LIMIT print are gone; the kit scroll fix K1 removed the overshoot). FDP-13 still judges the opening bubble (i 0).
+    for (const c of newCards) if (c.top < headerBottom - 0.5 && c.i !== 0) fails.push(`FDP-11 / FDT-10: bubble ${c.i} card ${c.k} appeared with its top at ${Math.round(c.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(c.text)}`);
     for (const c of newCards) if (c.h > 480) fails.push(`FDT-10: bubble ${c.i} card ${c.k} appeared ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`);
-    const runBubble = [...new Map(seen.map((s) => [s.i, s])).values()].filter((s) => /Run timeline/.test(s.cards.map((c) => c.text).join("\n")) && /Start over/.test(s.cards.map((c) => c.text).join("\n"))).at(-1);
-    if (!runBubble) fails.push("M4.4: no bubble holds the timeline, the result and Start over together");
+    // FDP/M4.4 (kit pin 7563347, product call): the run is TWO bubbles, not one. The timeline bubble stays one live card that
+    // updates in place; the result (headline, Idea file, Copy and its buttons, Start over) is its OWN assistant bubble. Why: the kit pins
+    // a bubble taller than the list by its BOTTOM, so a one-bubble run (about 1224 px after the result) left the result headline
+    // off screen (-413/-929 px). A separate result bubble lands at the list top via the kit's scroll-to-top, so UX-R1 below holds.
+    const bubbleSeen = [...new Map(seen.map((s) => [s.i, s])).values()];
+    const joined = (s) => s.cards.map((c) => c.text).join("\n");
+    const timelineBubble = bubbleSeen.filter((s) => /Run timeline/.test(joined(s))).at(-1);
+    const runBubble = bubbleSeen.filter((s) => /Your idea file is ready/.test(joined(s)) && /Start over/.test(joined(s))).at(-1);
+    if (!timelineBubble) fails.push("M4.4: no bubble holds the timeline card");
+    else if (/Your idea file is ready|Start over/.test(joined(timelineBubble)) || timelineBubble.cards.length > 2) fails.push(`M4.4: the timeline bubble must stay the live timeline only (the result is its own bubble): ${label(joined(timelineBubble))}`);
+    if (!runBubble) fails.push("M4.4: no separate bubble holds the result and Start over");
+    else if (runBubble.i === timelineBubble?.i || /Run timeline/.test(joined(runBubble))) fails.push("M4.4: the result shares a bubble with the timeline; it must be its own bubble");
     else {
-      // FDP-4: the result now shows the whole idea file (QA-R5), so the run bubble is taller than one card. The 480 px cap stays
-      // per card (checked above for every card); the whole bubble is printed, not capped.
-      console.log(`M4.4 KNOWN LIMIT: settled run bubble top ${Math.round(runBubble.top)} px (header bottom ${Math.round(headerBottom)} px), height ${Math.round(runBubble.height)} px; cards appeared at tops ${newCards.map((c) => Math.round(c.top)).join(", ")}`);
+      // FDP-4: the result shows the whole idea file (QA-R5), so the result bubble is taller than one card. The 480 px cap stays per
+      // card (checked above for every card); the whole bubble is printed, not capped. Its top is asserted.
+      if (runBubble.top < headerBottom - 0.5) fails.push(`M4.4: the settled result bubble top ${Math.round(runBubble.top)} px is above the header bottom ${Math.round(headerBottom)} px`);
+      console.log(`M4.4 settled result bubble top ${Math.round(runBubble.top)} px (header bottom ${Math.round(headerBottom)} px), height ${Math.round(runBubble.height)} px; cards appeared at tops ${newCards.map((c) => Math.round(c.top)).join(", ")}`);
     }
     if (!newCards.some((c) => /Run timeline/.test(c.text))) fails.push("FDT-10: never saw the timeline card appear");
     // Every card on screen, from the latest measurement of each bubble.
@@ -254,13 +265,12 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     else {
       const bb = await firstButton.boundingBox();
       console.log(`UX-R1 measured: ${vis}; headline ${settled.found ? `${Math.round(settled.top)} to ${Math.round(settled.bottom)}` : "?"} px; first button ${bb ? `${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)}` : "?"} px`);
-      // KNOWN LIMIT (QA-R1 of this run, P1): measured red. The first result button sits below the list's visible bottom (about
-      // 14 px of its top edge past it, its whole height past the composer top), so a person must scroll to reach it. It is a
-      // Building Blocks scroll margin issue (the list bottom is 53 px above the composer top), not an app-layer one. Only this one
-      // check is a printed limit; the headline check above still fails. Turn it back into a failure when Building Blocks fixes it.
+      // UX-R1 first result button is now a real assertion: Building Blocks 7563347 (PR 127, includes 116) waits for an appended card's
+      // own layout before scrolling, and the measured first button sits inside the visible list area (it was 599 px past the list
+      // bottom at fa2d047, and before that about 14 px past it).
       if (!bb) fails.push("UX-R1: the first result button has no box");
       else if (bb.y < visibleArea.top - 0.5) fails.push(`UX-R1: the first result button top ${Math.round(bb.y)} px is above the header bottom ${Math.round(visibleArea.top)} px`);
-      else if (bb.y + bb.height > visibleArea.bottom + 0.5) console.log(`UX-R1 KNOWN LIMIT: the first result button is at ${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)} px, outside the ${vis} (${Math.round(bb.y + bb.height - visibleArea.bottom)} px past the list bottom)`);
+      else if (bb.y + bb.height > visibleArea.bottom + 0.5) fails.push(`UX-R1: the first result button is at ${Math.round(bb.y)} to ${Math.round(bb.y + bb.height)} px, outside the ${vis} (${Math.round(bb.y + bb.height - visibleArea.bottom)} px past the list bottom)`);
     }
     assert.deepEqual([...early, ...fails], [], "FDT-10 / FDT-11 / UX-R1 / UX-R6 on screen at 360x640");
   } finally {

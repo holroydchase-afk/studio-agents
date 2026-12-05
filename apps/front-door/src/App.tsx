@@ -6,6 +6,7 @@ import { ChatScreen, createChat, createComponentRegistry, registerBuiltIns, type
 import { fakeRunner } from '../../../tools/mvp-front-door.mjs';
 import { createFrontDoorAdapter, EXAMPLE_KIND, openingMessage } from './front-door.adapter';
 import { PH_OWN } from './flow';
+import { withSplitResult } from './split-result';
 import { demoSlowdown } from './demo-pace';
 import { loadRunnerConfig, makeRunner, NOT_SET_UP, type RunnerLike } from './runner-config';
 import runnerConfigFile from '../runner.config.json';
@@ -87,7 +88,7 @@ export default function App() {
     };
     // The chat opens on the first card. This store keeps nothing: it only supplies that opening message (FDS-23).
     const store: ChatStore = { load: async () => [openingMessage(options, 'opening')], save: async () => undefined, clear: async () => undefined };
-    return { registry, chat: createChat({ adapter: createFrontDoorAdapter(options), registry, store, now: () => Date.now(), newId: () => `m${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }) };
+    return { registry, chat: withSplitResult(createChat({ adapter: createFrontDoorAdapter(options), registry, store, now: () => Date.now(), newId: () => `m${Date.now()}-${Math.random().toString(36).slice(2, 8)}` })) };
   }, [made]);
   return (
     <SafeAreaProvider>
