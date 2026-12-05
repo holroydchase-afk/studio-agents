@@ -196,15 +196,23 @@ test("FDT-10 FDT-11 at 360x640 each new card starts below the header and is at m
     // its KNOWN LIMIT print are gone; the kit scroll fix K1 removed the overshoot). FDP-13 still judges the opening bubble (i 0).
     for (const c of newCards) if (c.top < headerBottom - 0.5 && c.i !== 0) fails.push(`FDP-11 / FDT-10: bubble ${c.i} card ${c.k} appeared with its top at ${Math.round(c.top)} px, above the header bottom ${Math.round(headerBottom)} px: ${label(c.text)}`);
     for (const c of newCards) if (c.h > 480) fails.push(`FDT-10: bubble ${c.i} card ${c.k} appeared ${Math.round(c.h)} px tall (max 480): ${label(c.text)}`);
-    const runBubble = [...new Map(seen.map((s) => [s.i, s])).values()].filter((s) => /Run timeline/.test(s.cards.map((c) => c.text).join("\n")) && /Start over/.test(s.cards.map((c) => c.text).join("\n"))).at(-1);
-    if (!runBubble) fails.push("M4.4: no bubble holds the timeline, the result and Start over together");
+    // FDP/M4.4 (kit pin 7563347, product call): the run is TWO bubbles, not one. The timeline bubble stays one live card that
+    // updates in place; the result (headline, Idea file, Copy and its buttons, Start over) is its OWN assistant bubble. Why: the kit pins
+    // a bubble taller than the list by its BOTTOM, so a one-bubble run (about 1224 px after the result) left the result headline
+    // off screen (-413/-929 px). A separate result bubble lands at the list top via the kit's scroll-to-top, so UX-R1 below holds.
+    const bubbleSeen = [...new Map(seen.map((s) => [s.i, s])).values()];
+    const joined = (s) => s.cards.map((c) => c.text).join("\n");
+    const timelineBubble = bubbleSeen.filter((s) => /Run timeline/.test(joined(s))).at(-1);
+    const runBubble = bubbleSeen.filter((s) => /Your idea file is ready/.test(joined(s)) && /Start over/.test(joined(s))).at(-1);
+    if (!timelineBubble) fails.push("M4.4: no bubble holds the timeline card");
+    else if (/Your idea file is ready|Start over/.test(joined(timelineBubble)) || timelineBubble.cards.length > 2) fails.push(`M4.4: the timeline bubble must stay the live timeline only (the result is its own bubble): ${label(joined(timelineBubble))}`);
+    if (!runBubble) fails.push("M4.4: no separate bubble holds the result and Start over");
+    else if (runBubble.i === timelineBubble?.i || /Run timeline/.test(joined(runBubble))) fails.push("M4.4: the result shares a bubble with the timeline; it must be its own bubble");
     else {
-      // FDP-4: the result now shows the whole idea file (QA-R5), so the run bubble is taller than one card. The 480 px cap stays
-      // per card (checked above for every card); the whole bubble is printed, not capped.
-      // With Building Blocks fa2d047 the settled run bubble's first card no longer sits above the header (it did before, at about
-      // 10 px), so this is asserted now; the height stays printed, not capped.
-      if (runBubble.top < headerBottom - 0.5) fails.push(`M4.4: the settled run bubble top ${Math.round(runBubble.top)} px is above the header bottom ${Math.round(headerBottom)} px`);
-      console.log(`M4.4 settled run bubble top ${Math.round(runBubble.top)} px (header bottom ${Math.round(headerBottom)} px), height ${Math.round(runBubble.height)} px; cards appeared at tops ${newCards.map((c) => Math.round(c.top)).join(", ")}`);
+      // FDP-4: the result shows the whole idea file (QA-R5), so the result bubble is taller than one card. The 480 px cap stays per
+      // card (checked above for every card); the whole bubble is printed, not capped. Its top is asserted.
+      if (runBubble.top < headerBottom - 0.5) fails.push(`M4.4: the settled result bubble top ${Math.round(runBubble.top)} px is above the header bottom ${Math.round(headerBottom)} px`);
+      console.log(`M4.4 settled result bubble top ${Math.round(runBubble.top)} px (header bottom ${Math.round(headerBottom)} px), height ${Math.round(runBubble.height)} px; cards appeared at tops ${newCards.map((c) => Math.round(c.top)).join(", ")}`);
     }
     if (!newCards.some((c) => /Run timeline/.test(c.text))) fails.push("FDT-10: never saw the timeline card appear");
     // Every card on screen, from the latest measurement of each bubble.
