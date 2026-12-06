@@ -42,8 +42,18 @@
       "policy": "managed"
     },
     {
+      "src": "tools/check-triage.mjs",
+      "dest": "scripts/check-triage.mjs",
+      "policy": "managed"
+    },
+    {
       "src": "tools/check-ux-run.mjs",
       "dest": "scripts/check-ux-run.mjs",
+      "policy": "managed"
+    },
+    {
+      "src": "tools/feedback-guard.mjs",
+      "dest": "scripts/feedback-guard.mjs",
       "policy": "managed"
     },
     {
@@ -228,12 +238,10 @@
     "tools/agent-protocols.mjs",
     "tools/blind-sheet.mjs",
     "tools/agent-scorecard.mjs",
-    "tools/check-triage.mjs",
     "tools/eval-miss-cases.mjs",
     "tools/eval-miss-score.mjs",
     "tools/eval-pipeline.mjs",
     "tools/eval-protocol.mjs",
-    "tools/feedback-guard.mjs",
     "tools/feedback-merge-check.mjs",
     "tools/portfolio-drift.mjs",
     "tools/product-review.mjs",
@@ -245,12 +253,10 @@
   ],
   "retired": [
     "scripts/agent-scorecard.mjs",
-    "scripts/check-triage.mjs",
     "scripts/eval-miss-cases.mjs",
     "scripts/eval-miss-score.mjs",
     "scripts/eval-pipeline.mjs",
     "scripts/eval-protocol.mjs",
-    "scripts/feedback-guard.mjs",
     "scripts/feedback-merge-check.mjs",
     "scripts/portfolio-drift.mjs",
     "scripts/product-review.mjs",

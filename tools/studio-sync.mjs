@@ -7,11 +7,12 @@
 // never touched again. The target keeps .studio-sync.json: source sha, time and a hash per file.
 // "retired" (manifest): dest paths no longer shipped. A target copy is deleted only when its hash equals the
 // recorded one (then unlisted); an edited or never-recorded copy is kept with a warning. Never recursive; a path
-// that leaves the target repo stops the sync (exit 2). --check deletes nothing and exits 1 while one is pending.
+// that leaves the target repo stops the sync (exit 2), and a path whose parent folder is a symlink out of the repo
+// is kept, never deleted through the link. --check deletes nothing and exits 1 while one is pending.
 // Plain Node, no dependencies. Source repo = the folder above this file.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, lstatSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,7 +62,7 @@ export async function syncRepo({ source, target, sha, force = false, check = fal
   const recPath = join(target, RECORD);
   const old = existsSync(recPath) ? JSON.parse(readFileSync(recPath, "utf8")) : { files: {} };
   const files = { ...(old.files || {}) };
-  const res = { sha, updated: [], unchanged: [], conflicts: [], seeded: [], removed: [], kept: [] };
+  const res = { sha, updated: [], unchanged: [], conflicts: [], seeded: [], removed: [], kept: [], keptWhy: {} };
   const retired = manifest.retired || [];
   for (const d of retired) {
     const rel = relative(target, resolve(target, d));
@@ -92,11 +93,14 @@ export async function syncRepo({ source, target, sha, force = false, check = fal
     const dp = join(target, d);
     const st = existsSync(dp) ? lstatSync(dp) : null;
     if (!st || !st.isFile()) { delete files[d]; continue; }
+    const real = realpathSync(dirname(dp)), realRoot = realpathSync(target), up = relative(realRoot, real);
+    if (up.startsWith("..") || isAbsolute(up)) { res.kept.push(d); res.keptWhy[d] = "parent folder is a symlink out of the repo"; continue; }
     const recorded = files[d] && files[d].hash;
-    if (recorded && hashOf(readBuf(dp)) === recorded) {
+    if (!recorded) { res.kept.push(d); res.keptWhy[d] = "no recorded hash"; continue; }
+    if (hashOf(readBuf(dp)) === recorded) {
       if (!check) unlinkSync(dp);
       delete files[d]; res.removed.push(d);
-    } else res.kept.push(d);
+    } else { res.kept.push(d); res.keptWhy[d] = "edited locally"; }
   }
   if (!check) {
     const next = { sha, syncedAt: new Date().toISOString(), files };
@@ -112,7 +116,7 @@ function lines(res, check, force) {
   for (const d of res.updated) out.push(`${verb} ${d}`);
   for (const d of res.seeded) out.push(`${check ? "would seed" : "seeded"} ${d}`);
   for (const d of res.removed) out.push(`${check ? "would remove" : "removed"} ${d}`);
-  for (const d of res.kept) out.push(`kept ${d} (kept, edited locally)`);
+  for (const d of res.kept) out.push(res.keptWhy[d] === "edited locally" ? `${d}: kept, edited locally` : `${d}: kept (${res.keptWhy[d]})`);
   for (const c of res.conflicts) out.push(`CONFLICT ${c.dest} (${c.reason}): ${c.stat}${force ? "" : "; use --force to overwrite"}`);
   for (const d of res.unchanged) out.push(`unchanged ${d}`);
   return out;

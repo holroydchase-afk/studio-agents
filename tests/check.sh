@@ -204,7 +204,7 @@ check "sync.sh names the unknown agent" bash -c "bash '$root/scripts/sync.sh' '$
 t3="$tmp/tools"; mkdir -p "$t3/scripts"; echo mine > "$t3/scripts/build.mjs"
 check "sync-tools.sh copies all tools" bash "$root/scripts/sync-tools.sh" "$t3"
 # The 13 studio-only tools stay in tools/ but sync-tools.sh (no names) no longer ships them (lean-core wave 1).
-STUDIO_ONLY="agent-scorecard check-triage eval-miss-cases eval-miss-score eval-pipeline eval-protocol feedback-guard feedback-merge-check portfolio-drift product-review release-train studio-scorecard studio-sync triage-report ux-build-eval"
+STUDIO_ONLY="agent-scorecard eval-miss-cases eval-miss-score eval-pipeline eval-protocol feedback-merge-check portfolio-drift product-review release-train studio-scorecard studio-sync triage-report ux-build-eval"
 so_x=(); for n in $STUDIO_ONLY; do so_x+=(-x "$n.mjs"); done
 check "sync-tools.sh: every shipped tool present and identical (the 13 studio-only ones are not copied)" diff -r -x build.mjs "${so_x[@]}" "$root/tools" "$t3/scripts"
 check "sync-tools.sh keeps other scripts" grep -qx mine "$t3/scripts/build.mjs"
@@ -705,9 +705,9 @@ check "PLN-13 plan-sanity-check SKILL.md names the checker tools/check-plan-revi
 check "PLN-14 studio-standard section 4 mentions plan-sanity-check" bash -c "awk '/^## /{on=(\$0 ~ /^## 4\\./)} on' '$root/docs/studio-standard.md' | grep -q 'plan-sanity-check'"
 check "PLN-15 README Skills line lists plan-sanity-check" bash -c "grep '^Skills' '$root/README.md' | grep -q 'plan-sanity-check'"
 check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c "grep -q '^|.*plan-sanity-check' '$aa'"
-check "CL-7,CL-8 sync retired list: delete only on a recorded-hash match, keep with 'kept, edited locally', --check, unsafe paths, idempotent (red until built)" node --test "$root/tests/studio-sync-retired.test.mjs"
-check "CL-6,CL-7 the 13 studio-only tools are not shipped, check-logs, feedback-guard and check-triage keep shipping (ARCH-R2) by studio-sync or sync-tools.sh and are on the retired list (red until built)" node --test "$root/tests/studio-only-tools.test.mjs"
-check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip cannot exempt it, hash matches building-blocks (red until built)" node --test "$root/tests/check-private-ref.test.mjs"
+check "CL-7,CL-8 sync retired list: delete only on a recorded-hash match, keep with 'kept, edited locally', --check, unsafe paths, idempotent" node --test "$root/tests/studio-sync-retired.test.mjs"
+check "CL-6,CL-7 the 13 studio-only tools are not shipped, check-logs, feedback-guard and check-triage keep shipping (ARCH-R2) by studio-sync or sync-tools.sh and are on the retired list" node --test "$root/tests/studio-only-tools.test.mjs"
+check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip cannot exempt it, hash matches building-blocks" node --test "$root/tests/check-private-ref.test.mjs"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
