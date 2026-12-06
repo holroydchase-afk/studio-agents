@@ -44,6 +44,9 @@ const RULES = [
 
 const DEFAULT_SKIP = /(^|\/)(node_modules\/|package-lock\.json$|pnpm-lock\.yaml$|yarn\.lock$)|\.(png|gif|ico|jpe?g|webp|woff2?|ttf|otf|pdf|zip|gz)$/i;
 const ENV_FILE = /(^|\/)\.env[^/]*$/;
+// Reference screenshots of other sites (ref-*.png) stay outside public repos (SITE-6). Checked by name, before
+// DEFAULT_SKIP drops images.
+const REF_SHOT = /(^|\/)ref-[^/]*\.png$/i;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mask = (s) => (s.length <= 4 ? "***" : s.slice(0, 3) + "***");
 const maskEmail = (s) => {
@@ -95,6 +98,7 @@ function main(argv) {
 
   const problems = [];
   for (const p of paths) {
+    if (REF_SHOT.test(p)) { problems.push(`${p}:1: reference screenshot: (keep ref-*.png outside the repo)`); continue; }
     if (DEFAULT_SKIP.test(p) || skips.some((r) => r.test(p))) continue;
     if (ENV_FILE.test(p)) { problems.push(`${p}:1: env file: (keep it out of git)`); continue; }
     let buf;
