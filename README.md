@@ -32,7 +32,7 @@ An agent can preload skills with a `skills:` list in its frontmatter (ux-reviewe
 `plugins/stakeholder` is a second plugin in the same marketplace: an advisory agent that reads your README, page or post as a recruiter, hiring manager, staff engineer or PM peer, and a checker that rejects any finding whose quote is not in your quote index. It is not synced into product repos. Its output is guesses to check, not research. Install after merge: `/plugin marketplace add holroydchase-afk/studio-agents`, then `/plugin install stakeholder@chase-studio`. Details: [plugins/stakeholder/README.md](plugins/stakeholder/README.md).
 
 ## Tools
-Scripts the agents run, copied into each repo's `scripts/` with `scripts/sync-tools.sh ../my-product`. Sixteen of them are studio-only and stay here, not shipped to product repos: agent-scorecard, check-logs, check-triage, eval-miss-cases, eval-miss-score, eval-pipeline, eval-protocol, feedback-guard, feedback-merge-check, portfolio-drift, product-review, release-train, studio-scorecard, studio-sync, triage-report, ux-build-eval (name one to `sync-tools.sh` to copy it anyway).
+Scripts the agents run, copied into each repo's `scripts/` with `scripts/sync-tools.sh ../my-product`. Fifteen of them are studio-only and stay here, not shipped to product repos: agent-scorecard, check-triage, eval-miss-cases, eval-miss-score, eval-pipeline, eval-protocol, feedback-guard, feedback-merge-check, portfolio-drift, product-review, release-train, studio-scorecard, studio-sync, triage-report, ux-build-eval (name one to `sync-tools.sh` to copy it anyway).
 
 | Tool | What it does |
 |---|---|

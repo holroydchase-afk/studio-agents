@@ -11,7 +11,7 @@ mkdir -p "$dest"
 names() { (cd "$src" && ls *.mjs *.ts 2>/dev/null | sed -E 's/\.(mjs|ts)$//'); }
 ext() { if [ -f "$src/$1.mjs" ]; then echo mjs; elif [ -f "$src/$1.ts" ]; then echo ts; fi; }
 # Studio-only tools stay here: "all" skips them (templates/manifest.json "retired" removes old copies); name one to copy it anyway.
-STUDIO_ONLY=" agent-scorecard check-logs check-triage eval-miss-cases eval-miss-score eval-pipeline eval-protocol feedback-guard feedback-merge-check portfolio-drift product-review release-train studio-scorecard studio-sync triage-report ux-build-eval "
+STUDIO_ONLY=" agent-scorecard check-triage eval-miss-cases eval-miss-score eval-pipeline eval-protocol feedback-guard feedback-merge-check portfolio-drift product-review release-train studio-scorecard studio-sync triage-report ux-build-eval "
 if [ "$#" -eq 0 ]; then
   set --
   for n in $(names); do case "$STUDIO_ONLY" in *" $n "*) ;; *) set -- "$@" "$n";; esac; done
