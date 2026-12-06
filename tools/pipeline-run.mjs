@@ -33,7 +33,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { checkSpec, LANES, TOUCHES } from "./check-spec.mjs";
 import { checkQaReport } from "./check-qa-report.mjs";
-import { checkMerge } from "./feedback-merge-check.mjs";
+import { checkMerge } from "./merge-check.mjs";
 import { isSafeId, isSafeStop } from "./secret-patterns.mjs";
 
 export const STAGES = ["staff-pm", "tests-pre", "build", "verify", "pr"];

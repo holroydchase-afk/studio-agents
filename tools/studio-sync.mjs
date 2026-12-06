@@ -5,11 +5,14 @@
 // that differs from the source). --force overwrites conflicts. --check writes nothing.
 // Policies (templates/manifest.json): "managed" files follow the source; "seed" files are created once and
 // never touched again. The target keeps .studio-sync.json: source sha, time and a hash per file.
+// "retired" (manifest): dest paths no longer shipped. A target copy is deleted only when its hash equals the
+// recorded one (then unlisted); an edited or never-recorded copy is kept with a warning. Never recursive; a path
+// that leaves the target repo stops the sync (exit 2). --check deletes nothing and exits 1 while one is pending.
 // Plain Node, no dependencies. Source repo = the folder above this file.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, lstatSync } from "node:fs";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RECORD = ".studio-sync.json";
@@ -58,7 +61,12 @@ export async function syncRepo({ source, target, sha, force = false, check = fal
   const recPath = join(target, RECORD);
   const old = existsSync(recPath) ? JSON.parse(readFileSync(recPath, "utf8")) : { files: {} };
   const files = { ...(old.files || {}) };
-  const res = { sha, updated: [], unchanged: [], conflicts: [], seeded: [] };
+  const res = { sha, updated: [], unchanged: [], conflicts: [], seeded: [], removed: [], kept: [] };
+  const retired = manifest.retired || [];
+  for (const d of retired) {
+    const rel = relative(target, resolve(target, d));
+    if (typeof d !== "string" || !d || isAbsolute(d) || rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`unsafe retired path: ${d}`);
+  }
   const write = (e) => {
     if (check) return;
     mkdirSync(dirname(join(target, e.dest)), { recursive: true });
@@ -80,6 +88,16 @@ export async function syncRepo({ source, target, sha, force = false, check = fal
     if (force) { write(e); files[e.dest] = { hash: sh }; res.updated.push(e.dest); continue; }
     res.conflicts.push({ dest: e.dest, reason: recorded ? "local-edit" : "unrecorded-differs", stat: stat(dbuf, sbuf) });
   }
+  for (const d of retired) {
+    const dp = join(target, d);
+    const st = existsSync(dp) ? lstatSync(dp) : null;
+    if (!st || !st.isFile()) { delete files[d]; continue; }
+    const recorded = files[d] && files[d].hash;
+    if (recorded && hashOf(readBuf(dp)) === recorded) {
+      if (!check) unlinkSync(dp);
+      delete files[d]; res.removed.push(d);
+    } else res.kept.push(d);
+  }
   if (!check) {
     const next = { sha, syncedAt: new Date().toISOString(), files };
     const strip = (r) => JSON.stringify({ sha: r.sha, files: r.files });
@@ -93,6 +111,8 @@ function lines(res, check, force) {
   const verb = check ? "would update" : "updated";
   for (const d of res.updated) out.push(`${verb} ${d}`);
   for (const d of res.seeded) out.push(`${check ? "would seed" : "seeded"} ${d}`);
+  for (const d of res.removed) out.push(`${check ? "would remove" : "removed"} ${d}`);
+  for (const d of res.kept) out.push(`kept ${d} (kept, edited locally)`);
   for (const c of res.conflicts) out.push(`CONFLICT ${c.dest} (${c.reason}): ${c.stat}${force ? "" : "; use --force to overwrite"}`);
   for (const d of res.unchanged) out.push(`unchanged ${d}`);
   return out;
@@ -109,11 +129,13 @@ async function main() {
   }
   const source = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const check = flags.has("--check"), force = flags.has("--force");
-  const res = await syncRepo({ source, target: pos[0], force, check });
+  let res;
+  try { res = await syncRepo({ source, target: pos[0], force, check }); }
+  catch (e) { console.error(e.message); process.exit(2); }
   if (flags.has("--json")) console.log(JSON.stringify(res, null, 2));
   else console.log(lines(res, check, force).join("\n"));
   if (res.conflicts.length) process.exit(2);
-  if (check && (res.updated.length || res.seeded.length)) process.exit(1);
+  if (check && (res.updated.length || res.seeded.length || res.removed.length)) process.exit(1);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
