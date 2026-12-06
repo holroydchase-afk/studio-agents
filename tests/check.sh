@@ -702,7 +702,9 @@ check "PLN-13 plan-sanity-check SKILL.md names the checker tools/check-plan-revi
 check "PLN-14 studio-standard section 4 mentions plan-sanity-check" bash -c "awk '/^## /{on=(\$0 ~ /^## 4\\./)} on' '$root/docs/studio-standard.md' | grep -q 'plan-sanity-check'"
 check "PLN-15 README Skills line lists plan-sanity-check" bash -c "grep '^Skills' '$root/README.md' | grep -q 'plan-sanity-check'"
 check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c "grep -q '^|.*plan-sanity-check' '$aa'"
-
+check "CL-7,CL-8 sync retired list: delete only on a recorded-hash match, keep with 'kept, edited locally', --check, unsafe paths, idempotent (red until built)" node --test "$root/tests/studio-sync-retired.test.mjs"
+check "CL-6,CL-7 the 16 studio-only tools are not shipped by studio-sync or sync-tools.sh and are on the retired list (red until built)" node --test "$root/tests/studio-only-tools.test.mjs"
+check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip cannot exempt it, hash matches building-blocks (red until built)" node --test "$root/tests/check-private-ref.test.mjs"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
