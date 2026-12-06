@@ -203,10 +203,10 @@ check "sync.sh names the unknown agent" bash -c "bash '$root/scripts/sync.sh' '$
 # sync-tools.sh: copies every tool into scripts/, keeps other scripts, rejects unknown names.
 t3="$tmp/tools"; mkdir -p "$t3/scripts"; echo mine > "$t3/scripts/build.mjs"
 check "sync-tools.sh copies all tools" bash "$root/scripts/sync-tools.sh" "$t3"
-# The 15 studio-only tools stay in tools/ but sync-tools.sh (no names) no longer ships them (lean-core wave 1).
+# The 13 studio-only tools stay in tools/ but sync-tools.sh (no names) no longer ships them (lean-core wave 1).
 STUDIO_ONLY="agent-scorecard check-triage eval-miss-cases eval-miss-score eval-pipeline eval-protocol feedback-guard feedback-merge-check portfolio-drift product-review release-train studio-scorecard studio-sync triage-report ux-build-eval"
 so_x=(); for n in $STUDIO_ONLY; do so_x+=(-x "$n.mjs"); done
-check "sync-tools.sh: every shipped tool present and identical (the 15 studio-only ones are not copied)" diff -r -x build.mjs "${so_x[@]}" "$root/tools" "$t3/scripts"
+check "sync-tools.sh: every shipped tool present and identical (the 13 studio-only ones are not copied)" diff -r -x build.mjs "${so_x[@]}" "$root/tools" "$t3/scripts"
 check "sync-tools.sh keeps other scripts" grep -qx mine "$t3/scripts/build.mjs"
 check "sync-tools.sh names an unknown tool and copies nothing" bash -c "! bash '$root/scripts/sync-tools.sh' '$tmp/t4' no-such-tool 2>'$tmp/err' && grep -q 'unknown tool: no-such-tool' '$tmp/err' && ! test -e '$tmp/t4/scripts/ux-shots.mjs'"
 check "SYNCDEP-1 sync-tools of agent-guard copies its local imports transitively and the synced tool runs" bash -c "d=\$(mktemp -d); bash '$root/scripts/sync-tools.sh' \"\$d\" agent-guard >/dev/null; for t in agent-guard check-agent-run check-story-entry; do test -f \"\$d/scripts/\$t.mjs\" || { echo \"missing \$t.mjs\"; exit 1; }; done; node \"\$d/scripts/agent-guard.mjs\" kill qa-tdd --root \"\$d\""
@@ -706,7 +706,7 @@ check "PLN-14 studio-standard section 4 mentions plan-sanity-check" bash -c "awk
 check "PLN-15 README Skills line lists plan-sanity-check" bash -c "grep '^Skills' '$root/README.md' | grep -q 'plan-sanity-check'"
 check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c "grep -q '^|.*plan-sanity-check' '$aa'"
 check "CL-7,CL-8 sync retired list: delete only on a recorded-hash match, keep with 'kept, edited locally', --check, unsafe paths, idempotent (red until built)" node --test "$root/tests/studio-sync-retired.test.mjs"
-check "CL-6,CL-7 the 15 studio-only tools are not shipped, check-logs keeps shipping by studio-sync or sync-tools.sh and are on the retired list (red until built)" node --test "$root/tests/studio-only-tools.test.mjs"
+check "CL-6,CL-7 the 13 studio-only tools are not shipped, check-logs, feedback-guard and check-triage keep shipping (ARCH-R2) by studio-sync or sync-tools.sh and are on the retired list (red until built)" node --test "$root/tests/studio-only-tools.test.mjs"
 check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip cannot exempt it, hash matches building-blocks (red until built)" node --test "$root/tests/check-private-ref.test.mjs"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, copyFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, copyFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -149,4 +149,32 @@ test("CL-7 the real manifest declares a retired list of dest strings, none of th
   const live = new Set(m.entries.map((e) => e.dest));
   const both = m.retired.filter((d) => live.has(d));
   assert.deepEqual(both, [], `retired and still shipped: ${both.join(", ")}`);
+});
+
+test("ARCH-R3 a retired file with no recorded hash says 'kept (no recorded hash)', not 'edited locally'", () => {
+  const s = fakeSource(), t = work();
+  put(t, "scripts/old.mjs", OLD);
+  const r = cli(s, t);
+  assert.equal(r.status, 0, out(r));
+  assert.match(out(r), /scripts\/old\.mjs.*kept \(no recorded hash\)/);
+  assert.doesNotMatch(out(r), /edited locally/);
+});
+
+test("ARCH-R3 a recorded-but-edited retired file still says 'kept, edited locally'", () => {
+  const s = fakeSource(), t = targetWithOld(OLD + "// local tweak\n");
+  const r = cli(s, t);
+  assert.match(out(r), /scripts\/old\.mjs.*kept, edited locally/);
+  assert.doesNotMatch(out(r), /no recorded hash/);
+});
+
+test("ARCH-R4 a retired path whose parent directory is a symlink out of the target never deletes the outside file", () => {
+  const s = fakeSource();
+  const base = work(), t = join(base, "repo"), outside = join(base, "outside");
+  mkdirSync(t, { recursive: true });
+  put(outside, "old.mjs", OLD);
+  symlinkSync(outside, join(t, "scripts"), "dir");
+  put(t, ".studio-sync.json", JSON.stringify({ sha: "prev", files: { "scripts/old.mjs": { hash: sha256(OLD) } } }) + "\n");
+  const r = cli(s, t);
+  assert.equal(existsSync(join(outside, "old.mjs")), true, "file outside the target was deleted through a symlinked parent: " + out(r));
+  assert.equal(get(outside, "old.mjs"), OLD);
 });
