@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the persona file (personas/audience.json) from persona-twins into ../data/audience.json.
+# Fetch the persona file (personas/audience.json) from stakeholder-twins into ../data/audience.json.
 # Usage: sync-audience.sh [ref] [--expect-hash <64 lowercase hex>]     ref defaults to main (a branch or tag name)
 # The repo is public, so no credentials are used or sent. The download is checked (valid JSON, hash matches
 # its own contents) in a scratch folder first; data/audience.json is replaced only when the check passes.

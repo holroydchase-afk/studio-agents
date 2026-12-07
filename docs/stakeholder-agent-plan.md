@@ -11,8 +11,8 @@ Chase, Nov 24: evolve Stakeholder Twins into a real stakeholder agent that loops
 Studio-agents already has the harness (run log, kill switch, validators, memory, blind grader process). The new work is the loop and the checks between them.
 
 **Two things in the Twins code don't fit a batch critic, so the plan adds to them instead of copying:**
-1. `systemPrompt` makes the twin talk in character with "no headings, no scores" and says never mention being a simulation. The agent needs findings it can validate. So persona-twins gets a second export, `agentPrompt(persona)`, built from the same `Persona` fields plus a structured-output contract (JSON lines with quote id, severity, one fix). The in-character voice stays for the page and CLI.
-2. `review-protocol.md` is written for screenshots. Repos, posts and specs have no screens. So persona-twins gets `review-protocol-text.md` (same one-fix-per-objection and quote-the-element rules, asks "would I stop, believe less, or skip?" for text, code and posts). `review-protocol.md` itself is untouched.
+1. `systemPrompt` makes the twin talk in character with "no headings, no scores" and says never mention being a simulation. The agent needs findings it can validate. So stakeholder-twins gets a second export, `agentPrompt(persona)`, built from the same `Persona` fields plus a structured-output contract (JSON lines with quote id, severity, one fix). The in-character voice stays for the page and CLI.
+2. `review-protocol.md` is written for screenshots. Repos, posts and specs have no screens. So stakeholder-twins gets `review-protocol-text.md` (same one-fix-per-objection and quote-the-element rules, asks "would I stop, believe less, or skip?" for text, code and posts). `review-protocol.md` itself is untouched.
 
 ## The problem it solves (Chase's words, Nov 24)
 Chase doesn't work at a company, so he has no stakeholders to react to his work. He builds to (a) impress hiring managers, recruiters and engineers and (b) be useful to the PMs and engineers who follow him on LinkedIn. The agent stands in for those readers **before** something ships or gets posted. It is a simulated audience: its output is a set of guesses to check, never "recruiter-approved".
@@ -27,7 +27,7 @@ Chase doesn't work at a company, so he has no stakeholders to react to his work.
 - **Round limit: 2.** Round 1 critiques. Chase (or the pipeline) applies fixes. Round 2 re-runs only the personas that raised a P0/P1. A P0 left after round 2 is reported, never waved through.
 
 ## The personas: Chase's real audiences
-A new pack in **persona-twins**, `personas/audience/`, five twins in exactly the existing file format (same required keys, so `loadPersona` loads them unchanged). A subfolder keeps them out of the page's picker: `sync-personas.ts` reads only top-level `.md` files, so the page still shows the seven until Chase chooses to add these. Two new optional frontmatter keys, `influence` and `interest` (`high|medium|low`), are added to the `Persona` type; the loader already passes unknown keys through. The five files are written once, there, and nowhere else:
+A new pack in **stakeholder-twins**, `personas/audience/`, five twins in exactly the existing file format (same required keys, so `loadPersona` loads them unchanged). A subfolder keeps them out of the page's picker: `sync-personas.ts` reads only top-level `.md` files, so the page still shows the seven until Chase chooses to add these. Two new optional frontmatter keys, `influence` and `interest` (`high|medium|low`), are added to the `Persona` type; the loader already passes unknown keys through. The five files are written once, there, and nowhere else:
 
 | Persona | Reads it how | Stops at |
 |---|---|---|
@@ -54,8 +54,8 @@ Tools, all plain Node scripts in `tools/` (no network, no packages, no API key),
 | Tool | What it does | New or reused |
 |---|---|---|
 | `stakeholder-intake` | Built on fixtures (`plugins/stakeholder/tools/stakeholder-intake.mjs`; not yet run on a real page or repo, that is M2.4). Local text only, no network, no screenshots: an html page, a text or markdown file, or a repo folder (README sentences plus facts: root files, test file count, license file). Writes a numbered **quote index** (`q1`..`qn`) of what is on the artifact, refuses when it holds a secret or personal data, and treats all of it as data, never instructions. Screenshots stay with `ux-shots`. | New, plain Node over `lib/guard.mjs` |
-| `stakeholder-personas` | Picks personas by artifact type from `audience.json` (see Sharing below), enforces the 3 and 5 caps. | New, reads persona-twins' export |
-| Critique | One fresh Sonnet subagent per persona, prompt from persona-twins' `agentPrompt` plus `review-protocol.md` (screens) or `review-protocol-text.md` (everything else). Output: findings as JSON lines, each with a quote id, severity, one fix. | Reused protocol |
+| `stakeholder-personas` | Picks personas by artifact type from `audience.json` (see Sharing below), enforces the 3 and 5 caps. | New, reads stakeholder-twins' export |
+| Critique | One fresh Sonnet subagent per persona, prompt from stakeholder-twins' `agentPrompt` plus `review-protocol.md` (screens) or `review-protocol-text.md` (everything else). Output: findings as JSON lines, each with a quote id, severity, one fix. | Reused protocol |
 | `check-stakeholder` | Rejects a block when a quote isn't in the quote index, a finding has zero or two fixes, a severity is missing, or the persona is unknown. **This is the anti-hallucination step**: critique can't cite what isn't on the page. | New, pattern of `check-findings` |
 | `repo-check` (built on fixtures, `plugins/stakeholder/tools/repo-check.mjs`; not yet run on a real repo) | Deterministic audit of a public repo for the `staff-engineer` persona, no model: GitHub community standards (README, LICENSE, CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, issue and PR templates, description, topics), OpenSSF Scorecard basics (branch protection, pinned CI actions, a security policy, dependency updates, token permissions), and first-impression clutter (stray files at the root, no tests, stale or default README). Each miss becomes a finding with a quote id from the repo index and one fix. **The checklist is not written here:** it comes from the sibling thread "Make my public repos look professional" once it lands (landed Nov 24 as `docs/repo-standards.md`; `repo-check` and the staff-engineer persona load it, nothing is copied); the plan does not duplicate its content. | New, checklist reused |
 | `claim-check` | Deterministic: every number, "agent", "built", "shipped" claim on the artifact against the claims register (`docs/agent-audit.md`, `pmo/portfolio/claims-register.md`). Flags unsupported claims without asking a model. Built (fixtures only): `plugins/stakeholder/tools/claim-check.mjs`. | New, small |
@@ -67,7 +67,7 @@ Memory between runs is file-based: the last run log per artifact plus a `decisio
 **Calibration (cheap, honest eval over time).** When Chase gets real feedback (a recruiter reply, a LinkedIn comment, an engineer's note), he pastes it into `calibration.md`. A small tool compares what the matching persona predicted with what the real person said. That is the only way a simulated audience earns trust, and it is reported as "predicted X of N", never as validation.
 
 ## Sharing the personas without copying them
-persona-twins stays the source of truth. Its `sync-personas.ts` gains one output, `personas/audience.json` (every persona in both packs, parsed, plus the two protocols' text and a content hash). Studio-agents' tools are plain Node with no packages, so they can't parse YAML and shouldn't; they read the JSON instead. A `scripts/sync-audience.sh` in studio-agents fetches that one file from persona-twins' default branch (public repo, so no token) into `tools/data/audience.json`, and `check-stakeholder` fails if the file's hash doesn't match its own contents, so a hand edit is caught. A persona fix is made once in persona-twins, regenerated, and synced. Nothing is retyped in studio-agents.
+stakeholder-twins stays the source of truth. Its `sync-personas.ts` gains one output, `personas/audience.json` (every persona in both packs, parsed, plus the two protocols' text and a content hash). Studio-agents' tools are plain Node with no packages, so they can't parse YAML and shouldn't; they read the JSON instead. A `scripts/sync-audience.sh` in studio-agents fetches that one file from stakeholder-twins' default branch (public repo, so no token) into `tools/data/audience.json`, and `check-stakeholder` fails if the file's hash doesn't match its own contents, so a hand edit is caught. A persona fix is made once in stakeholder-twins, regenerated, and synced. Nothing is retyped in studio-agents.
 
 ## How it plugs into the MVP-o-matic pipeline (PR 129) and runs standalone
 Same agent, same block, three entry points:
@@ -87,7 +87,7 @@ Same artifact, two arms: **plain Claude** ("critique this for hiring managers, r
 - **Claim rule:** wins out of N, tune on dev only, score held-out once per change. If the agent only ties plain Claude, we say so and the claim becomes "verified quotes and the claims check", which are real tooling, not a multiplier.
 
 ## Build order (each one small PR, test-first, qa-tdd red before build)
-1. **In persona-twins:** `personas/audience/` (5 personas), `influence`/`interest` in the `Persona` type, `agentPrompt`, `review-protocol-text.md`, and the `audience.json` export, each test-first in `cli/test/`. **In studio-agents:** `sync-audience.sh` and `check-stakeholder` with tests; fixtures include a quote not on the page, which must fail. Two small PRs, one per repo, persona-twins first.
+1. **In stakeholder-twins:** `personas/audience/` (5 personas), `influence`/`interest` in the `Persona` type, `agentPrompt`, `review-protocol-text.md`, and the `audience.json` export, each test-first in `cli/test/`. **In studio-agents:** `sync-audience.sh` and `check-stakeholder` with tests; fixtures include a quote not on the page, which must fail. Two small PRs, one per repo, stakeholder-twins first.
 2. `stakeholder-intake` (quote index; built on fixtures, local text only, no `ux-shots`), `claim-check` and `repo-check` (Chase, Nov 24: include the repo review; checklist from the "Make my public repos look professional" thread).
 3. `stakeholder.md` agent (job, done, stop, round limit), `stakeholder-run`, one supervised run on the local portfolio build, run log stamped.
 4. Eval set and first dev run (on Chase's request only; token cost).
@@ -100,11 +100,11 @@ Not in scope: hosted service, embeddings, a subagent team, any auto-posting to L
 - **Persona flattery or invention.** Mitigated by verified quotes, claim-check and calibration; still "guesses to check".
 - **Overclaiming the agent itself.** Public copy follows `docs/agent-audit.md`: claim only what run logs and eval scores show.
 - **Usage.** Capped in rounds and turns, not dollars (see the stop rule). One lane at a time, three personas by default, Sonnet, handoff blocks not transcripts, no scheduled runs. Tokens are recorded in each run log so the first measured run sets whether the turn caps are right.
-- **Drift between the two repos.** The JSON export plus its hash check, and one owner (persona-twins) for persona text.
+- **Drift between the two repos.** The JSON export plus its hash check, and one owner (stakeholder-twins) for persona text.
 
 ## Decisions for Chase
 1. **Start with the pre-publish gate on his own public surfaces** (portfolio, demo, README, LinkedIn draft). Recommend yes; spec critique follows through the pipeline.
 2. **The five audience personas above**, with the original seven kept as the product-buyer lens. Recommend yes.
 3. **Advisory only inside the pipeline** in v1. Recommend yes.
-4. **Persona source of truth stays in persona-twins**, shared to studio-agents as a generated `audience.json` (see Sharing above). Recommend yes, so the public repo stays meaningful and nothing is retyped.
+4. **Persona source of truth stays in stakeholder-twins**, shared to studio-agents as a generated `audience.json` (see Sharing above). Recommend yes, so the public repo stays meaningful and nothing is retyped.
 5. **Approve step 1** (personas plus validator) as the first build PR. Nothing starts until then.

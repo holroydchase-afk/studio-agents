@@ -367,3 +367,13 @@ test("SKP-19 sync.sh, sync-tools.sh and install-cloud.sh copy nothing from plugi
 });
 
 test("SKP-20 manual: clean machine, 3 README install lines after merge, agent listed, checker runs from the plugin folder", { skip: "manual case, needs a clean machine after merge; recorded in the qa block as not run" }, () => {});
+
+test("SKP-23 sync-audience.sh REPO is pinned to holroydchase-afk/stakeholder-twins (renamed from persona-twins), and the plugin README and plan name the same repo", () => {
+  needSync();
+  const m = read(SYNC).match(/^REPO="([^"]*)"/m);
+  assert.ok(m, "sync-audience.sh has no REPO=\"...\" constant");
+  assert.equal(m[1], "holroydchase-afk/stakeholder-twins");
+  assert.ok(!/persona-twins/.test(m[0]), "REPO still names the old repo");
+  assert.match(read(path.join(PLUG, "README.md")), /fetches the persona file from stakeholder-twins/);
+  assert.match(read(path.join(ROOT, "docs", "stakeholder-agent-plan.md")), /holroydchase-afk\/stakeholder-twins/);
+});
