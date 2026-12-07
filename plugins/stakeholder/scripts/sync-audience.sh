@@ -9,7 +9,7 @@
 # file://..., http://localhost... or http://127.0.0.1... (tests and local copies); any other value is refused.
 set -euo pipefail
 
-REPO="holroydchase-afk/persona-twins"   # the one place the repo name lives (a rename is pending)
+REPO="holroydchase-afk/stakeholder-twins"   # the one place the repo name lives (renamed from persona-twins, Dec 2026)
 fail() { echo "sync-audience: $*" >&2; exit 1; }
 
 ref="main"; expect=""; have_expect=0; have_ref=0

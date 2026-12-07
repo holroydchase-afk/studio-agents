@@ -60,7 +60,7 @@
     },
     {
       "owner": "holroydchase-afk",
-      "repo": "persona-twins",
+      "repo": "stakeholder-twins",
       "expect_visibility": "public",
       "edit": {
         "description": "Show screenshots of a product to AI twins of a user, customer, skeptic or CFO and ask what they think. Answers are hypotheses, not research.",
