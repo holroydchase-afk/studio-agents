@@ -1,0 +1,22 @@
+# Tools the private mvp-sandbox repo runs (copied to its tools/ by scripts/sync-mvp-sandbox.sh).
+# One tool name per line, no extension. Imports ("from ./x.mjs") are followed, so list only what the workflow or a tool
+# spawns by name. Studio-only tools (feedback-merge-check, eval-*) never go here.
+agent-protocol-messages
+agent-protocols
+agent-runner
+check-agent-run
+check-qa-report
+check-spec
+check-story-entry
+check-ux-run
+idea-settings
+mvp-confined-tools
+mvp-driver
+mvp-fake-model
+mvp-gates
+mvp-intake
+mvp-sandbox
+pipeline-run
+run-receipt
+secret-patterns
+stamp-run
