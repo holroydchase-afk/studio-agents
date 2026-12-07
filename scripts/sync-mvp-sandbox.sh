@@ -12,24 +12,35 @@ if [ "$#" -eq 2 ]; then [ "$2" = "--check" ] && mode="check" || usage; fi
 [ -d "$repo/tools" ] || { echo "no tools/ folder in $repo: is that the mvp-sandbox clone?" >&2; exit 2; }
 here="$(cd "$(dirname "$0")/.." && pwd)"
 src="$here/tools"; dest="$repo/tools"
-roots=$(sed -E 's/#.*//; s/[[:space:]]+//g' "$here/templates/mvp-sandbox-tools.txt" | grep -v '^$' || true)
+list="$here/templates/mvp-sandbox-tools.txt"
+[ -r "$list" ] || { echo "cannot read $list" >&2; exit 2; }
 declare -A want
-queue=($roots)
+queue=()
+# One name per line. A name is letters, digits, "_" and "-" only: no path, no glob, no spaces (nothing can land outside tools/).
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%%#*}"; line="${line//[[:space:]]/}"
+  [ -n "$line" ] || continue
+  [[ "$line" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad tool name in $list: $line" >&2; exit 2; }
+  queue+=("$line")
+done < "$list"
+# An empty list would make every file in the sandbox's tools/ "extra" and delete it.
+[ "${#queue[@]}" -gt 0 ] || { echo "$list names no tools: refusing to sync" >&2; exit 2; }
 while [ "${#queue[@]}" -gt 0 ]; do
   t="${queue[0]}"; queue=("${queue[@]:1}")
   [ -n "${want[$t]:-}" ] && continue
   [ -f "$src/$t.mjs" ] || { echo "templates/mvp-sandbox-tools.txt names $t but tools/$t.mjs does not exist" >&2; exit 2; }
   want[$t]=1
-  for d in $(grep -oE '(from|spawns) "\./[A-Za-z0-9_-]+\.mjs"' "$src/$t.mjs" | sed -E 's/(from|spawns) "\.\/(.*)\.mjs"/\2/' | sort -u); do queue+=("$d"); done
+  for d in $(grep -oE "(from|spawns|import\() *[\"']\./[A-Za-z0-9_-]+\.mjs[\"']" "$src/$t.mjs" | sed -E "s/.*\.\/([A-Za-z0-9_-]+)\.mjs.*/\1/" | sort -u); do queue+=("$d"); done
 done
 drift=0
 for t in $(printf '%s\n' "${!want[@]}" | sort); do
-  if [ ! -f "$dest/$t.mjs" ]; then echo "missing: tools/$t.mjs"; drift=1; [ "$mode" = sync ] && cp "$src/$t.mjs" "$dest/$t.mjs"
+  if [ -L "$dest/$t.mjs" ]; then echo "symlink: tools/$t.mjs"; drift=1; [ "$mode" = sync ] && { rm "$dest/$t.mjs"; cp "$src/$t.mjs" "$dest/$t.mjs"; }
+  elif [ ! -f "$dest/$t.mjs" ]; then echo "missing: tools/$t.mjs"; drift=1; [ "$mode" = sync ] && cp "$src/$t.mjs" "$dest/$t.mjs"
   elif ! cmp -s "$src/$t.mjs" "$dest/$t.mjs"; then echo "differs: tools/$t.mjs"; drift=1; [ "$mode" = sync ] && cp "$src/$t.mjs" "$dest/$t.mjs"
   fi
 done
 for f in "$dest"/*.mjs; do
-  [ -e "$f" ] || continue
+  [ -e "$f" ] || [ -L "$f" ] || continue
   n="$(basename "$f" .mjs)"
   if [ -z "${want[$n]:-}" ]; then echo "extra: tools/$n.mjs"; drift=1; [ "$mode" = sync ] && rm "$f"; fi
 done
