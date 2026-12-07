@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the persona file (personas/audience.json) from persona-twins into ../data/audience.json.
+# Fetch the persona file (personas/audience.json) from stakeholder-twins into ../data/audience.json.
 # Usage: sync-audience.sh [ref] [--expect-hash <64 lowercase hex>]     ref defaults to main (a branch or tag name)
 # The repo is public, so no credentials are used or sent. The download is checked (valid JSON, hash matches
 # its own contents) in a scratch folder first; data/audience.json is replaced only when the check passes.
@@ -9,7 +9,7 @@
 # file://..., http://localhost... or http://127.0.0.1... (tests and local copies); any other value is refused.
 set -euo pipefail
 
-REPO="holroydchase-afk/persona-twins"   # the one place the repo name lives (a rename is pending)
+REPO="holroydchase-afk/stakeholder-twins"   # the one place the repo name lives (renamed from persona-twins, Dec 2026)
 fail() { echo "sync-audience: $*" >&2; exit 1; }
 
 ref="main"; expect=""; have_expect=0; have_ref=0
