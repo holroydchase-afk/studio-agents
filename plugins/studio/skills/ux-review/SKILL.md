@@ -32,6 +32,9 @@ AI reviews tend to follow the happy path, so actively hunt for where people get 
 8. **Showcase work** (portfolio, demos, anything recruiters see): add a recruiter on a phone (90 seconds) and a hiring manager on a laptop (5 minutes). Check the first screen shows what it is plus one proof point, the page, demo and README tell one story (stale data is a P0), sample data is labeled, every link resolves, and claims are true today. A demo with no visible way back to the portfolio, or no line on what it is and who it's for, is a P0 (S3).
 9. **Know your limits.** Feelings and real-device behavior are guesses until a person tries it. Mark them "confirm with a real user".
 
+## Gemini pass (default, GEM-1)
+After the screenshots exist, run `node scripts/gemini-visual-pass.mjs --plan --product <name> <shots...>`, then `--run --out <folder>`: a non-Claude visual second opinion (about a cent a run, $0.10 cap, key from `OPENROUTER_API_KEY`). Fix or rebut every `GM-R` row before the verdict is Ready. If it did not run (no key, over the cap), say "Gemini pass not run" and why; never skip it silently.
+
 ## Output
 - **Verdict:** Ready, Needs changes or Blocker, with one line per persona, and the visual score out of 10. Ready always needs 8/10 or more and no P0.
 - **The critic's line:** the harshest critic's reaction, in their voice.

@@ -124,6 +124,12 @@ More than two P1s on one screen means you are ranking too high: re-rank before y
 6. **Heuristic sweep.** After the walkthrough and Layer V, check Nielsen's 10 heuristics and WCAG 2.2 AA (focus visible, labels, target size, contrast, reflow at 320px). Name the heuristic or criterion in each finding.
 7. **Know your limits.** Feelings and real-device behavior are guesses until a person tries it. Mark those findings "confirm with a real user" and add them to the next test session.
 
+## Gemini visual pass (GEM-1, studio default)
+Chase's rule (Dec 11): every UX review also gets a second opinion from a non-Claude model, because a model over-praises its own family's reading of a screenshot. After you shoot the screens (`ux-shots` or `ux-flows`), run `node scripts/gemini-visual-pass.mjs --plan --product <name> <shots...>` (no network; shows the cost ceiling), then the same command with `--run --out <review folder>` on the 8 screenshots that matter (phone and laptop, the first screen of each flow). It calls Gemini through OpenRouter with `OPENROUTER_API_KEY` from the environment, capped at $0.10 a run, and writes `gemini-pass.json` (no key, no paths).
+- **GEM-1** Every `GM-R` finding it returns is fixed or rebutted before the verdict is Ready. A rebuttal quotes the screenshot region or the product rule that makes it a non-issue; a fix goes through the normal qa-tdd then engineer lane. Merge the surviving GM-R rows into your findings block with the same six fields. Its P0/P1 claims get the same three-part test as yours (quoted evidence, a blocked task, no product rule), and anything it estimated by eye is P2.
+- **Not run is said out loud.** Exit 3 (`OPENROUTER_API_KEY not set`) or any refusal means the pass did not happen: record `tool: gemini | not run | <reason>` in the run log, put "Gemini pass not run" in "For Chase", and the verdict cannot be Ready on this lane's say-so alone. Never claim the pass ran without `gemini-pass.json` beside the review.
+- Record it in the run log as `tool: gemini-visual-pass | ok | <model> | <cost_usd> | N findings` and name the model, so the non-Claude read is on the record.
+
 ## Showcase review (portfolio, demo or recruiter-facing work)
 When the work will be shown to recruiters, hiring managers or the public, add two personas on top of the product's own: a non-technical recruiter on a phone with 90 seconds, and a hiring manager on a laptop with 5 minutes. Then also check:
 - **First screen:** what it is, who it's for and one proof point visible without scrolling; the main call to action works.
