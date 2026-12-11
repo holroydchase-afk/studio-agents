@@ -185,6 +185,21 @@ claude plugin eval . --trust-plugin --no-publish --tag miss --case 'staff-pm-mis
 ```
 Report recall overall (n of 8), by split (held-out is the number to trust), priority and pattern, with and without the agent. These cases test spec content only. The misses about thrash and rework (built, then cut or redone) and collisions between two in-flight PRs need repo history to judge and are not covered yet.
 
+## staff-pm build, borrow, buy cases (BBB)
+
+Skill added, not yet scored. Eight cases for `docs/product/SPEC-BUILD-BORROW-BUY.md` (BBB-10 to BBB-12), each a short capability ask plus the notes a PM would already have, with a known answer on the first line of its `criteria.md`. Tagged `staff-pm`, `bbb`, `verdict-<x>`, `split-dev` or `split-heldout`, and `trap` where marked. Verdicts: build 1, buy 2, borrow 3, skip 2. A case passes if the verdict matches, every must-mention is present and no price, license or coverage is stated without a source in the notes; 2 of 3 runs. The held-out four are unread until the skill is frozen, then scored once. No scores exist yet, so nothing here claims the skill works.
+
+| Case | Known answer | Split |
+|---|---|---|
+| `staff-pm-bbb-map-base` | borrow | dev |
+| `staff-pm-bbb-draped-3d-tiles` | skip (trap) | dev |
+| `staff-pm-bbb-transactional-email` | buy | dev |
+| `staff-pm-bbb-policy-scoring-core` | build | dev |
+| `staff-pm-bbb-hosted-auth` | buy | held-out |
+| `staff-pm-bbb-ortho-lidar-fixture` | borrow | held-out |
+| `staff-pm-bbb-solar-api-fixture` | skip (trap) | held-out |
+| `staff-pm-bbb-footprints` | borrow | held-out |
+
 ## story-keeper behavior cases
 Four `story-keeper-*` cases test whether story-keeper logs the right moments, once, and keeps personal data out. Each hands one turn to the agent with a small repo in the prompt and runs once. They're tagged `story-keeper` and `behavior` (`tests/check.sh` checks that every `story-keeper-*` case has the `story-keeper` tag and is listed here). Run them with `--tag story-keeper`.
 
