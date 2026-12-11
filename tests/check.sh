@@ -708,6 +708,7 @@ check "PLN-15 docs/agent-audit.md has a table row for plan-sanity-check" bash -c
 check "CL-7,CL-8 sync retired list: delete only on a recorded-hash match, keep with 'kept, edited locally', --check, unsafe paths, idempotent" node --test "$root/tests/studio-sync-retired.test.mjs"
 check "CL-6,CL-7 the 13 studio-only tools are not shipped, check-logs, feedback-guard and check-triage keep shipping (ARCH-R2) by studio-sync or sync-tools.sh and are on the retired list" node --test "$root/tests/studio-only-tools.test.mjs"
 check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip cannot exempt it, hash matches building-blocks" node --test "$root/tests/check-private-ref.test.mjs"
+check "BBB-1..8,10..12 build/borrow/buy specialty: skill, staff-pm wiring, sync, check-bbb, ledger, 8 eval folders, prompt leaks, live-case separation (BBB-9 is a scored round; BBB-13, 14 manual)" node --test "$root/tests/build-borrow-buy.test.mjs"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
