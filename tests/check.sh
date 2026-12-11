@@ -342,6 +342,7 @@ check "DRV-88..93 mvp-anthropic grader (same-family refusal, interim_same_family
 check "DRV-94..95 + shipped defaults mvp-anthropic ship (host entry fetches and always-pushes the spend-ledger branch, dedicated secret slot, hosts/stages.anthropic.json and prices.anthropic.json defaults; DRV-96 is a manual stub; ANT-PR4; red until built)" node --test "$root/tests/mvp-anthropic-ship.test.mjs"
 check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
 check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
+check "MC-1..14 model-call tool (aliases, routing by key, fixed hosts, key in header only, cost cap before call, plan, no retries, exit codes; fails until tools/model-call.mjs exists)" node --test "$root/tests/model-call.test.mjs"
 
 # install-rules.sh: installs both files, and never overwrites on a second run.
 r2="$tmp/rules"; mkdir -p "$r2"
