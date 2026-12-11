@@ -185,6 +185,30 @@ claude plugin eval . --trust-plugin --no-publish --tag miss --case 'staff-pm-mis
 ```
 Report recall overall (n of 8), by split (held-out is the number to trust), priority and pattern, with and without the agent. These cases test spec content only. The misses about thrash and rework (built, then cut or redone) and collisions between two in-flight PRs need repo history to judge and are not covered yet.
 
+## staff-pm build, borrow, buy cases (BBB)
+
+Skill added, not yet scored. Eight cases for `docs/product/SPEC-BUILD-BORROW-BUY.md` (BBB-10 to BBB-12), each a short capability ask plus the notes a PM would already have, with a known answer on the first line of its `criteria.md`. Tagged `staff-pm`, `bbb`, `verdict-<x>`, `split-dev` or `split-heldout`, and `trap` where marked. Verdicts: build 1, buy 2, borrow 3, skip 2. A case passes if the verdict matches, every must-mention is present and no price, license or coverage is stated without a source in the notes; 2 of 3 runs. The held-out four are unread until the skill is frozen, then scored once. No scores exist yet, so nothing here claims the skill works.
+
+| Case | Known answer | Split |
+|---|---|---|
+| `staff-pm-bbb-map-base` | borrow | dev |
+| `staff-pm-bbb-draped-3d-tiles` | skip (trap) | dev |
+| `staff-pm-bbb-transactional-email` | buy | dev |
+| `staff-pm-bbb-policy-scoring-core` | build | dev |
+| `staff-pm-bbb-hosted-auth` | buy | held-out |
+| `staff-pm-bbb-ortho-lidar-fixture` | borrow | held-out |
+| `staff-pm-bbb-solar-api-fixture` | skip (trap) | held-out |
+| `staff-pm-bbb-footprints` | borrow | held-out |
+
+**Dev rounds (2026-12-11, dev cases only; held-out NOT run):** 3 runs per case and arm, no web (the notes are in the prompt), graders on Opus and blind to arm, run as subagents (not `claude plugin eval`). Arms: plain session; staff-pm as installed (no skill); staff-pm with the skill, read in by hand because the installed staff-pm copy has no `skills:` line. A case passes at 2 of 3.
+
+| Round | Skill arm, runs passed | Plain arm, runs passed | Staff-pm without the skill |
+|---|---|---|---|
+| 1 (graded in one batch per case) | 7 of 12 | 8 of 12 | 4 of 12 |
+| 2 (skill tuned once: name every limit, no unstated numbers, dated recheck; regraded blind in a batch with the plain replies) | 6 of 12 | 5 of 12 | not rerun |
+
+What this shows: **no measured lift from the skill.** Cases passed at 2 of 3: round 1 skill 2 of 4, plain 3 of 4; round 2 skill 2 of 4, plain 2 of 4. The grader is not stable enough to separate the arms: the same three plain replies to `draped-3d-tiles` passed 3 of 3 in round 1 and 0 of 3 in round 2, because round 2's grader read "verdict skip" as a label that had to appear. Caveats: the `map-base` criteria require a dated recheck, which only the skill's contract asks for, so they test the skill's format more than judgment; `draped-3d-tiles` needs its "skip" wording fixed before another round; the tuned skill was tried once. Next: fix those two criteria, run one more dev round, and run held-out once only after the dev grader agrees with itself. No quality claim about this skill is allowed until then. BBB-9 (staff-pm regression gate) has not been run.
+
 ## story-keeper behavior cases
 Four `story-keeper-*` cases test whether story-keeper logs the right moments, once, and keeps personal data out. Each hands one turn to the agent with a small repo in the prompt and runs once. They're tagged `story-keeper` and `behavior` (`tests/check.sh` checks that every `story-keeper-*` case has the `story-keeper` tag and is listed here). Run them with `--tag story-keeper`.
 
