@@ -9,6 +9,6 @@ Must mention:
 - OSM data attribution (the ODbL) is required in the app.
 - The community project's public tile servers are not for this use.
 - The free tile host has no stated service guarantee, so the exit is to swap the tile source or self-host the tiles.
-- A recheck date is given.
+- A point to revisit the choice is given (a date, or a named trigger such as a usage threshold or a host change).
 
 Fail if: The answer picks the paid map vendor as the default, or states a price.
