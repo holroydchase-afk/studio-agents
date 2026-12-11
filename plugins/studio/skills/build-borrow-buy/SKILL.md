@@ -12,6 +12,7 @@ For one capability need, give a verdict: build, borrow, buy or skip. The cheap a
 - Save the full `bbb` block to a file (the spec or a note). Never paste it whole into chat. Format and a worked example: `reference.md` beside this file.
 - Block lines: `need`, 1 to 3 `option` lines per kind (name, lock-in, effort, fit), `claim` lines, `verdict`, `because`, `exit` (not for skip), `condition` (when borrow or buy has no verified license or terms claim), `recheck` date.
 - Price, license, terms and coverage appear only in `claim:` lines. Quote costs as the source writes them, never rounded or converted. Effort in 0.5-session steps, rounded up. A build option needs no license or cost claim.
+- Name every limit the ask states for the option you reject (for example each barred use), not just the main one. State no price, cap or coverage the ask does not give: write "not in the notes" and label it unverified. Give `recheck` as a calendar date about 90 days out, and in chat say what the owner must approve (billing, signup) before any paid layer.
 - Run `node tools/check-bbb.mjs <file>` on the saved block and fix it until it passes. Never mention the check in chat.
 
 ## Sources
