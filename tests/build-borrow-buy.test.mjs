@@ -369,7 +369,7 @@ const leaks = (text) => {
   return found;
 };
 test("BBB-11 the leak matcher itself catches an email, a link and a name in any case", () => {
-  assert.ok(leaks("mail a@b.com").includes("email"));
+  assert.ok(leaks("mail a@example.com").includes("email"));
   assert.ok(leaks("see example.org").includes("link"));
   assert.ok(leaks("HEARTH app").includes("name:hearth"));
   assert.deepEqual(leaks("a plain paragraph about tiles"), []);
