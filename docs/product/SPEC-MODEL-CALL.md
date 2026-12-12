@@ -1,0 +1,41 @@
+# SPEC: shared model-caller (`tools/model-call.mjs`)
+
+Chase's ask (Dec 11, "Wire up Gemini, Qwen and Grok for agents"): agents call Gemini, Qwen and Grok directly so Chase stops copy-pasting between AI apps. Scoped by the chief of staff from the brief (staff-pm not run; docs only). Planning code MC.
+
+## Buy, reuse, build or skip
+- **Build** one small pure-Node tool, no dependencies. `tools/agent-runner.mjs` is a tool-loop runner for Claude-style agents and `tools/gemini-visual-pass.mjs` is a screenshot-only Gemini pass; neither is a plain "ask model X one question" caller.
+- **Reuse** their conventions: key only from env, never printed; `--plan` makes no network call; a skipped call is said out loud (exit 3); injected transport for tests.
+- **Skip** SDKs, retries, streaming, tool use, images. Text in, text out.
+
+## Behaviour (MC-n, one failing test each)
+- MC-1 Aliases `gemini`, `qwen`, `grok`. Anything else is refused (exit 2) unless written `provider:model` for a known provider.
+- MC-2 Routing by which keys are set, free first. `gemini` is Google's native `generateContent` with `GEMINI_API_KEY` (free tier). `qwen` goes to Alibaba DashScope (OpenAI-compatible) when `DASHSCOPE_API_KEY` is set, otherwise OpenRouter. `grok` goes to xAI when `XAI_API_KEY` is set, otherwise OpenRouter. OpenRouter needs `OPENROUTER_API_KEY`. `--provider` forces a route.
+- MC-3 Defaults: gemini `gemini-3.5-flash-lite`; qwen `qwen/qwen3.8-27b` on OpenRouter; grok `x-ai/grok-4.7` on OpenRouter (these two verified live Dec 11). DashScope and xAI default ids are UNVERIFIED until a key exists; the tool says so in `--plan`.
+- MC-4 Hosts are fixed in the tool (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com, api.x.ai). No `base_url` flag. https only, redirects refused.
+- MC-5 Key travels only in a header (`x-goog-api-key` for Google, `Authorization: Bearer` for the rest), never in a URL, a result, a log or an error. Every output is scrubbed of the key value.
+- MC-6 Missing key: result `{status:"not-run", reason:"<ENV NAME> not set"}`, CLI exit 3. Never throws, never prints a key.
+- MC-7 Cost: OpenRouter is paid from Chase's funded balance. `--max-usd` (default 0.05, hard ceiling 0.50) is compared to a worst-case estimate (chars/4 input + max_tokens output at ceiling prices) BEFORE any call; over the cap means not-run (exit 1). Free routes (Gemini free tier, DashScope with free quota only) estimate 0 and are labelled `free`. The reported cost is the vendor's `usage.cost` when present.
+- MC-8 `--plan` prints route, model, key env NAME, max cost, free or paid, the privacy note; makes no network call; exit 0.
+- MC-9 Result `{status:"ok", model, provider, route, text, usage:{input,output,total}, cost_usd|null, seconds}`; `--out DIR` also writes `model-call.json` (prompt text is NOT stored, only its length and sha-256 prefix).
+- MC-10 Errors: HTTP non-2xx, bad JSON, empty reply, timeout (default 60 s) all become `not-run` with a short reason that names the HTTP status but never the response body.
+- MC-11 Privacy note printed to stderr on `--run`: the prompt leaves the machine to the named host; Gemini's free tier may be used by Google to improve its products, so send only synthetic or public text. No personal data, no real recruiter, family or photo content.
+- MC-12 `byLabel(alias)` returns `by:gemini`, `by:qwen`, `by:grok`, `by:claude`, `by:codex` (else null). Studio-agents has those PR labels so contributions show by model family.
+- MC-13 No retries (the studio's no-bursts rule); one request per call.
+- MC-14 CLI: `node tools/model-call.mjs --plan|--run --model ALIAS (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--max-tokens N] [--max-usd N] [--provider P] [--out DIR]`. Exit 0 ok, 1 refused or failed, 2 usage, 3 key missing.
+
+## Out of scope (later)
+Slack bridge (separate spec), John's and Sam's access, Codex and Claude, switching `gemini-visual-pass` onto this tool.
+
+## Build decisions
+Chief of staff's calls on the gaps qa-tdd found (`docs/runs/2026-12-11-qa-tdd-model-call.md`), Dec 11.
+- QA-R1: `--max-usd` above 0.50 is REFUSED (not clamped): not-run, exit 1, before any other work. Default `--max-tokens` is 1024. Estimate ceilings are $1 per million input tokens and $5 per million output tokens for every paid route (OpenRouter, DashScope, xAI). Only Gemini's free tier estimates 0; DashScope is treated as paid, because its free quota cannot be seen from here.
+- QA-R2: aliases are strict lowercase; `Gemini`, `gemini ` and the like are refused (exit 2).
+- QA-R3: `--provider` forcing a route the alias does not have (gemini on openrouter, qwen on xai) exits 2.
+- QA-R4: the privacy note prints on stderr only when a request is really about to be sent (not on a refusal or a missing key). `--plan` always shows it.
+- QA-R7: only the full key value is scrubbed from output (every key variable's value, not partial echoes).
+- PS-R1a/R2: a raw `provider:model` id is accepted only if it is one of the alias default ids for that provider (exact, case-sensitive; for google only `gemini-3.5-flash-lite`). Anything else is refused, exit 2, before any request, so the cost estimate always applies to a priced model.
+- PS-R1b: input tokens are estimated as the ASCII at chars/4 plus non-ASCII text at UTF-8 bytes/3, so CJK text cannot slip under the cap.
+- PS-R3: an unknown flag exits 2 with the fixed message "unknown flag"; the flag and any inline value are never echoed.
+- PS-R4: a reply over 1 MB is not-run ("reply too large", exit 1); `--out` refuses (exit 1, nothing sent) when `model-call.json` is a symlink, and the write itself does not follow symlinks; the file header and usage text name `tools/model-call.mjs`.
+- Registration: `templates/manifest.json` lists the tool under `ignore`, so `studio-sync` does not push it into product repos; `scripts/sync-tools.sh` still copies it on request and in an all-tools run.
+- Not run live: no key was used in the build, so only the injected-fetch tests prove the request shapes. DashScope and xAI default ids (`qwen3.8-27b`, `grok-4.7`) are guesses, flagged UNVERIFIED in `--plan`.

@@ -243,6 +243,7 @@
     "tools/eval-pipeline.mjs",
     "tools/eval-protocol.mjs",
     "tools/feedback-merge-check.mjs",
+    "tools/model-call.mjs",
     "tools/portfolio-drift.mjs",
     "tools/product-review.mjs",
     "tools/release-train.mjs",
