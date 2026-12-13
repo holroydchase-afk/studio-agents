@@ -9,10 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bbReferenceFile } from "./helpers/bb-reference.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -82,10 +83,10 @@ test("CL-8 --staged looks at the index: an unstaged ref-*.png does not fail, a s
   assert.equal(run(d, ["--staged"]).code, 1, "staged now");
 });
 
-test("CL-8 the studio copy hashes the same as building-blocks' scripts/check-private.mjs (skips when that checkout is absent)", (t) => {
+test("CL-8 the studio copy hashes the same as building-blocks' committed scripts/check-private.mjs (skips when that checkout is absent)", (t) => {
   const bb = process.env.BUILDING_BLOCKS_DIR || join(root, "..", "building-blocks");
-  const theirs = join(bb, "scripts", "check-private.mjs");
-  if (!existsSync(theirs)) return t.skip("building-blocks checkout not found; set BUILDING_BLOCKS_DIR to compare");
-  const h = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
-  assert.equal(h(tool), h(theirs), "tools/check-private.mjs must match building-blocks' copy so its next sync is a no-op");
+  const theirs = bbReferenceFile(bb, "scripts/check-private.mjs");
+  if (!theirs) return t.skip("building-blocks checkout not found; set BUILDING_BLOCKS_DIR to compare");
+  const h = (b) => createHash("sha256").update(b).digest("hex");
+  assert.equal(h(readFileSync(tool)), h(theirs), "tools/check-private.mjs must match building-blocks' committed copy so its next sync is a no-op");
 });
