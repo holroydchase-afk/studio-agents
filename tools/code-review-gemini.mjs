@@ -35,6 +35,7 @@ const IMG_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico
 const OWN_OUT = [/^gemini-code-review-.*\.md$/i, /\.gemini-code-review.*\.md$/i, /\.gemini-review.*\.md$/i];
 
 const insideOrSame = (root, p) => { const r = relative(root, p); return r === "" || (r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r)); };
+// eslint-disable-next-line no-control-regex -- stripping control characters is the point
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, "?"); // a path must not forge header lines
 
 function fileSkipReason(name) {
