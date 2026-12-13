@@ -193,7 +193,7 @@ export async function callModel({
       if (p.finishReason === "MAX_TOKENS") return done(notRun("token cap reached (reasoning used the budget)"));
       return done(notRun("empty reply"));
     }
-    return done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 });
+    return done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, finishReason: p.finishReason ?? null, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 });
   } finally {
     clearTimeout(timer);
   }

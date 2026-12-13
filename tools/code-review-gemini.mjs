@@ -5,12 +5,11 @@
 // Any secret-shaped text in an included file refuses the whole run before a request; nothing is truncated.
 // Usage: node tools/code-review-gemini.mjs --plan|--run <dir> [--focus TEXT] [--max-usd N] [--out FILE]
 // Exit 0 ok; 1 refused or failed; 2 usage error; 3 key missing.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveRoute, estimateCost, PRIVACY_NOTE } from "./model-call.mjs";
-import { ALIAS, FOOTER, MAX_TOKENS, DEFAULT_MAX_USD, HARD_MAX_USD, RETRY_DELAYS_MS, callWithRetry, writeUnique, notRun, sha } from "./plan-review-gemini.mjs";
-import { SECRET_LINE } from "./secret-patterns.mjs";
+import { ALIAS, FOOTER, MAX_TOKENS, DEFAULT_MAX_USD, HARD_MAX_USD, RETRY_DELAYS_MS, callWithRetry, writeUnique, notRun, sha, hasSecretShape, costText, truncatedOf } from "./plan-review-gemini.mjs";
 
 export const MAX_FILE_BYTES = 300 * 1024;
 export const MAX_BUNDLE_BYTES = 3_500_000;
@@ -26,8 +25,8 @@ export const SYSTEM_PROMPT = [
   "Do not rewrite the code. Do not add praise or padding.",
 ].join("\n");
 
-// The generic key=value pattern (first in the shared list) would refuse code such as `token = req.headers.token`; the rest are token shapes.
-const SHAPES = SECRET_LINE.slice(1);
+// Secret scan (hasSecretShape, from the plan tool): token shapes only, so code such as `token = req.headers.token` is fine; split-line views included.
+const CRED_DOTFILES = new Set([".npmrc", ".netrc", ".pypirc", ".git-credentials", ".htpasswd"]);
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build"]);
 const LOCKFILES = new Set(["package-lock.json", "yarn.lock", "pnpm-lock.yaml"]);
 const KEY_EXT = new Set([".pem", ".key", ".crt", ".p12"]);
@@ -41,6 +40,7 @@ const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, "?"); // a path
 function fileSkipReason(name) {
   const lower = name.toLowerCase();
   if (lower.startsWith(".env")) return "env";
+  if (CRED_DOTFILES.has(lower)) return "credentials";
   if (KEY_EXT.has(extname(lower)) || lower === "id_rsa") return "key";
   if (IMG_EXT.has(extname(lower))) return "image";
   if (LOCKFILES.has(lower)) return "lockfile";
@@ -96,10 +96,10 @@ function prepare({ dir, cwd, key, focus, scanKey }) {
   } catch { return notRun("cannot read the folder"); }
   if (!insideOrSame(root, real)) return notRun("the folder must be inside the current folder tree");
   try { if (!statSync(real).isDirectory()) return notRun("the path is not a folder"); } catch { return notRun("cannot read the folder"); }
-  if (scanKey && key !== "" && typeof focus === "string" && focus.includes(key)) return notRun("the focus text contains the API key value; not sending it");
+  if (scanKey && typeof focus === "string" && ((key !== "" && focus.includes(key)) || hasSecretShape(focus))) return notRun("--focus contains secret-shaped text or the API key value; not sending it");
   const { files, skipped } = walk(real);
   if (files.length === 0) return notRun("no files to review: every file was skipped or the folder is empty");
-  const hits = files.filter((f) => (key !== "" && f.content.includes(key)) || SHAPES.some((re) => re.test(f.content))).map((f) => clean(f.path));
+  const hits = files.filter((f) => (key !== "" && f.content.includes(key)) || hasSecretShape(f.content)).map((f) => clean(f.path));
   if (hits.length) return notRun(`secret-shaped text found in ${hits.length} file(s): ${hits.join(", ")}; matched text not shown. Remove it, or put a .gemini-skip file in that folder. Nothing was sent`);
   const bytes = files.reduce((n, f) => n + f.bytes, 0);
   if (bytes > MAX_BUNDLE_BYTES) return notRun(sizeMessage(files, bytes));
@@ -121,6 +121,17 @@ function resolveOut(out, root) {
   return abs;
 }
 
+// PRG-16: before any request. Returns a reason when the file cannot be written (exit 2), else null.
+function outProblem(abs) {
+  try { if (statSync(abs).isDirectory()) return "the --out path is a folder, give a file path"; } catch { /* not there yet: fine */ }
+  const parent = dirname(abs);
+  try {
+    if (!statSync(parent).isDirectory()) return "the --out parent is not a folder";
+    accessSync(parent, constants.W_OK);
+  } catch { return "the --out parent folder does not exist or is not writable"; }
+  return null;
+}
+
 export async function reviewCode({
   dir, env = process.env, fetchImpl, now = Date.now, cwd = process.cwd(), focus, maxUsd = DEFAULT_MAX_USD, out, onSend,
   sleep, retryDelaysMs = RETRY_DELAYS_MS, timeoutMs = TIMEOUT_MS, onRetry, planOnly = false,
@@ -139,6 +150,8 @@ export async function reviewCode({
     try { root = realpathSync(cwd); } catch { return notRun("cannot read the current folder"); }
     outAbs = resolveOut(out, root);
     if (!outAbs) return notRun("the --out file must be inside the current folder tree");
+    const bad = outProblem(outAbs);
+    if (bad) return notRun(bad, 2);
   }
   const prep = prepare({ dir, cwd, key, focus, scanKey: true });
   if (prep.status) return prep;
@@ -158,7 +171,8 @@ export async function reviewCode({
   if (!got.ok) return got.result;
   const { r, attempts } = got;
   const reply = scrub(r.text).split(FOOTER).join("").trimEnd();
-  const cost = typeof r.cost_usd === "number" ? `$${r.cost_usd}` : "$0";
+  const cost = costText(r.cost_usd);
+  const truncated = truncatedOf(r);
   const header = [
     `# Gemini code review (${r.model}${route.verified ? "" : ", UNVERIFIED model id"})`,
     "",
@@ -170,6 +184,7 @@ export async function reviewCode({
     ...skipped.map((s) => `  - ${clean(s)}`),
     `- attempts: ${attempts}`,
     `- cost: ${cost}`,
+    ...(truncated ? ["- truncated: yes (token cap reached)"] : []),
     `- prompt_chars: ${prompt.length}`,
     `- prompt_sha256: ${sha(prompt).slice(0, 16)}`,
     "",
@@ -180,11 +195,10 @@ export async function reviewCode({
   const first = outAbs ?? join(root, `gemini-code-review-${basename(real)}.md`);
   const ext = extname(first);
   const stem = first.slice(0, first.length - ext.length);
-  try { mkdirSync(dirname(first), { recursive: true }); } catch { return notRun("cannot create the review folder"); }
   try { if (!insideOrSame(root, realpathSync(dirname(first)))) return notRun("the --out file must be inside the current folder tree"); } catch { return notRun("cannot write the review file"); }
   const w = writeUnique((n) => (n === 1 ? first : `${stem}-${n}${ext}`), content);
   if (w.error) return notRun(w.error);
-  return { status: "ok", reviewPath: w.path, model: r.model, cost_usd: r.cost_usd ?? 0, attempts, fileCount: files.length, bytes, skipped, text: reply };
+  return { status: "ok", reviewPath: w.path, model: r.model, cost_usd: r.cost_usd ?? null, attempts, ...(truncated ? { truncated: true } : {}), fileCount: files.length, bytes, skipped, text: reply };
 }
 
 function usage(msg) {
@@ -235,6 +249,8 @@ async function main(argv) {
     process.stderr.write(`code-review-gemini not run: ${r.reason}\n`);
     process.exit(r.exit ?? 1);
   }
+  process.stderr.write(`cost: ${costText(r.cost_usd)}\n`);
+  if (r.truncated) process.stderr.write("truncated: yes (token cap reached)\n");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2));

@@ -446,6 +446,7 @@ test("PRG-13 a review is never overwritten: -2 then -3, a hand-written file is k
 
 test("PRG-13 --out FILE is honoured (inside the cwd tree), collisions get -2 before .md, and an out path outside cwd is refused before any request", async () => {
   const p = project();
+  fs.mkdirSync(path.join(p.root, "reports")); // PRG-16: the --out parent must already exist
   const first = await run(p, { out: "reports/mine.md" });
   assert.equal(first.r.status, "ok", JSON.stringify(first.r));
   assert.equal(first.r.reviewPath, path.join(p.root, "reports", "mine.md"));
@@ -473,7 +474,7 @@ test("PRG-13 header: model, date from now (UTC, both sides of midnight), file co
   assert.match(head, /^- skipped:/m);
   assert.match(head, /^\s+- \.env$/m);
   assert.match(head, /^- attempts: 1$/m);
-  assert.match(head, /^- cost: \$/m);
+  assert.match(head, /^- cost: unmeasured$/m); // PRG-17: Google returns no cost, so it is unmeasured, never $0
   const prompt = sentUser(f);
   assert.match(head, new RegExp(`^- prompt_chars: ${prompt.length}$`, "m"));
   assert.ok(head.includes(sha(prompt).slice(0, 16)));
