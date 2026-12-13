@@ -35,6 +35,7 @@ Chief of staff's calls on the gaps qa-tdd found (`docs/runs/2026-12-11-qa-tdd-mo
 - QA-R7: only the full key value is scrubbed from output (every key variable's value, not partial echoes).
 - PS-R1a/R2: a raw `provider:model` id is accepted only if it is one of the alias default ids for that provider (exact, case-sensitive; for google only `gemini-3.5-flash-lite`). Anything else is refused, exit 2, before any request, so the cost estimate always applies to a priced model.
 - PS-R1b: input tokens are estimated as the ASCII at chars/4 plus non-ASCII text at UTF-8 bytes/3, so CJK text cannot slip under the cap.
+- PRG-1 (Dec 12): alias `gemini-hydrogen` (google, `gemini-4-hydrogen`, `verified:false`, UNVERIFIED in `--plan`) and the raw id `google:gemini-4-hydrogen` are allowed; used by `tools/plan-review-gemini.mjs` (`docs/product/SPEC-PLAN-REVIEW-GEMINI.md`).
 - PS-R3: an unknown flag exits 2 with the fixed message "unknown flag"; the flag and any inline value are never echoed.
 - PS-R4: a reply over 1 MB is not-run ("reply too large", exit 1); `--out` refuses (exit 1, nothing sent) when `model-call.json` is a symlink, and the write itself does not follow symlinks; the file header and usage text name `tools/model-call.mjs`.
 - Registration: `templates/manifest.json` lists the tool under `ignore`, so `studio-sync` does not push it into product repos; `scripts/sync-tools.sh` still copies it on request and in an all-tools run.

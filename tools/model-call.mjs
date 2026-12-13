@@ -31,10 +31,12 @@ const CHAT_URL = {
 // alias -> provider -> default model id. verified is false where no key has ever been used against that id.
 const ALIASES = {
   gemini: { google: { model: "gemini-3.5-flash-lite", verified: true } },
+  // PRG-1: id seen via models.list on Dec 12, never run through generateContent, so UNVERIFIED until a live check.
+  "gemini-hydrogen": { google: { model: "gemini-4-hydrogen", verified: false } },
   qwen: { dashscope: { model: "qwen3.8-27b", verified: false }, openrouter: { model: "qwen/qwen3.8-27b", verified: true } },
   grok: { xai: { model: "grok-4.7", verified: false }, openrouter: { model: "x-ai/grok-4.7", verified: true } },
 };
-const PREFER = { gemini: ["google"], qwen: ["dashscope", "openrouter"], grok: ["xai", "openrouter"] };
+const PREFER = { gemini: ["google"], "gemini-hydrogen": ["google"], qwen: ["dashscope", "openrouter"], grok: ["xai", "openrouter"] };
 const LABELS = { gemini: "by:gemini", qwen: "by:qwen", grok: "by:grok", claude: "by:claude", codex: "by:codex" };
 const MAX_REPLY_BYTES = 1_000_000;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
