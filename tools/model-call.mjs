@@ -41,9 +41,27 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 export const PRIVACY_NOTE =
   "Privacy: the prompt leaves this machine and goes to the host named in the plan (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com or api.x.ai). " +
-  "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content.";
+  "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content. " +
+  "If tracing is on (LANGFUSE_* or OTEL_EXPORTER_OTLP_* set), call metadata (model, token counts, cost, prompt length) also goes to that collector; text only with TRACE_CONTENT=1.";
 
 export const byLabel = (alias) => (typeof alias === "string" && Object.hasOwn(LABELS, alias) ? LABELS[alias] : null);
+
+// The sibling tracer is loaded lazily and by URL, so the tool still has no import beyond node: builtins and a repo
+// without otel-genai.mjs next to it simply runs untraced.
+const loadOtel = async () => { try { return await import(new URL("./otel-genai.mjs", import.meta.url).href); } catch { return null; } };
+
+// One env tracer per fetch and tracing setting, so its breaker lasts for the process rather than for one call.
+const ENV_TRACERS = new WeakMap();
+const TRACE_ENV = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "TRACE_CONTENT", "TRACE_FILE"];
+function envTracer(otel, env, fetchImpl, now) {
+  if (!otel) return null;
+  if (typeof fetchImpl !== "function" && typeof fetchImpl !== "object") return otel.tracerFromEnv(env, { fetchImpl, now });
+  const sig = JSON.stringify(TRACE_ENV.map((k) => env?.[k] ?? null));
+  let m = ENV_TRACERS.get(fetchImpl);
+  if (!m) ENV_TRACERS.set(fetchImpl, (m = new Map()));
+  if (!m.has(sig)) m.set(sig, otel.tracerFromEnv(env, { fetchImpl, now }));
+  return m.get(sig);
+}
 
 const keyOf = (env, name) => String(env?.[name] ?? "").trim();
 const refuse = (reason, exit) => ({ ok: false, status: "not-run", reason, exit });
@@ -128,9 +146,10 @@ const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
 
 export async function callModel({
   alias, prompt, system, maxTokens = DEFAULT_MAX_TOKENS, maxUsd = DEFAULT_MAX_USD, provider, timeoutMs = DEFAULT_TIMEOUT_MS,
-  outDir, env = process.env, fetchImpl = globalThis.fetch, now = Date.now, onSend,
+  outDir, env = process.env, fetchImpl = globalThis.fetch, now = Date.now, onSend, tracer, private: isPrivate = false,
 } = {}) {
-  const secrets = Object.values(PROVIDERS).map((p) => keyOf(env, p.keyEnv)).filter(Boolean);
+  const otel = await loadOtel();
+  const secrets = [...Object.values(PROVIDERS).map((p) => keyOf(env, p.keyEnv)).filter(Boolean), ...(otel ? otel.tracingSecrets(env) : [])];
   const scrub = (s) => secrets.reduce((acc, k) => acc.split(k).join("[key]"), String(s));
   let meta = {};
   const record = (result) => {
@@ -139,6 +158,26 @@ export async function callModel({
     try { mkdirSync(outDir, { recursive: true }); writeFileSync(join(outDir, "model-call.json"), JSON.stringify(stored, null, 2), { flag: fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | (fsc.O_NOFOLLOW ?? 0) }); } catch { /* a refusal stays a refusal */ }
   };
   const done = (r) => { record(r); return r; };
+  // Tracing (SPEC-MODEL-CALL, Tracing): one span per call that was really sent; never changes or delays the result beyond
+  // the awaited export, which never throws. A refusal before any send records nothing.
+  let traceStart = null;
+  const sent = async (r) => {
+    clearTimeout(timer);
+    try {
+      if (traceStart === null) return r;
+      const t = tracer ?? envTracer(otel, env, fetchImpl, now);
+      if (!t || typeof t.record !== "function") return r;
+      const ok = r.status === "ok";
+      await t.record({
+        name: `chat ${route.model}`, provider: route.provider, model: route.model, startMs: traceStart, endMs: now(),
+        usage: ok ? r.usage : { input: null, output: null, total: null }, costUsd: ok ? r.cost_usd : null,
+        status: ok ? "ok" : "error", errorKind: ok ? undefined : scrub(r.reason ?? "error").slice(0, 200),
+        promptChars: prompt.length, promptSha: createHash("sha256").update(prompt).digest("hex").slice(0, 16),
+        content: { prompt: scrub(prompt), response: ok ? r.text : "" }, private: isPrivate === true,
+      });
+    } catch { /* tracing must never change a result */ }
+    return r;
+  };
 
   if (typeof prompt !== "string" || prompt.trim() === "") return done(notRun("prompt is empty", 2));
   if (system !== undefined && system !== null && typeof system !== "string") return done(notRun("system text must be a string", 2));
@@ -161,30 +200,31 @@ export async function callModel({
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS);
   const t0 = now();
+  traceStart = t0;
   try {
     if (typeof onSend === "function") onSend(route);
     let r;
     try {
       r = await fetchImpl(req.url, { method: req.method, headers: req.headers, body: req.body, redirect: "error", signal: ctl.signal });
     } catch (e) {
-      if (timedOut) return done(notRun(`timed out after ${Math.round(timeoutMs / 1000)}s`));
-      return done(notRun(scrub(`request failed (${e?.cause?.code || e?.code || e?.name || "network"})`)));
+      if (timedOut) return await sent(done(notRun(`timed out after ${Math.round(timeoutMs / 1000)}s`)));
+      return await sent(done(notRun(scrub(`request failed (${e?.cause?.code || e?.code || e?.name || "network"})`))));
     }
     if (!(r.status >= 200 && r.status < 300)) {
-      return done(notRun(`${route.provider} answered HTTP ${Number(r.status)}${r.status >= 300 && r.status < 400 ? " (redirect refused)" : ""}`));
+      return await sent(done(notRun(`${route.provider} answered HTTP ${Number(r.status)}${r.status >= 300 && r.status < 400 ? " (redirect refused)" : ""}`)));
     }
     let json;
     try {
       const len = Number(r.headers?.get?.("content-length"));
-      if (Number.isFinite(len) && len > MAX_REPLY_BYTES) return done(notRun("reply too large"));
+      if (Number.isFinite(len) && len > MAX_REPLY_BYTES) return await sent(done(notRun("reply too large")));
       const raw = await r.text();
-      if (Buffer.byteLength(raw) > MAX_REPLY_BYTES) return done(notRun("reply too large"));
+      if (Buffer.byteLength(raw) > MAX_REPLY_BYTES) return await sent(done(notRun("reply too large")));
       json = JSON.parse(raw);
-    } catch (e) { return done(notRun(timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "reply was not JSON")); }
+    } catch (e) { return await sent(done(notRun(timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "reply was not JSON"))); }
     const p = parseResponse(route.provider, json);
     const text = scrub(p.text);
-    if (text.trim() === "") return done(notRun(p.blocked ? `reply blocked (${p.blocked})` : "empty reply"));
-    return done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 });
+    if (text.trim() === "") return await sent(done(notRun(p.blocked ? `reply blocked (${p.blocked})` : "empty reply")));
+    return await sent(done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 }));
   } finally {
     clearTimeout(timer);
   }
