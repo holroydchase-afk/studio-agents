@@ -119,11 +119,13 @@ export function parseResponse(provider, json) {
     const text = Array.isArray(parts) ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("") : "";
     const u = json?.usageMetadata;
     const blocked = typeof json?.promptFeedback?.blockReason === "string" && /^[A-Z_]{1,40}$/.test(json.promptFeedback.blockReason) ? json.promptFeedback.blockReason : null;
-    return { text, usage: { input: num(u?.promptTokenCount), output: num(u?.candidatesTokenCount), total: num(u?.totalTokenCount) }, cost_usd: null, blocked };
+    const fr = json?.candidates?.[0]?.finishReason;
+    const finishReason = typeof fr === "string" && /^[A-Z_]{1,40}$/.test(fr) ? fr : null;
+    return { text, usage: { input: num(u?.promptTokenCount), output: num(u?.candidatesTokenCount), total: num(u?.totalTokenCount) }, cost_usd: null, blocked, finishReason };
   }
   const c = json?.choices?.[0]?.message?.content;
   const u = json?.usage;
-  return { text: typeof c === "string" ? c : "", usage: { input: num(u?.prompt_tokens), output: num(u?.completion_tokens), total: num(u?.total_tokens) }, cost_usd: num(u?.cost), blocked: null };
+  return { text: typeof c === "string" ? c : "", usage: { input: num(u?.prompt_tokens), output: num(u?.completion_tokens), total: num(u?.total_tokens) }, cost_usd: num(u?.cost), blocked: null, finishReason: null };
 }
 
 const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
@@ -185,7 +187,11 @@ export async function callModel({
     } catch (e) { return done(notRun(timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "reply was not JSON")); }
     const p = parseResponse(route.provider, json);
     const text = scrub(p.text);
-    if (text.trim() === "") return done(notRun(p.blocked ? `reply blocked (${p.blocked})` : "empty reply"));
+    if (text.trim() === "") {
+      if (p.blocked) return done(notRun(`reply blocked (${p.blocked})`));
+      if (p.finishReason === "MAX_TOKENS") return done(notRun("token cap reached (reasoning used the budget)"));
+      return done(notRun("empty reply"));
+    }
     return done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 });
   } finally {
     clearTimeout(timer);

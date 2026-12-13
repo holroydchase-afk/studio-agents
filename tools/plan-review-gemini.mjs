@@ -12,7 +12,7 @@ import { callModel, resolveRoute, estimateCost, PRIVACY_NOTE, DEFAULT_MAX_USD, H
 
 export const ALIAS = "gemini-hydrogen";
 export const MAX_PLAN_BYTES = 200 * 1024;
-const MAX_TOKENS = 2048;
+const MAX_TOKENS = 8192; // PRG-11: hidden reasoning shares this budget, so 2048 could leave no text
 export const FOOTER = "Claude's call: (adopted / dropped, and why) — to be filled by the author before Chase approves";
 
 export const SYSTEM_PROMPT = [

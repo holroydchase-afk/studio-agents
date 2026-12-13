@@ -12,18 +12,20 @@ Drop an idea, wake up to an MVP: a brief becomes a working app on a fixed compon
 - 3D front door in progress (`apps/mvp-hero` in Abundance Town); its look-target gate waits for Chase's approval.
 
 ## Next steps
-1. Baseline first: build the harness and run the old-way arm before adding features.
-2. Idea-intake contract and a written definition of "MVP done" (same gates every run).
-3. Least-privilege for unattended runs: write access to the sandbox repo only.
-4. Price a Gemini model arm before relying on any intro rate (figures unverified).
+1. Before any build: the idea-intake contract, the written "MVP done" gate list (same gates every run), and the harness tests, committed red.
+2. Least privilege and per-run spend limits in place before any unattended run (write access to the sandbox repo only; no token printed or committed).
+3. Baseline: build the harness and run the old-way arm, then the single-model pipeline arm against it. The 3D front door and multi-model routing do not gate this; they are separate surfaces and the swap hedge, and ship after the baseline loop works.
+4. Price any Gemini model arm before relying on an intro rate (figures unverified).
 
 ## Decisions
 - Native Expo is v1 stack; web export stays as fallback and Gate A load check.
 - Whether the kit helps is measured, not assumed.
 
 ## Open questions
+- Gate A uses a web export; does a web-passing build really run as a native Expo app? Until Gate B (phone proof) passes, no run claims "runs on a phone". Test: a native boot check added to Gate A if one exists headless.
 - What the `/chat` block is (held for Chase).
 - Maps pieces (place picker, store locator, travel times) for generated apps: each app gets its own key, never ours.
 
 ## Log
+- Dec 13: Gemini review said Fix first; adopted fixes 1 and 2, partly dropped 3 (front door and model swap are not part of the pipeline's v1 gate, so they are marked non-gating instead of cut). Challenge became an open question.
 - Dec 12: created from docs/mvp-o-matic-plan.md and the Google-first plan section 4.

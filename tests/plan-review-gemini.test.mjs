@@ -833,3 +833,58 @@ test("PRG-9 CLI: exit codes are unchanged for non-transient failures (403 is exi
   fs.writeFileSync(path.join(dir, "n.txt"), "x");
   assert.equal(cli(["--run", "n.txt"], { ...ENV, ...stub.env }, dir).status, 2);
 });
+
+// ---------------------------------------------------------------- PRG-11 reasoning tokens use the whole output budget
+const googleCut = (finishReason, parts = []) => json({ candidates: [{ finishReason, content: { role: "model", parts } }],
+  usageMetadata: { promptTokenCount: 700, totalTokenCount: 8900, thoughtsTokenCount: 8192 } });
+
+test("PRG-11 the request asks for at least 8192 output tokens, and the free-tier estimate stays $0", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = okFetch();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir });
+  assert.equal(r.status, "ok");
+  const cap = sent(f).generationConfig.maxOutputTokens;
+  assert.ok(Number.isInteger(cap) && cap >= 8192, `maxOutputTokens ${cap} should be at least 8192`);
+  const plan = cli(["--plan", "plan.md"], ENV, dir);
+  assert.equal(plan.status, 0);
+  assert.match(plan.stdout, /max cost: \$0\.000000/);
+});
+
+test("PRG-11 MAX_TOKENS with no text says the token cap was reached, and is not retried", async () => {
+  const { reviewPlan } = await load();
+  for (const parts of [[], [{ text: "" }], [{ text: "  " }]]) {
+    const { dir, planPath } = project();
+    const f = spy(() => googleCut("MAX_TOKENS", parts)), sleep = sleeper();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+    assert.equal(r.status, "not-run");
+    assert.equal(r.exit, 1);
+    assert.match(r.reason, /token cap reached \(reasoning used the budget\)/);
+    assert.doesNotMatch(r.reason, /empty reply/);
+    assert.ok(r.reason.length <= 120);
+    assert.equal(f.calls.length, 1, "retrying cannot help");
+    assert.deepEqual(sleep.ms, []);
+    assert.deepEqual(files(dir), ["plan.md"]);
+  }
+});
+
+test("PRG-11 an empty reply with another finishReason keeps the generic reason", async () => {
+  const { reviewPlan } = await load();
+  for (const reason of ["STOP", "OTHER", undefined]) {
+    const { dir, planPath } = project();
+    const f = spy(() => googleCut(reason, []));
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep: sleeper() });
+    assert.equal(r.status, "not-run");
+    assert.match(r.reason, /empty reply/, String(reason));
+    assert.doesNotMatch(r.reason, /token cap/, String(reason));
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("PRG-11 MAX_TOKENS with real text is still a success (a long review cut short is kept)", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = spy(() => googleCut("MAX_TOKENS", [{ text: REPLY }]));
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep: sleeper() });
+  assert.equal(r.status, "ok");
+});
