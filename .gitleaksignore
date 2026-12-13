@@ -7,20 +7,3 @@ bc8bec68551367178102f0689092ee5e66200039:studio-inbox/test/scan.test.ts:private-
 # Dec 2: a fake, made-up `api_key=` value in the RCM-10 test (receipt must refuse secret-shaped model ids). Fixed to be built at runtime in the next commit; the old commit stays in history.
 9a8d301840519db1dea6a2e394805bac252be1c7:tests/run-receipt-models.test.mjs:generic-api-key:181
 2d17170b96e4fb8a95cb195160651d208a46af3b:tests/run-receipt-models.test.mjs:generic-api-key:181
-# Dec 13: the same two studio-inbox fixture headers (bare "-----BEGIN ... PRIVATE KEY-----", no key body) under the commit ids the studio inbox branch got after it was merged. Same reason as above; found with gitleaks 8.21.2 (the CI pin), only these 16 fingerprints.
-39499b3e1856a2a9d7a91480635e7e060bc61cc0:studio-inbox/test/scan.test.ts:private-key:17
-39499b3e1856a2a9d7a91480635e7e060bc61cc0:studio-inbox/test/scan.test.ts:private-key:19
-3d0424a12cd93da47f1682474a1c194d9c822cdc:studio-inbox/test/scan.test.ts:private-key:17
-3d0424a12cd93da47f1682474a1c194d9c822cdc:studio-inbox/test/scan.test.ts:private-key:19
-50039510f2bf86fa1d76e6f8e306c613cb92f22d:studio-inbox/test/scan.test.ts:private-key:17
-50039510f2bf86fa1d76e6f8e306c613cb92f22d:studio-inbox/test/scan.test.ts:private-key:19
-757314d587982bbb6a422bd22f63cdaa49a8a5ff:studio-inbox/test/scan.test.ts:private-key:17
-757314d587982bbb6a422bd22f63cdaa49a8a5ff:studio-inbox/test/scan.test.ts:private-key:19
-90c7896bb64d741ace52c0f1730c8be16b458cab:studio-inbox/test/scan.test.ts:private-key:17
-90c7896bb64d741ace52c0f1730c8be16b458cab:studio-inbox/test/scan.test.ts:private-key:19
-b247d995e4ba6ce9abbbc73bd248973324e03ab7:studio-inbox/test/scan.test.ts:private-key:17
-b247d995e4ba6ce9abbbc73bd248973324e03ab7:studio-inbox/test/scan.test.ts:private-key:19
-c53853361e753702c925442fc9d1e9f1089d13e0:studio-inbox/test/scan.test.ts:private-key:17
-c53853361e753702c925442fc9d1e9f1089d13e0:studio-inbox/test/scan.test.ts:private-key:19
-f2f56e9d4b456ffa6cb1599d55d3234a717c7486:studio-inbox/test/scan.test.ts:private-key:17
-f2f56e9d4b456ffa6cb1599d55d3234a717c7486:studio-inbox/test/scan.test.ts:private-key:19
