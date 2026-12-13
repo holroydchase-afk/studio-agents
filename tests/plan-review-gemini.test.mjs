@@ -215,12 +215,13 @@ test("PRG-2 CLI usage: neither or both of --plan and --run, a missing path or an
   }
 });
 
-test("PRG-2 --max-usd above the 0.50 hard ceiling is refused with exit 1 and nothing is sent", () => {
+// PRG-12 (Dec 13): this tool's hard ceiling is $25.00 (was $0.50); model-call's own ceiling is unchanged.
+test("PRG-2 PRG-12 --max-usd above this tool's $25.00 hard ceiling is refused with exit 1 and nothing is sent", () => {
   const { dir, planPath } = project();
   const stub = stubFetch(dir, "ok");
-  const r = cli(["--run", planPath, "--max-usd", "0.6"], { ...ENV, ...stub.env }, dir);
+  const r = cli(["--run", planPath, "--max-usd", "25.01"], { ...ENV, ...stub.env }, dir);
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, /hard ceiling/);
+  assert.match(r.stderr, /hard ceiling \$25\.00/);
   assert.equal(stub.calls(), 0);
   assert.deepEqual(files(dir), ["plan.md"]);
 });
@@ -356,11 +357,12 @@ test("PRG-4 CLI --plan works before any key exists and still writes nothing", ()
   assert.deepEqual(files(dir), ["plan.md"]);
 });
 
-test("PRG-4 CLI --plan shows the default cap of $0.05 when --max-usd is not given", () => {
+test("PRG-4 PRG-12 CLI --plan shows the default cap of $5.00 when --max-usd is not given", () => {
   const { dir, planPath } = project();
   const r = cli(["--plan", planPath], ENV, dir);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /\$0\.05\b/);
+  assert.match(r.stdout, /cap \$5(\.00)?[,)]/);
+  assert.doesNotMatch(r.stdout, /\$0\.05\b/);
 });
 
 // ---------------------------------------------------------------- PRG-5 key never leaks
@@ -887,4 +889,121 @@ test("PRG-11 MAX_TOKENS with real text is still a success (a long review cut sho
   const f = spy(() => googleCut("MAX_TOKENS", [{ text: REPLY }]));
   const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep: sleeper() });
   assert.equal(r.status, "ok");
+});
+
+// ---------------------------------------------------------------- PRG-12 spend and output caps (Chase, Dec 12: no self-imposed caps, only a runaway guard)
+// Pinned: this tool's default --max-usd is 5.00 and its hard ceiling 25.00 (model-call keeps 0.05 / 0.50 for other callers);
+// default max output tokens 32768; a provider cutoff (HTTP 402, or 429 that never clears) reads `provider cut off (HTTP n)`.
+test("PRG-12 the request asks for 32768 output tokens by default, and the free-tier estimate stays $0", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = okFetch();
+  assert.equal((await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir })).status, "ok");
+  assert.equal(sent(f).generationConfig.maxOutputTokens, 32768);
+  const plan = cli(["--plan", "plan.md"], ENV, dir);
+  assert.match(plan.stdout, /max cost: \$0\.000000/);
+});
+
+test("PRG-12 --plan prints the new cap and the ceiling: cap $5.00 by default, an explicit --max-usd 25 is shown, hard ceiling $25.00", () => {
+  const { dir, planPath } = project();
+  const d = cli(["--plan", planPath], ENV, dir);
+  assert.equal(d.status, 0, d.stderr);
+  assert.match(d.stdout, /hard ceiling \$25\.00/);
+  const e = cli(["--plan", planPath, "--max-usd", "25"], ENV, dir);
+  assert.equal(e.status, 0, e.stderr);
+  assert.match(e.stdout, /cap \$25(\.00)?[,)]/);
+});
+
+test("PRG-12 reviewPlan accepts maxUsd up to 25 (boundary): 0.6, 5 and 25 go through, 25.01 is refused with no request", async () => {
+  const { reviewPlan } = await load();
+  for (const maxUsd of [0.6, 5, 25]) {
+    const { dir, planPath } = project();
+    const f = okFetch();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, maxUsd });
+    assert.equal(r.status, "ok", `${maxUsd}: ${JSON.stringify(r)}`);
+    assert.equal(f.calls.length, 1, String(maxUsd));
+  }
+  const { dir, planPath } = project();
+  const f = okFetch();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, maxUsd: 25.01 });
+  assert.equal(r.status, "not-run");
+  assert.equal(r.exit, 1);
+  assert.match(r.reason, /hard ceiling/);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-12 a negative, NaN or non-number maxUsd is still a usage error (exit 2) and 0 is accepted on the free route", async () => {
+  const { reviewPlan } = await load();
+  for (const maxUsd of [-1, Number.NaN, "5"]) {
+    const { dir, planPath } = project();
+    const f = okFetch();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, maxUsd });
+    assert.equal(r.status, "not-run", String(maxUsd));
+    assert.equal(r.exit, 2, String(maxUsd));
+    assert.equal(f.calls.length, 0);
+  }
+  const { dir, planPath } = project();
+  assert.equal((await reviewPlan({ planPath, env: ENV, fetchImpl: okFetch(), now: NOW, cwd: dir, maxUsd: 0 })).status, "ok");
+});
+
+test("PRG-12 model-call keeps its own defaults: a 0.6 cap is still over ITS 0.50 ceiling, default cap still 0.05", async () => {
+  const { callModel, DEFAULT_MAX_USD, HARD_MAX_USD } = await loadMC();
+  assert.equal(DEFAULT_MAX_USD, 0.05);
+  assert.equal(HARD_MAX_USD, 0.5);
+  const f = okFetch();
+  const r = await callModel({ alias: "gemini-hydrogen", prompt: "hi", maxUsd: 0.6, env: ENV, fetchImpl: f });
+  assert.equal(r.status, "not-run");
+  assert.match(r.reason, /hard ceiling/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("PRG-12 HTTP 402 reads `provider cut off (HTTP 402)`, one request, no wait, no file", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = spy(() => new Response(`payment required ${KEY}`, { status: 402 })), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "not-run");
+  assert.equal(r.exit, 1);
+  assert.match(r.reason, /provider cut off \(HTTP 402\)/);
+  assert.ok(r.reason.length <= 120);
+  assert.equal(f.calls.length, 1, "a cutoff is never retried");
+  assert.deepEqual(sleep.ms, []);
+  assert.ok(!JSON.stringify(r).includes(KEY));
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-12 a 429 that never clears keeps the 4-attempt backoff and ends as `provider cut off (HTTP 429)` naming 4 attempts", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r429), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "not-run");
+  assert.match(r.reason, /provider cut off \(HTTP 429\)/);
+  assert.match(r.reason, /4 attempts/);
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(sleep.ms, [30000, 120000, 300000]);
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-12 only 402 and 429 are called a cutoff: a 503 that never clears and a 403 keep their plain HTTP reasons", async () => {
+  const { reviewPlan } = await load();
+  for (const [f, re] of [[seq(r503), /HTTP 503/], [spy(() => new Response("x", { status: 403 })), /HTTP 403/]]) {
+    const { dir, planPath } = project();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep: sleeper() });
+    assert.match(r.reason, re);
+    assert.doesNotMatch(r.reason, /cut off/);
+  }
+});
+
+test("PRG-12 CLI: a 402 prints `provider cut off (HTTP 402)` on stderr, exits 1 after one request", () => {
+  const { dir, planPath } = project();
+  const stub = stubFetch(dir, "402");
+  const r = cli(["--run", planPath], { ...ENV, ...stub.env }, dir);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /provider cut off \(HTTP 402\)/);
+  assert.equal(stub.calls(), 1);
+  assert.deepEqual(stub.delays(), []);
+  assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
+  assert.deepEqual(files(dir), ["plan.md"]);
 });

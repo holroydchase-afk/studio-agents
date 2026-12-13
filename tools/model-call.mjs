@@ -133,6 +133,7 @@ const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
 export async function callModel({
   alias, prompt, system, maxTokens = DEFAULT_MAX_TOKENS, maxUsd = DEFAULT_MAX_USD, provider, timeoutMs = DEFAULT_TIMEOUT_MS,
   outDir, env = process.env, fetchImpl = globalThis.fetch, now = Date.now, onSend,
+  hardMaxUsd = HARD_MAX_USD, // PRG-12: only the Gemini review tools pass a higher ceiling; every other caller keeps $0.50
 } = {}) {
   const secrets = Object.values(PROVIDERS).map((p) => keyOf(env, p.keyEnv)).filter(Boolean);
   const scrub = (s) => secrets.reduce((acc, k) => acc.split(k).join("[key]"), String(s));
@@ -148,7 +149,7 @@ export async function callModel({
   if (system !== undefined && system !== null && typeof system !== "string") return done(notRun("system text must be a string", 2));
   if (!Number.isInteger(maxTokens) || maxTokens <= 0) return done(notRun("max tokens must be a positive whole number", 2));
   if (typeof maxUsd !== "number" || !Number.isFinite(maxUsd) || maxUsd < 0) return done(notRun("max-usd must be a number of dollars, zero or more", 2));
-  if (maxUsd > HARD_MAX_USD) return done(notRun(`max-usd $${maxUsd} is above the $${HARD_MAX_USD.toFixed(2)} hard ceiling`, 1));
+  if (maxUsd > hardMaxUsd) return done(notRun(`max-usd $${maxUsd} is above the hard ceiling $${hardMaxUsd.toFixed(2)}`, 1));
   const route = resolveRoute(alias, env, { provider });
   if (!route.ok) return done(notRun(route.reason, route.exit));
   meta = { model: route.model, provider: route.provider, route: route.host };

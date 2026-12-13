@@ -238,6 +238,7 @@
     "tools/agent-protocols.mjs",
     "tools/blind-sheet.mjs",
     "tools/agent-scorecard.mjs",
+    "tools/code-review-gemini.mjs",
     "tools/eval-miss-cases.mjs",
     "tools/eval-miss-score.mjs",
     "tools/eval-pipeline.mjs",

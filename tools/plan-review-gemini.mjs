@@ -8,11 +8,16 @@ import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { callModel, resolveRoute, estimateCost, PRIVACY_NOTE, DEFAULT_MAX_USD, HARD_MAX_USD } from "./model-call.mjs";
+import { callModel, resolveRoute, estimateCost, PRIVACY_NOTE } from "./model-call.mjs";
 
 export const ALIAS = "gemini-hydrogen";
 export const MAX_PLAN_BYTES = 200 * 1024;
-const MAX_TOKENS = 8192; // PRG-11: hidden reasoning shares this budget, so 2048 could leave no text
+// PRG-11/PRG-12: hidden reasoning shares the output budget, so it is generous. The money limits are only a runaway guard
+// (Chase's standing rule: no self-imposed caps). model-call keeps its own $0.05/$0.50 for every other caller; these two
+// tools hand the higher ceiling to callModel as hardMaxUsd.
+export const MAX_TOKENS = 32768;
+export const DEFAULT_MAX_USD = 5;
+export const HARD_MAX_USD = 25;
 export const FOOTER = "Claude's call: (adopted / dropped, and why) — to be filled by the author before Chase approves";
 
 export const SYSTEM_PROMPT = [
@@ -26,8 +31,8 @@ export const SYSTEM_PROMPT = [
   "Do not rewrite the plan. Do not add praise or padding.",
 ].join("\n");
 
-const sha = (s) => createHash("sha256").update(s).digest("hex");
-const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
+export const sha = (s) => createHash("sha256").update(s).digest("hex");
+export const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
 const inside = (root, p) => { const r = relative(root, p); return r !== "" && r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r); };
 
 // Checks the path and reads the plan. Returns {plan, real} or a not-run result. Nothing is sent or written.
@@ -58,6 +63,45 @@ export const RETRY_DELAYS_MS = [30_000, 120_000, 300_000];
 const MAX_RETRIES = 3;
 const defaultSleep = (ms) => new Promise((res) => { setTimeout(res, ms); });
 
+// Shared by the plan and code tools. Retries only HTTP 503 and 429 (PRG-9); 402 and a 429 that never clears are
+// said as a provider cutoff (PRG-12). Returns {ok:true, r, attempts} or {ok:false, result:<not-run>}.
+export async function callWithRetry({ call, retryDelaysMs = RETRY_DELAYS_MS, sleep = defaultSleep, onRetry, scrub = (x) => String(x) }) {
+  const delays = (Array.isArray(retryDelaysMs) ? retryDelaysMs : []).slice(0, MAX_RETRIES);
+  let attempts = 0;
+  for (;;) {
+    attempts++;
+    const r = await callModel(call);
+    if (r.status === "ok") return { ok: true, r, attempts };
+    const reasonIn = String(r.reason ?? "");
+    const m = /HTTP (503|429)\b/.exec(reasonIn);
+    if (!m || attempts > delays.length) {
+      const cut = /HTTP (402|429)\b/.exec(reasonIn);
+      let reason = cut ? `provider cut off (HTTP ${cut[1]})` : scrub(r.reason ?? "not run");
+      if (m && attempts > 1) reason = `${cut ? reason : reason.replace(/\s*\(.*$/, "")} after ${attempts} attempts`;
+      const out = notRun(reason.slice(0, 120), r.exit ?? 1);
+      if (r.reason && /HTTP \d{3}/.test(reasonIn)) out.attempts = attempts;
+      return { ok: false, result: out };
+    }
+    const wait = delays[attempts - 1];
+    if (typeof onRetry === "function") onRetry({ status: Number(m[1]), retry: attempts, retries: delays.length, waitMs: wait });
+    await sleep(wait);
+  }
+}
+
+// Writes `content` to the first free path from pathFor(1), pathFor(2)...; O_EXCL: never overwrites, never follows a symlink.
+export function writeUnique(pathFor, content) {
+  for (let n = 1; n <= 1000; n++) {
+    const p = pathFor(n);
+    try {
+      writeFileSync(p, content, { flag: "wx" });
+      return { path: p };
+    } catch (e) {
+      if (e?.code !== "EEXIST") return { error: "cannot write the review file" };
+    }
+  }
+  return { error: "too many review files next to the plan" };
+}
+
 export async function reviewPlan({
   planPath, env = process.env, fetchImpl, now = Date.now, cwd = process.cwd(), maxUsd = DEFAULT_MAX_USD, onSend,
   sleep = defaultSleep, retryDelaysMs = RETRY_DELAYS_MS, timeoutMs, onRetry,
@@ -70,29 +114,13 @@ export async function reviewPlan({
   const key = String(env?.[route.keyEnv] ?? "").trim();
   if (plan.includes(key)) return notRun("the plan contains the API key value; not sending it");
   const scrub = (s) => String(s).split(key).join("[key]");
-  const delays = (Array.isArray(retryDelaysMs) ? retryDelaysMs : []).slice(0, MAX_RETRIES);
-  const call = { alias: ALIAS, prompt: plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS, maxUsd, env, fetchImpl, now };
+  const call = { alias: ALIAS, prompt: plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS, maxUsd, hardMaxUsd: HARD_MAX_USD, env, fetchImpl, now };
   if (timeoutMs !== undefined) call.timeoutMs = timeoutMs;
   let sentOnce = false; // the privacy note is shown once, not once per attempt
   call.onSend = (rt) => { if (!sentOnce) { sentOnce = true; if (typeof onSend === "function") onSend(rt); } };
-  let attempts = 0;
-  let r;
-  for (;;) {
-    attempts++;
-    r = await callModel(call);
-    if (r.status === "ok") break;
-    const m = /HTTP (503|429)\b/.exec(String(r.reason ?? ""));
-    if (!m || attempts > delays.length) {
-      let reason = scrub(r.reason ?? "not run");
-      if (m && attempts > 1) reason = `${reason.replace(/\s*\(.*$/, "")} after ${attempts} attempts`;
-      const out = notRun(reason.slice(0, 120), r.exit ?? 1);
-      if (attempts > 0 && r.reason && /HTTP \d{3}/.test(String(r.reason))) out.attempts = attempts;
-      return out;
-    }
-    const wait = delays[attempts - 1];
-    if (typeof onRetry === "function") onRetry({ status: Number(m[1]), retry: attempts, retries: delays.length, waitMs: wait });
-    await sleep(wait);
-  }
+  const got = await callWithRetry({ call, retryDelaysMs, sleep, onRetry, scrub });
+  if (!got.ok) return got.result;
+  const { r, attempts } = got;
   const reply = scrub(r.text).split(FOOTER).join("").trimEnd();
   const cost = typeof r.cost_usd === "number" ? `$${r.cost_usd}` : "$0";
   const header = [
@@ -111,16 +139,9 @@ export async function reviewPlan({
   ].join("\n");
   const content = `${header}${reply}\n\n${FOOTER}\n`;
   const base = join(dirname(real), basename(real, ".md"));
-  for (let n = 1; n <= 1000; n++) {
-    const reviewPath = `${base}.gemini-review${n === 1 ? "" : `-${n}`}.md`;
-    try {
-      writeFileSync(reviewPath, content, { flag: "wx" }); // O_EXCL: never overwrites, never follows a symlink
-      return { status: "ok", reviewPath, model: r.model, cost_usd: r.cost_usd ?? 0, attempts, text: reply };
-    } catch (e) {
-      if (e?.code !== "EEXIST") return notRun("cannot write the review file");
-    }
-  }
-  return notRun("too many review files next to the plan");
+  const w = writeUnique((n) => `${base}.gemini-review${n === 1 ? "" : `-${n}`}.md`, content);
+  if (w.error) return notRun(w.error);
+  return { status: "ok", reviewPath: w.path, model: r.model, cost_usd: r.cost_usd ?? 0, attempts, text: reply };
 }
 
 function usage(msg) {
