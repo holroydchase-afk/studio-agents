@@ -37,7 +37,7 @@ test("MT-1 no tracing keys: zero extra fetch calls and the result is what it is 
   assert.equal(r.status, "ok");
   assert.equal(f.calls.length, 1);
   assert.equal(f.traces().length, 0);
-  assert.deepEqual(Object.keys(r).sort(), ["cost_usd", "model", "provider", "route", "seconds", "status", "text", "usage"]);
+  assert.deepEqual(Object.keys(r).sort(), ["cost_usd", "finishReason", "model", "provider", "route", "seconds", "status", "text", "usage"]);
 });
 
 test("MT-2 tracing on or off gives a deep-equal result, same seconds, same provider request", async () => {
