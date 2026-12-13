@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { callModel, resolveRoute, estimateCost, PRIVACY_NOTE } from "./model-call.mjs";
+import { SECRET_LINE, joinedViews } from "./secret-patterns.mjs";
 
 export const ALIAS = "gemini-hydrogen";
 export const MAX_PLAN_BYTES = 200 * 1024;
@@ -30,6 +31,19 @@ export const SYSTEM_PROMPT = [
   "Flag a plan that does not state failing tests first (TDD): tests written and red before the build.",
   "Do not rewrite the plan. Do not add praise or padding.",
 ].join("\n");
+
+// PRG-14: token shapes (not the generic key=value entry, so prose that says "token" is fine) per line and on the split-line views.
+export const SHAPES = SECRET_LINE.slice(1);
+export function hasSecretShape(text) {
+  if (SHAPES.some((re) => re.test(text))) return true;
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    for (const [view] of joinedViews(lines, i)) if (SHAPES.some((re) => re.test(view))) return true;
+  }
+  return false;
+}
+export const truncatedOf = (r) => r.finishReason === "MAX_TOKENS";
+export const costText = (c) => (typeof c === "number" ? `$${c}` : "unmeasured");
 
 export const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
@@ -112,7 +126,7 @@ export async function reviewPlan({
   const route = resolveRoute(ALIAS, env, {});
   if (!route.ok) return notRun(route.reason, route.exit);
   const key = String(env?.[route.keyEnv] ?? "").trim();
-  if (plan.includes(key)) return notRun("the plan contains the API key value; not sending it");
+  if ((key !== "" && plan.includes(key)) || hasSecretShape(plan)) return notRun("the plan contains secret-shaped text or the API key value; not sending it");
   const scrub = (s) => String(s).split(key).join("[key]");
   const call = { alias: ALIAS, prompt: plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS, maxUsd, hardMaxUsd: HARD_MAX_USD, env, fetchImpl, now };
   if (timeoutMs !== undefined) call.timeoutMs = timeoutMs;
@@ -122,7 +136,8 @@ export async function reviewPlan({
   if (!got.ok) return got.result;
   const { r, attempts } = got;
   const reply = scrub(r.text).split(FOOTER).join("").trimEnd();
-  const cost = typeof r.cost_usd === "number" ? `$${r.cost_usd}` : "$0";
+  const cost = costText(r.cost_usd);
+  const truncated = truncatedOf(r);
   const header = [
     `# Gemini peer review (${r.model}${route.verified ? "" : ", UNVERIFIED model id"})`,
     "",
@@ -130,6 +145,7 @@ export async function reviewPlan({
     `- date: ${new Date(now()).toISOString().slice(0, 10)}`,
     `- plan_sha256: ${sha(plan).slice(0, 16)}`,
     `- cost: ${cost}`,
+    ...(truncated ? ["- truncated: yes (token cap reached)"] : []),
     `- attempts: ${attempts}`,
     `- prompt_chars: ${plan.length}`,
     `- prompt_sha256: ${sha(plan).slice(0, 16)}`,
@@ -141,7 +157,7 @@ export async function reviewPlan({
   const base = join(dirname(real), basename(real, ".md"));
   const w = writeUnique((n) => `${base}.gemini-review${n === 1 ? "" : `-${n}`}.md`, content);
   if (w.error) return notRun(w.error);
-  return { status: "ok", reviewPath: w.path, model: r.model, cost_usd: r.cost_usd ?? 0, attempts, text: reply };
+  return { status: "ok", reviewPath: w.path, model: r.model, cost_usd: r.cost_usd ?? null, attempts, ...(truncated ? { truncated: true } : {}), text: reply };
 }
 
 function usage(msg) {
@@ -163,6 +179,7 @@ async function main(argv) {
   }
   if (modes.length !== 1) usage("give exactly one of --plan or --run");
   if (modes[0] === "plan") {
+    if (maxUsd > HARD_MAX_USD) { process.stderr.write(`plan-review-gemini not run: max-usd $${maxUsd} is above the hard ceiling $${HARD_MAX_USD.toFixed(2)}\n`); process.exit(1); }
     const loaded = loadPlan(planPath, process.cwd());
     if (loaded.status) { process.stderr.write(`plan-review-gemini not run: ${loaded.reason}\n`); process.exit(loaded.exit); }
     const route = resolveRoute(ALIAS, process.env, { requireKey: false });
@@ -191,6 +208,8 @@ async function main(argv) {
     process.stderr.write(`plan-review-gemini not run: ${r.reason}\n`);
     process.exit(r.exit ?? 1);
   }
+  process.stderr.write(`cost: ${costText(r.cost_usd)}\n`);
+  if (r.truncated) process.stderr.write("truncated: yes (token cap reached)\n");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2));
