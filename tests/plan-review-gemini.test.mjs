@@ -59,24 +59,36 @@ function stubFetch(dir, mode) {
   const log = path.join(stubDir, "fetch.log"); fs.writeFileSync(log, "");
   fs.writeFileSync(file, `
 import fs from "node:fs";
+// Retry waits (PRG-9) would take minutes: run the three default delays at once, and record them. Other timers are untouched.
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...a) => {
+  if ([30000, 120000, 300000].includes(ms)) { fs.appendFileSync(process.env.FAKE_FETCH_LOG + ".delays", ms + "\\n"); return realSetTimeout(fn, 0, ...a); }
+  return realSetTimeout(fn, ms, ...a);
+};
 globalThis.fetch = async (url, init = {}) => {
   fs.appendFileSync(process.env.FAKE_FETCH_LOG, JSON.stringify({ url: String(url), headers: init.headers ?? {} }) + "\\n");
+  const mode = process.env.FAKE_FETCH_MODE;
+  const n = fs.readFileSync(process.env.FAKE_FETCH_LOG, "utf8").split("\\n").filter(Boolean).length; // this call's 1-based number
+  if (/^[0-9]{3}$/.test(mode) && mode !== "500") return new Response("overloaded " + (process.env.GEMINI_API_KEY ?? ""), { status: Number(mode) });
+  if (mode === "503x2" && n <= 2) return new Response("overloaded " + (process.env.GEMINI_API_KEY ?? ""), { status: 503 });
   if (process.env.FAKE_FETCH_MODE === "500") return new Response("upstream says " + (process.env.GEMINI_API_KEY ?? ""), { status: 500 });
   return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Verdict: Go\\nchallenge: " + (process.env.ECHO_KEY === "1" ? process.env.GEMINI_API_KEY : "none") }] } }], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 } }), { status: 200 });
 };
 `);
-  return { env: { NODE_OPTIONS: "--import=" + pathToFileURL(file).href, FAKE_FETCH_LOG: log, FAKE_FETCH_MODE: mode }, calls: () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length };
+  return { env: { NODE_OPTIONS: "--import=" + pathToFileURL(file).href, FAKE_FETCH_LOG: log, FAKE_FETCH_MODE: mode }, calls: () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length,
+    delays: () => (fs.existsSync(log + ".delays") ? fs.readFileSync(log + ".delays", "utf8").split("\n").filter(Boolean).map(Number) : []) };
 }
 
 // ---------------------------------------------------------------- PRG-1 alias
-test("PRG-1 gemini-hydrogen resolves to google gemini-4-hydrogen and is marked unverified", async () => {
+// PRG-10: gemini-4-hydrogen was run live through generateContent on 2026-12-13 (free tier, one real review), so the alias is verified.
+test("PRG-1 PRG-10 gemini-hydrogen resolves to google gemini-4-hydrogen and is verified (live check 2026-12-13)", async () => {
   const { resolveRoute } = await loadMC();
   const r = resolveRoute("gemini-hydrogen", ENV, {});
   assert.equal(r.ok, true);
   assert.equal(r.provider, "google");
   assert.equal(r.model, "gemini-4-hydrogen");
   assert.equal(r.keyEnv, "GEMINI_API_KEY");
-  assert.equal(r.verified, false);
+  assert.equal(r.verified, true);
   assert.equal(r.free, true);
 });
 
@@ -116,14 +128,27 @@ test("PRG-1 existing aliases and byLabel are unchanged", async () => {
   assert.equal(byLabel("gemini-hydrogen"), null);
 });
 
-test("PRG-1 model-call --plan for gemini-hydrogen says the model id is UNVERIFIED and makes no network call", () => {
+test("PRG-1 PRG-10 model-call --plan for gemini-hydrogen no longer says UNVERIFIED and makes no network call", () => {
   const r = spawnSync(process.execPath, [MODEL_CALL, "--plan", "--model", "gemini-hydrogen", "--prompt", "hi"], {
     encoding: "utf8", env: { PATH: process.env.PATH, HTTPS_PROXY: "http://127.0.0.1:1" },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /gemini-4-hydrogen/);
-  assert.match(r.stdout, /UNVERIFIED/);
+  assert.doesNotMatch(r.stdout, /UNVERIFIED/i);
   assert.match(r.stdout, /no network call made/);
+});
+
+test("PRG-10 the alias flip is only for gemini-hydrogen: other unverified aliases still say UNVERIFIED, and the raw id behaves as before", async () => {
+  const { resolveRoute } = await loadMC();
+  assert.equal(resolveRoute("qwen", { DASHSCOPE_API_KEY: "q".repeat(8) }, {}).verified, false);
+  const raw = resolveRoute("google:gemini-4-hydrogen", ENV, {});
+  assert.equal(raw.ok, true);
+  assert.equal(raw.model, "gemini-4-hydrogen");
+  assert.equal(raw.verified, true);
+  const r = spawnSync(process.execPath, [MODEL_CALL, "--plan", "--model", "qwen", "--prompt", "hi"], {
+    encoding: "utf8", env: { PATH: process.env.PATH, DASHSCOPE_API_KEY: "q".repeat(8), HTTPS_PROXY: "http://127.0.0.1:1" },
+  });
+  assert.match(r.stdout, /UNVERIFIED/);
 });
 
 // ---------------------------------------------------------------- PRG-2 reviewer call
@@ -222,7 +247,7 @@ test("PRG-3 the header names the model id, the date from now, a sha-256 prefix o
   assert.ok(head.includes(sha(PLAN_TEXT).slice(0, 12)), "plan sha-256 prefix (at least 12 hex chars)");
   assert.match(head, /cost/i);
   assert.ok(body.includes(REPLY));
-  assert.match(head, /unverified/i, "the header says the model id has not been checked via generateContent");
+  assert.doesNotMatch(body, /unverified/i, "PRG-10: the model id was checked live, so the file never says UNVERIFIED");
 });
 
 test("PRG-3 the date comes from now, not the wall clock (the other side of midnight UTC)", async () => {
@@ -317,7 +342,7 @@ test("PRG-4 CLI --plan makes no network call, exits 0 and prints the model, the 
   assert.match(r.stdout, /GEMINI_API_KEY/);
   assert.match(r.stdout, /\$0\.2\b/);
   assert.match(r.stdout, /Privacy:/);
-  assert.match(r.stdout, /UNVERIFIED/);
+  assert.doesNotMatch(r.stdout, /UNVERIFIED/i);
   assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
   assert.deepEqual(files(dir), ["plan.md"]);
 });
@@ -560,4 +585,251 @@ test("PRG-8 a second review of the same plan also ends with the footer", async (
   await reviewPlan({ planPath, env: ENV, fetchImpl: okFetch(), now: NOW, cwd: dir });
   const r2 = await reviewPlan({ planPath, env: ENV, fetchImpl: okFetch(), now: NOW, cwd: dir });
   assert.equal(fs.readFileSync(r2.reviewPath, "utf8").trimEnd().split("\n").at(-1), FOOTER);
+});
+
+// ---------------------------------------------------------------- PRG-9 retry on transient failure (HTTP 503 / 429 only)
+// Pinned API: reviewPlan({..., sleep = (ms) => real timer, retryDelaysMs = [30000, 120000, 300000], timeoutMs}) ->
+//   ok: {..., attempts: N}; not-run after a transient failure: reason names the HTTP status and "N attempts", plus attempts: N.
+//   At most 4 attempts in total (1 + one per delay, never more than 3 retries). The review header has a line "attempts: N".
+const seq = (...items) => { let i = 0; return spy(() => { const it = items[Math.min(i++, items.length - 1)]; return typeof it === "function" ? it() : it; }); };
+const r503 = () => new Response(`overloaded ${KEY}`, { status: 503 });
+const r429 = () => new Response(`slow down ${KEY}`, { status: 429 });
+const sleeper = (dir) => { const ms = []; const seen = []; const f = async (n) => { ms.push(n); if (dir) seen.push(files(dir)); }; f.ms = ms; f.seen = seen; return f; };
+
+test("PRG-9 a 503 then success: two requests, one wait of 30000 ms, one review file, header says attempts: 2", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503, googleOk()), sleep = sleeper(dir);
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "ok", JSON.stringify(r));
+  assert.equal(r.attempts, 2);
+  assert.equal(f.calls.length, 2, "each attempt is one request");
+  assert.deepEqual(sleep.ms, [30000]);
+  assert.deepEqual(files(dir), ["plan.gemini-review.md", "plan.md"]);
+  assert.deepEqual(sleep.seen, [["plan.md"]], "nothing is written while waiting");
+  assert.match(fs.readFileSync(r.reviewPath, "utf8"), /^- attempts: 2$/m);
+});
+
+test("PRG-9 a 429 is retried the same way", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r429, googleOk()), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "ok", JSON.stringify(r));
+  assert.equal(r.attempts, 2);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(sleep.ms, [30000]);
+});
+
+test("PRG-9 three failures then success is the last allowed attempt: 4 requests, waits 30000, 120000, 300000, header attempts: 4", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503, r429, r503, googleOk()), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "ok", JSON.stringify(r));
+  assert.equal(r.attempts, 4);
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(sleep.ms, [30000, 120000, 300000]);
+  assert.match(fs.readFileSync(r.reviewPath, "utf8"), /^- attempts: 4$/m);
+  assert.deepEqual(files(dir), ["plan.gemini-review.md", "plan.md"]);
+});
+
+test("PRG-9 four 503s in a row: not-run exit 1, reason names HTTP 503 and 4 attempts, exactly 4 requests, no wait after the last, nothing written", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "not-run");
+  assert.equal(r.exit, 1);
+  assert.match(r.reason, /HTTP 503/);
+  assert.match(r.reason, /4 attempts/);
+  assert.ok(r.reason.length <= 120);
+  assert.equal(r.attempts, 4);
+  assert.equal(f.calls.length, 4, "never a fifth request");
+  assert.deepEqual(sleep.ms, [30000, 120000, 300000]);
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-9 a 429 that never clears ends the same way, naming HTTP 429", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r429), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "not-run");
+  assert.match(r.reason, /HTTP 429/);
+  assert.match(r.reason, /4 attempts/);
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-9 a transient failure followed by a non-transient one stops there: 503 then 403 is 2 requests and the reason names HTTP 403", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503, () => new Response("no", { status: 403 })), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "not-run");
+  assert.match(r.reason, /HTTP 403/);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(sleep.ms, [30000]);
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-9 only 503 and 429 are retried: 400, 401, 403, 404, 500, 502, 504 and a redirect get one request and no wait", async () => {
+  const { reviewPlan } = await load();
+  for (const status of [400, 401, 403, 404, 500, 502, 504, 302]) {
+    const { dir, planPath } = project();
+    const f = spy(() => new Response("x", { status })), sleep = sleeper();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+    assert.equal(r.status, "not-run", String(status));
+    assert.equal(r.exit, 1, String(status));
+    assert.match(r.reason, new RegExp(`HTTP ${status}`), String(status));
+    assert.equal(f.calls.length, 1, `HTTP ${status} is not retried`);
+    assert.deepEqual(sleep.ms, [], `HTTP ${status}: no wait`);
+    assert.deepEqual(files(dir), ["plan.md"]);
+  }
+});
+
+test("PRG-9 empty reply, blocked reply, bad JSON, thrown fetch and a timeout are not retried", async () => {
+  const { reviewPlan } = await load();
+  const hang = (_u, init) => new Promise((_res, rej) => init.signal.addEventListener("abort", () => rej(new Error("aborted"))));
+  const cases = [
+    [spy(() => json({ candidates: [{ content: { parts: [{ text: "  " }] } }] })), /empty reply/, undefined],
+    [spy(() => json({ promptFeedback: { blockReason: "SAFETY" } })), /blocked \(SAFETY\)/, undefined],
+    [spy(() => new Response("not json", { status: 200 })), /not JSON/, undefined],
+    [spy(() => { throw new TypeError("fetch failed"); }), /request failed/, undefined],
+    [spy(hang), /timed out/, 20],
+  ];
+  for (const [f, re, timeoutMs] of cases) {
+    const { dir, planPath } = project();
+    const sleep = sleeper();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep, timeoutMs });
+    assert.equal(r.status, "not-run", String(re));
+    assert.equal(r.exit, 1, String(re));
+    assert.match(r.reason, re);
+    assert.equal(f.calls.length, 1, `${re} is not retried`);
+    assert.deepEqual(sleep.ms, [], `${re}: no wait`);
+    assert.deepEqual(files(dir), ["plan.md"]);
+  }
+});
+
+test("PRG-9 no key, a bad plan and a plan holding the key never reach a request or a wait", async () => {
+  const { reviewPlan } = await load();
+  const good = project(), keyed = project(PLAN_TEXT + `\n${KEY}\n`), empty = project("  \n"), txt = project(PLAN_TEXT, "plan.txt");
+  for (const [p, env, exit] of [[good, {}, 3], [keyed, ENV, 1], [empty, ENV, 2], [txt, ENV, 2]]) {
+    const f = seq(r503), sleep = sleeper();
+    const r = await reviewPlan({ planPath: p.planPath, env, fetchImpl: f, now: NOW, cwd: p.dir, sleep });
+    assert.equal(r.status, "not-run");
+    assert.equal(r.exit, exit);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(sleep.ms, []);
+  }
+});
+
+test("PRG-9 every attempt sends the same request, with the key only in the header", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503, r503, googleOk()), sleep = sleeper();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+  assert.equal(r.status, "ok");
+  assert.equal(f.calls.length, 3);
+  for (const c of f.calls) {
+    assert.ok(!c.url.includes(KEY), "key never in a URL");
+    assert.equal(c.init.headers["x-goog-api-key"], KEY);
+    assert.equal(c.init.body, f.calls[0].init.body, "same body on every attempt");
+  }
+});
+
+test("PRG-9 the key never leaks across attempts: not in a wait, the result, the final reason or any file, even when every 503 body echoes it", async () => {
+  const { reviewPlan } = await load();
+  for (const f of [seq(r503, r429, googleOk(`Verdict: Go\nchallenge: ${KEY}`)), seq(r503)]) {
+    const { dir, planPath } = project();
+    const sleep = sleeper();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep });
+    assert.ok(!JSON.stringify(r).includes(KEY));
+    assert.ok(!JSON.stringify(sleep.ms).includes(KEY));
+    for (const n of files(dir)) assert.ok(!fs.readFileSync(path.join(dir, n), "utf8").includes(KEY), n);
+  }
+});
+
+test("PRG-9 a first-try success says attempts: 1, makes no wait, and a second review of the same plan still gets -2", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const sleep = sleeper();
+  const a = await reviewPlan({ planPath, env: ENV, fetchImpl: okFetch(), now: NOW, cwd: dir, sleep });
+  const b = await reviewPlan({ planPath, env: ENV, fetchImpl: seq(r503, googleOk()), now: NOW, cwd: dir, sleep });
+  assert.equal(a.attempts, 1);
+  assert.match(fs.readFileSync(a.reviewPath, "utf8"), /^- attempts: 1$/m);
+  assert.deepEqual(sleep.ms, [30000], "only the retry waited");
+  assert.equal(path.basename(b.reviewPath), "plan.gemini-review-2.md");
+  assert.match(fs.readFileSync(b.reviewPath, "utf8"), /^- attempts: 2$/m);
+});
+
+test("PRG-9 retryDelaysMs is honoured, and with fewer delays there are fewer attempts (attempts = delays + 1, never above 4)", async () => {
+  const { reviewPlan } = await load();
+  const run = async (retryDelaysMs) => {
+    const { dir, planPath } = project();
+    const f = seq(r503), sleep = sleeper();
+    const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, sleep, retryDelaysMs });
+    return { r, calls: f.calls.length, ms: sleep.ms };
+  };
+  const a = await run([5, 6, 7]);
+  assert.deepEqual([a.calls, a.ms], [4, [5, 6, 7]]);
+  const b = await run([5]);
+  assert.deepEqual([b.calls, b.ms], [2, [5]]);
+  assert.match(b.r.reason, /2 attempts/);
+  const c = await run([]);
+  assert.deepEqual([c.calls, c.ms], [1, []]);
+  const d = await run([1, 1, 1, 1, 1, 1]);
+  assert.equal(d.calls, 4, "never more than 4 attempts in total");
+  assert.equal(d.ms.length, 3);
+});
+
+test("PRG-9 without an injected sleep the default waits on real timers using retryDelaysMs", async () => {
+  const { reviewPlan } = await load();
+  const { dir, planPath } = project();
+  const f = seq(r503, r503, googleOk());
+  const t0 = Date.now();
+  const r = await reviewPlan({ planPath, env: ENV, fetchImpl: f, now: NOW, cwd: dir, retryDelaysMs: [40, 40, 40] });
+  assert.equal(r.status, "ok", JSON.stringify(r));
+  assert.equal(r.attempts, 3);
+  assert.ok(Date.now() - t0 >= 70, "two real waits of about 40 ms");
+});
+
+test("PRG-9 CLI: three 503s then success exits 0, makes 3 requests, waits the default delays, and prints attempts: 3", () => {
+  const { dir, planPath } = project();
+  const stub = stubFetch(dir, "503x2");
+  const r = cli(["--run", planPath], { ...ENV, ...stub.env }, dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(stub.calls(), 3);
+  assert.deepEqual(stub.delays(), [30000, 120000]);
+  assert.equal(JSON.parse(r.stdout).attempts, 3);
+  assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
+  const review = files(dir).find((n) => n.endsWith(".gemini-review.md"));
+  assert.match(fs.readFileSync(path.join(dir, review), "utf8"), /^- attempts: 3$/m);
+});
+
+test("PRG-9 CLI: a 503 that never clears exits 1 after 4 requests with the default delays, names HTTP 503 and 4 attempts, writes nothing", () => {
+  const { dir, planPath } = project();
+  const stub = stubFetch(dir, "503");
+  const r = cli(["--run", planPath], { ...ENV, ...stub.env }, dir);
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(stub.calls(), 4);
+  assert.deepEqual(stub.delays(), [30000, 120000, 300000]);
+  assert.match(r.stderr, /HTTP 503/);
+  assert.match(r.stderr, /4 attempts/);
+  assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY));
+  assert.deepEqual(files(dir), ["plan.md"]);
+});
+
+test("PRG-9 CLI: exit codes are unchanged for non-transient failures (403 is exit 1 with one request; no key is exit 3; non-md is exit 2)", () => {
+  const { dir, planPath } = project();
+  const stub = stubFetch(dir, "403");
+  const a = cli(["--run", planPath], { ...ENV, ...stub.env }, dir);
+  assert.equal(a.status, 1, a.stderr);
+  assert.equal(stub.calls(), 1);
+  assert.deepEqual(stub.delays(), []);
+  const b = cli(["--run", planPath], stubFetch(dir, "503").env, dir);
+  assert.equal(b.status, 3, b.stderr);
+  fs.writeFileSync(path.join(dir, "n.txt"), "x");
+  assert.equal(cli(["--run", "n.txt"], { ...ENV, ...stub.env }, dir).status, 2);
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // plan-review-gemini: a Gemini peer review of one plan file (SPEC-PLAN-REVIEW-GEMINI, PRG-1..PRG-8).
 // Pure Node, only node: imports plus tools/model-call.mjs. The key comes only from GEMINI_API_KEY in the environment and
-// is never printed or stored. One request, no retries. The plan is the user message; the reviewer prompt is fixed here.
+// is never printed or stored. One request per attempt; only HTTP 503 and 429 are retried (PRG-9, up to 3 waits of 30/120/300 s, 4 attempts at most). The plan is the user message; the reviewer prompt is fixed here.
 // Usage: node tools/plan-review-gemini.mjs --plan|--run <plan.md> [--max-usd N]
 // Exit 0 ok; 1 refused or failed; 2 usage error, non-.md or empty plan; 3 key missing.
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -53,7 +53,15 @@ function loadPlan(planPath, cwd) {
   return { plan: text, real };
 }
 
-export async function reviewPlan({ planPath, env = process.env, fetchImpl, now = Date.now, cwd = process.cwd(), maxUsd = DEFAULT_MAX_USD, onSend } = {}) {
+// PRG-9: only these two statuses are transient. The wait list is capped so there are never more than 4 attempts.
+export const RETRY_DELAYS_MS = [30_000, 120_000, 300_000];
+const MAX_RETRIES = 3;
+const defaultSleep = (ms) => new Promise((res) => { setTimeout(res, ms); });
+
+export async function reviewPlan({
+  planPath, env = process.env, fetchImpl, now = Date.now, cwd = process.cwd(), maxUsd = DEFAULT_MAX_USD, onSend,
+  sleep = defaultSleep, retryDelaysMs = RETRY_DELAYS_MS, timeoutMs, onRetry,
+} = {}) {
   const loaded = loadPlan(planPath, cwd);
   if (loaded.status) return loaded;
   const { plan, real } = loaded;
@@ -61,9 +69,30 @@ export async function reviewPlan({ planPath, env = process.env, fetchImpl, now =
   if (!route.ok) return notRun(route.reason, route.exit);
   const key = String(env?.[route.keyEnv] ?? "").trim();
   if (plan.includes(key)) return notRun("the plan contains the API key value; not sending it");
-  const r = await callModel({ alias: ALIAS, prompt: plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS, maxUsd, env, fetchImpl, now, onSend });
-  if (r.status !== "ok") return notRun(String(r.reason ?? "not run").split(key).join("[key]").slice(0, 120), r.exit ?? 1);
   const scrub = (s) => String(s).split(key).join("[key]");
+  const delays = (Array.isArray(retryDelaysMs) ? retryDelaysMs : []).slice(0, MAX_RETRIES);
+  const call = { alias: ALIAS, prompt: plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS, maxUsd, env, fetchImpl, now };
+  if (timeoutMs !== undefined) call.timeoutMs = timeoutMs;
+  let sentOnce = false; // the privacy note is shown once, not once per attempt
+  call.onSend = (rt) => { if (!sentOnce) { sentOnce = true; if (typeof onSend === "function") onSend(rt); } };
+  let attempts = 0;
+  let r;
+  for (;;) {
+    attempts++;
+    r = await callModel(call);
+    if (r.status === "ok") break;
+    const m = /HTTP (503|429)\b/.exec(String(r.reason ?? ""));
+    if (!m || attempts > delays.length) {
+      let reason = scrub(r.reason ?? "not run");
+      if (m && attempts > 1) reason = `${reason.replace(/\s*\(.*$/, "")} after ${attempts} attempts`;
+      const out = notRun(reason.slice(0, 120), r.exit ?? 1);
+      if (attempts > 0 && r.reason && /HTTP \d{3}/.test(String(r.reason))) out.attempts = attempts;
+      return out;
+    }
+    const wait = delays[attempts - 1];
+    if (typeof onRetry === "function") onRetry({ status: Number(m[1]), retry: attempts, retries: delays.length, waitMs: wait });
+    await sleep(wait);
+  }
   const reply = scrub(r.text).split(FOOTER).join("").trimEnd();
   const cost = typeof r.cost_usd === "number" ? `$${r.cost_usd}` : "$0";
   const header = [
@@ -73,6 +102,7 @@ export async function reviewPlan({ planPath, env = process.env, fetchImpl, now =
     `- date: ${new Date(now()).toISOString().slice(0, 10)}`,
     `- plan_sha256: ${sha(plan).slice(0, 16)}`,
     `- cost: ${cost}`,
+    `- attempts: ${attempts}`,
     `- prompt_chars: ${plan.length}`,
     `- prompt_sha256: ${sha(plan).slice(0, 16)}`,
     "",
@@ -85,7 +115,7 @@ export async function reviewPlan({ planPath, env = process.env, fetchImpl, now =
     const reviewPath = `${base}.gemini-review${n === 1 ? "" : `-${n}`}.md`;
     try {
       writeFileSync(reviewPath, content, { flag: "wx" }); // O_EXCL: never overwrites, never follows a symlink
-      return { status: "ok", reviewPath, model: r.model, cost_usd: r.cost_usd ?? 0, text: reply };
+      return { status: "ok", reviewPath, model: r.model, cost_usd: r.cost_usd ?? 0, attempts, text: reply };
     } catch (e) {
       if (e?.code !== "EEXIST") return notRun("cannot write the review file");
     }
@@ -118,7 +148,7 @@ async function main(argv) {
     const est = estimateCost(route, { prompt: loaded.plan, system: SYSTEM_PROMPT, maxTokens: MAX_TOKENS });
     const lines = [
       `route: ${route.host} (${route.provider})`,
-      `model: ${route.model}${route.verified ? "" : " (UNVERIFIED default id, not yet run through generateContent)"}`,
+      `model: ${route.model}${route.verified ? "" : " (UNVERIFIED default id, not yet run through generateContent)"}`, // alias is verified since PRG-10
       `key: ${route.keyEnv} (${route.keySet ? "set" : "not set"})`,
       `max cost: $${est.maxUsd.toFixed(6)} (free tier; cap $${maxUsd}, hard ceiling $${HARD_MAX_USD.toFixed(2)})`,
       `plan: ${loaded.plan.length} characters`,
@@ -128,7 +158,13 @@ async function main(argv) {
     process.stdout.write(lines.join("\n") + "\n");
     process.exit(0);
   }
-  const r = await reviewPlan({ planPath, maxUsd, onSend: () => process.stderr.write(PRIVACY_NOTE + "\n") });
+  const r = await reviewPlan({
+    planPath, maxUsd,
+    onSend: () => process.stderr.write(PRIVACY_NOTE + "\n"),
+    // Only a status code and numbers are printed: nothing from the reply, the plan or the key.
+    onRetry: ({ status, retry, retries, waitMs }) =>
+      process.stderr.write(`Google busy (HTTP ${status}), retry ${retry} of ${retries} in ${Math.round(waitMs / 1000)} s\n`),
+  });
   process.stdout.write(JSON.stringify(r, null, 2) + "\n");
   if (r.status !== "ok") {
     process.stderr.write(`plan-review-gemini not run: ${r.reason}\n`);

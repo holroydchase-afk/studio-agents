@@ -31,8 +31,8 @@ const CHAT_URL = {
 // alias -> provider -> default model id. verified is false where no key has ever been used against that id.
 const ALIASES = {
   gemini: { google: { model: "gemini-3.5-flash-lite", verified: true } },
-  // PRG-1: id seen via models.list on Dec 12, never run through generateContent, so UNVERIFIED until a live check.
-  "gemini-hydrogen": { google: { model: "gemini-4-hydrogen", verified: false } },
+  // PRG-1/PRG-10: id seen via models.list on Dec 12; run live through generateContent on 2026-12-13 (free tier), so verified.
+  "gemini-hydrogen": { google: { model: "gemini-4-hydrogen", verified: true } },
   qwen: { dashscope: { model: "qwen3.8-27b", verified: false }, openrouter: { model: "qwen/qwen3.8-27b", verified: true } },
   grok: { xai: { model: "grok-4.7", verified: false }, openrouter: { model: "x-ai/grok-4.7", verified: true } },
 };
