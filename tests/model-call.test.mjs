@@ -920,3 +920,12 @@ test("PS-R4 the file header and the usage text name tools/model-call.mjs, never 
   assert.match(r.stderr, /tools\/model-call\.mjs/);
   assert.doesNotMatch(r.stderr, /scripts\/model-call\.mjs/);
 });
+
+test("PRG-11 parseResponse exposes a safe finishReason for Google and null when absent or odd", async () => {
+  const { parseResponse } = await load();
+  assert.equal(parseResponse("google", { candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [] } }] }).finishReason, "MAX_TOKENS");
+  assert.equal(parseResponse("google", { candidates: [{ content: { parts: [{ text: "a" }] } }] }).finishReason, null);
+  assert.equal(parseResponse("google", { candidates: [{ finishReason: "bad reason <script>" }] }).finishReason, null);
+  assert.equal(parseResponse("google", {}).finishReason, null);
+  assert.equal(parseResponse("openrouter", { choices: [{ message: { content: "x" } }] }).finishReason, null);
+});

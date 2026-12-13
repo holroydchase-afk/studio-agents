@@ -31,10 +31,12 @@ const CHAT_URL = {
 // alias -> provider -> default model id. verified is false where no key has ever been used against that id.
 const ALIASES = {
   gemini: { google: { model: "gemini-3.5-flash-lite", verified: true } },
+  // PRG-1/PRG-10: id seen via models.list on Dec 12; run live through generateContent on 2026-12-13 (free tier), so verified.
+  "gemini-hydrogen": { google: { model: "gemini-4-hydrogen", verified: true } },
   qwen: { dashscope: { model: "qwen3.8-27b", verified: false }, openrouter: { model: "qwen/qwen3.8-27b", verified: true } },
   grok: { xai: { model: "grok-4.7", verified: false }, openrouter: { model: "x-ai/grok-4.7", verified: true } },
 };
-const PREFER = { gemini: ["google"], qwen: ["dashscope", "openrouter"], grok: ["xai", "openrouter"] };
+const PREFER = { gemini: ["google"], "gemini-hydrogen": ["google"], qwen: ["dashscope", "openrouter"], grok: ["xai", "openrouter"] };
 const LABELS = { gemini: "by:gemini", qwen: "by:qwen", grok: "by:grok", claude: "by:claude", codex: "by:codex" };
 const MAX_REPLY_BYTES = 1_000_000;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
@@ -117,11 +119,13 @@ export function parseResponse(provider, json) {
     const text = Array.isArray(parts) ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("") : "";
     const u = json?.usageMetadata;
     const blocked = typeof json?.promptFeedback?.blockReason === "string" && /^[A-Z_]{1,40}$/.test(json.promptFeedback.blockReason) ? json.promptFeedback.blockReason : null;
-    return { text, usage: { input: num(u?.promptTokenCount), output: num(u?.candidatesTokenCount), total: num(u?.totalTokenCount) }, cost_usd: null, blocked };
+    const fr = json?.candidates?.[0]?.finishReason;
+    const finishReason = typeof fr === "string" && /^[A-Z_]{1,40}$/.test(fr) ? fr : null;
+    return { text, usage: { input: num(u?.promptTokenCount), output: num(u?.candidatesTokenCount), total: num(u?.totalTokenCount) }, cost_usd: null, blocked, finishReason };
   }
   const c = json?.choices?.[0]?.message?.content;
   const u = json?.usage;
-  return { text: typeof c === "string" ? c : "", usage: { input: num(u?.prompt_tokens), output: num(u?.completion_tokens), total: num(u?.total_tokens) }, cost_usd: num(u?.cost), blocked: null };
+  return { text: typeof c === "string" ? c : "", usage: { input: num(u?.prompt_tokens), output: num(u?.completion_tokens), total: num(u?.total_tokens) }, cost_usd: num(u?.cost), blocked: null, finishReason: null };
 }
 
 const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
@@ -129,6 +133,7 @@ const notRun = (reason, exit = 1) => ({ status: "not-run", reason, exit });
 export async function callModel({
   alias, prompt, system, maxTokens = DEFAULT_MAX_TOKENS, maxUsd = DEFAULT_MAX_USD, provider, timeoutMs = DEFAULT_TIMEOUT_MS,
   outDir, env = process.env, fetchImpl = globalThis.fetch, now = Date.now, onSend,
+  hardMaxUsd = HARD_MAX_USD, // PRG-12: only the Gemini review tools pass a higher ceiling; every other caller keeps $0.50
 } = {}) {
   const secrets = Object.values(PROVIDERS).map((p) => keyOf(env, p.keyEnv)).filter(Boolean);
   const scrub = (s) => secrets.reduce((acc, k) => acc.split(k).join("[key]"), String(s));
@@ -144,7 +149,7 @@ export async function callModel({
   if (system !== undefined && system !== null && typeof system !== "string") return done(notRun("system text must be a string", 2));
   if (!Number.isInteger(maxTokens) || maxTokens <= 0) return done(notRun("max tokens must be a positive whole number", 2));
   if (typeof maxUsd !== "number" || !Number.isFinite(maxUsd) || maxUsd < 0) return done(notRun("max-usd must be a number of dollars, zero or more", 2));
-  if (maxUsd > HARD_MAX_USD) return done(notRun(`max-usd $${maxUsd} is above the $${HARD_MAX_USD.toFixed(2)} hard ceiling`, 1));
+  if (maxUsd > hardMaxUsd) return done(notRun(`max-usd $${maxUsd} is above the hard ceiling $${hardMaxUsd.toFixed(2)}`, 1));
   const route = resolveRoute(alias, env, { provider });
   if (!route.ok) return done(notRun(route.reason, route.exit));
   meta = { model: route.model, provider: route.provider, route: route.host };
@@ -183,7 +188,11 @@ export async function callModel({
     } catch (e) { return done(notRun(timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "reply was not JSON")); }
     const p = parseResponse(route.provider, json);
     const text = scrub(p.text);
-    if (text.trim() === "") return done(notRun(p.blocked ? `reply blocked (${p.blocked})` : "empty reply"));
+    if (text.trim() === "") {
+      if (p.blocked) return done(notRun(`reply blocked (${p.blocked})`));
+      if (p.finishReason === "MAX_TOKENS") return done(notRun("token cap reached (reasoning used the budget)"));
+      return done(notRun("empty reply"));
+    }
     return done({ status: "ok", model: route.model, provider: route.provider, route: route.host, text, usage: p.usage, cost_usd: p.cost_usd, seconds: Math.round(((now() - t0) / 1000) * 10) / 10 });
   } finally {
     clearTimeout(timer);
