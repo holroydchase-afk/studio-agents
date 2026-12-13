@@ -58,7 +58,7 @@ test("MT-3 an ok call records one span with GenAI attributes, awaited before cal
   const f = routed();
   const r = await callModel(call({ env: { ...PROV, ...LF }, fetchImpl: f }));
   assert.equal(f.traces().length, 1);
-  assert.equal(f.traces()[0].url, "https://cloud.langfuse.com/api/public/otel/v1/traces");
+  assert.equal(f.traces()[0].url, "https://us.cloud.langfuse.com/api/public/otel/v1/traces");
   const s = span(f.traces()[0]);
   assert.equal(s.name, `chat ${r.model}`);
   assert.equal(attr(s, "gen_ai.system"), "google");
@@ -194,11 +194,93 @@ test("MT-12 outDir record and exit-relevant fields are unchanged by tracing", as
 test("MT-13 QA-R3 result.reason is scrubbed of Langfuse keys and OTEL header secrets, not just provider keys", async () => {
   const { callModel } = await load();
   const tok = fakeKey("otlphdr");
-  const env = { ...PROV, ...LF, OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test", OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${tok},x-team=studio` };
+  const env = { ...PROV, ...LF, STUDIO_TRACE: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test", OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${tok},x-team=studio` };
   for (const leak of [PUB, SEC, tok]) {
     const f = routed(async () => { const e = new Error("x"); e.code = `E-${leak}`; throw e; });
     const r = await callModel(call({ env, fetchImpl: f }));
     assert.equal(r.status, "not-run");
     assert.ok(!JSON.stringify(r).includes(leak), "reason leaks " + leak);
+  }
+});
+
+// ---------------------------------------------------------------- privacy-security review (OT-S3, OT-S4)
+const hasText = (x) => { const j = JSON.stringify(x); return j.includes(PROMPT) || j.includes(REPLY); };
+const captureErr = async (fn) => {
+  const orig = process.stderr.write, seen = [];
+  process.stderr.write = (c, ...a) => { seen.push(String(c)); const cb = a.find((x) => typeof x === "function"); if (cb) cb(); return true; };
+  try { await fn(); } finally { process.stderr.write = orig; }
+  return seen.join("");
+};
+
+test("OT-S4 an injected tracer never receives content for a private call, even with TRACE_CONTENT=1", async () => {
+  const { callModel } = await load();
+  const got = [];
+  await callModel(call({ env: { ...PROV, ...LF, TRACE_CONTENT: "1" }, fetchImpl: routed(), private: true, tracer: { record: async (i) => { got.push(i); } } }));
+  assert.equal(got.length, 1, "private still records metadata");
+  assert.equal(hasText(got[0]), false, "no prompt or reply text in the info object");
+  assert.equal(got[0].content, undefined);
+});
+
+test("OT-S4 an injected tracer never receives content without TRACE_CONTENT=1", async () => {
+  const { callModel } = await load();
+  for (const tc of [undefined, "0", "true", ""]) {
+    const got = [];
+    const env = tc === undefined ? { ...PROV } : { ...PROV, TRACE_CONTENT: tc };
+    await callModel(call({ env, fetchImpl: routed(), tracer: { record: async (i) => { got.push(i); } } }));
+    assert.equal(got.length, 1);
+    assert.equal(hasText(got[0]), false, `TRACE_CONTENT=${JSON.stringify(tc)}`);
+  }
+});
+
+test("OT-S4 an injected tracer does receive content for a non-private call with TRACE_CONTENT=1 (opt-in still works)", async () => {
+  const { callModel } = await load();
+  const got = [];
+  await callModel(call({ env: { ...PROV, TRACE_CONTENT: "1" }, fetchImpl: routed(), tracer: { record: async (i) => { got.push(i); } } }));
+  assert.equal(got[0].content.prompt, PROMPT);
+  assert.equal(got[0].content.response, REPLY);
+});
+
+test("OT-S4 a one-line stderr notice when content tracing is on; none when off or private; it never prints the text or keys", async () => {
+  const { callModel } = await load();
+  const run = (env, extra = {}) => captureErr(() => callModel(call({ env: { ...PROV, ...LF, ...env }, fetchImpl: routed(), ...extra })));
+  const on = await run({ TRACE_CONTENT: "1" });
+  assert.match(on, /TRACE_CONTENT/);
+  assert.equal(on.trim().split("\n").length, 1, "one line");
+  for (const bad of [PROMPT, REPLY, GEM, PUB, SEC]) assert.ok(!on.includes(bad), "notice leaks " + bad);
+  assert.equal((await run({})).includes("TRACE_CONTENT"), false, "silent by default");
+  assert.equal((await run({ TRACE_CONTENT: "1" }, { private: true })).includes("TRACE_CONTENT"), false, "silent for a private call, which sends no content");
+});
+
+test("OT-S3 callModel private:true: the trace payload has no studio.prompt.sha256 or studio.prompt.chars; non-private keeps them", async () => {
+  const { callModel } = await load();
+  const fp = routed(), fn = routed();
+  await callModel(call({ env: { ...PROV, ...LF }, fetchImpl: fp, private: true }));
+  const sp = span(fp.traces()[0]);
+  assert.equal(attr(sp, "studio.prompt.sha256"), undefined);
+  assert.equal(attr(sp, "studio.prompt.chars"), undefined);
+  await callModel(call({ env: { ...PROV, ...LF }, fetchImpl: fn }));
+  assert.equal(attr(span(fn.traces()[0]), "studio.prompt.chars"), PROMPT.length);
+});
+
+test("OT-S2 callModel: an ambient OTLP endpoint without STUDIO_TRACE sends no trace; toggling STUDIO_TRACE on the same fetch is honoured (no stale cached tracer)", async () => {
+  const { callModel } = await load();
+  const f = routed();
+  const ep = { ...PROV, OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test" };
+  await callModel(call({ env: ep, fetchImpl: f }));
+  assert.equal(f.traces().length, 0, "endpoint alone is not consent");
+  await callModel(call({ env: { ...ep, STUDIO_TRACE: "1" }, fetchImpl: f }));
+  assert.equal(f.traces().length, 1, "STUDIO_TRACE=1 enables it on the same fetch");
+  await callModel(call({ env: ep, fetchImpl: f }));
+  assert.equal(f.traces().length, 1, "and removing it disables it again");
+});
+
+test("OT-S1 callModel: a metadata-service or plain-http trace host gets no export and does not change the result", async () => {
+  const { callModel } = await load();
+  const ref = await callModel(call({ env: PROV, fetchImpl: routed() }));
+  for (const host of ["http://169.254.169.254", "https://169.254.169.254", "http://collector.example.test", "https://user:pw@collector.example.test"]) {
+    const f = routed();
+    const r = await callModel(call({ env: { ...PROV, ...LF, LANGFUSE_HOST: host }, fetchImpl: f }));
+    assert.deepEqual(r, ref, host);
+    assert.equal(f.calls.filter((c) => /169\.254|collector\.example\.test/.test(c.url)).length, 0, host);
   }
 });

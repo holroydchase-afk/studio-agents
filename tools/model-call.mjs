@@ -42,7 +42,7 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 export const PRIVACY_NOTE =
   "Privacy: the prompt leaves this machine and goes to the host named in the plan (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com or api.x.ai). " +
   "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content. " +
-  "If tracing is on (LANGFUSE_* or OTEL_EXPORTER_OTLP_* set), call metadata (model, token counts, cost, prompt length) also goes to that collector; text only with TRACE_CONTENT=1.";
+  "If tracing is on (LANGFUSE_* keys, or OTEL_EXPORTER_OTLP_* with STUDIO_TRACE=1), call metadata (model, token counts, cost, prompt length and hash) also goes to that collector, never for a private call's hash or length; text only with TRACE_CONTENT=1.";
 
 export const byLabel = (alias) => (typeof alias === "string" && Object.hasOwn(LABELS, alias) ? LABELS[alias] : null);
 
@@ -52,7 +52,7 @@ const loadOtel = async () => { try { return await import(new URL("./otel-genai.m
 
 // One env tracer per fetch and tracing setting, so its breaker lasts for the process rather than for one call.
 const ENV_TRACERS = new WeakMap();
-const TRACE_ENV = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "TRACE_CONTENT", "TRACE_FILE"];
+const TRACE_ENV = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "TRACE_CONTENT", "TRACE_FILE", "STUDIO_TRACE"];
 function envTracer(otel, env, fetchImpl, now) {
   if (!otel) return null;
   if (typeof fetchImpl !== "function" && typeof fetchImpl !== "object") return otel.tracerFromEnv(env, { fetchImpl, now });
@@ -168,12 +168,16 @@ export async function callModel({
       const t = tracer ?? envTracer(otel, env, fetchImpl, now);
       if (!t || typeof t.record !== "function") return r;
       const ok = r.status === "ok";
+      // OT-S4: content reaches a tracer only with TRACE_CONTENT=1 and never for a private call; say so once on stderr.
+      const withText = keyOf(env, "TRACE_CONTENT") === "1" && isPrivate !== true;
+      if (withText) process.stderr.write("model-call: TRACE_CONTENT=1, prompt and reply text are sent to the trace collector\n");
       await t.record({
         name: `chat ${route.model}`, provider: route.provider, model: route.model, startMs: traceStart, endMs: now(),
         usage: ok ? r.usage : { input: null, output: null, total: null }, costUsd: ok ? r.cost_usd : null,
         status: ok ? "ok" : "error", errorKind: ok ? undefined : scrub(r.reason ?? "error").slice(0, 200),
         promptChars: prompt.length, promptSha: createHash("sha256").update(prompt).digest("hex").slice(0, 16),
-        content: { prompt: scrub(prompt), response: ok ? r.text : "" }, private: isPrivate === true,
+        ...(withText ? { content: { prompt: scrub(prompt), response: ok ? r.text : "" } } : {}), private: isPrivate === true,
+        ...(isPrivate === true ? { promptChars: undefined, promptSha: undefined } : {}),
       });
     } catch { /* tracing must never change a result */ }
     return r;

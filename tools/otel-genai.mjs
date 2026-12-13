@@ -1,14 +1,14 @@
 // otel-genai: one OpenTelemetry GenAI span per model call, sent as OTLP/HTTP JSON to Langfuse or any OTLP endpoint
 // (SPEC-MODEL-CALL, "Tracing"; tests OT-1..20). Pure Node, only node: imports, silent: it never prints.
 // Metadata only by default (names, token counts, cost, prompt length and hash). Prompt and reply text leave only with
-// TRACE_CONTENT=1 and never for a private call. record() never throws or rejects; 3 failed exports in a row open a
+// TRACE_CONTENT=1 and never for a private call (which also drops the prompt hash and length). OTLP needs STUDIO_TRACE=1. record() never throws or rejects; 3 failed exports in a row open a
 // breaker for the life of the tracer. TRACE_FILE (optional) gets one JSON line per span, written without following symlinks.
 import { appendFileSync, constants as fsc } from "node:fs";
 import { randomBytes } from "node:crypto";
 
 export const EXPORT_TIMEOUT_MS = 3000;
 export const BREAKER_LIMIT = 3;
-const LANGFUSE_DEFAULT_HOST = "https://cloud.langfuse.com";
+const LANGFUSE_DEFAULT_HOST = "https://us.cloud.langfuse.com";
 const MIN_SECRET_LEN = 8;
 
 const str = (key, v) => ({ key, value: { stringValue: String(v) } });
@@ -69,10 +69,14 @@ function parseHeaders(raw) {
   return out;
 }
 
+// OT-S1: https anywhere, plain http only to loopback; no userinfo; no link-local, metadata or v4-mapped hosts.
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const BLOCKED_HOST = /^(169\.254\.|\[fe[89ab][0-9a-f]?:|\[::ffff:)/i;
 function endpointFor(base, path) {
   try {
     const u = new URL(base);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    if (u.username || u.password || BLOCKED_HOST.test(u.hostname)) return null;
+    if (u.protocol === "http:" ? !LOOPBACK.has(u.hostname) : u.protocol !== "https:") return null;
     return u.origin + u.pathname.replace(/\/+$/, "") + path;
   } catch { return null; }
 }
@@ -90,7 +94,8 @@ export function tracerFromEnv(env = {}, { fetchImpl = globalThis.fetch, now = Da
   void now;
   let url, headers;
   const otlp = clean(env.OTEL_EXPORTER_OTLP_ENDPOINT);
-  if (otlp) {
+  // OT-S2: a generic OTLP endpoint is often ambient, so it is used only with STUDIO_TRACE=1 (Langfuse keys are their own opt-in).
+  if (otlp && env.STUDIO_TRACE === "1") {
     url = endpointFor(otlp, "/v1/traces");
     headers = parseHeaders(env.OTEL_EXPORTER_OTLP_HEADERS);
   } else {
@@ -123,6 +128,7 @@ export function tracerFromEnv(env = {}, { fetchImpl = globalThis.fetch, now = Da
     async record(callInfo = {}) {
       try {
         const { private: isPrivate, content, ...rest } = callInfo ?? {};
+        if (isPrivate === true) { delete rest.promptSha; delete rest.promptChars; } // OT-S3: a private prompt leaves no fingerprint
         const withContent = contentOn && isPrivate !== true && content ? { ...rest, content } : rest;
         const body = scrub(JSON.stringify(buildSpan(withContent)));
         if (traceFile) writeLine(body);

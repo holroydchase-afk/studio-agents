@@ -109,7 +109,7 @@ test("OT-7 Langfuse: default host, Basic auth, JSON, redirect error, abort signa
   await t.record(base());
   assert.equal(f.calls.length, 1);
   const c = f.calls[0];
-  assert.equal(c.url, "https://cloud.langfuse.com/api/public/otel/v1/traces");
+  assert.equal(c.url, "https://us.cloud.langfuse.com/api/public/otel/v1/traces");
   assert.equal(c.init.method, "POST");
   assert.equal(header(c, "authorization"), "Basic " + Buffer.from(`${PUB}:${SEC}`).toString("base64"));
   assert.match(header(c, "content-type"), /^application\/json/);
@@ -133,7 +133,7 @@ test("OT-9 generic OTLP endpoint wins over Langfuse, uses /v1/traces and its own
   const { tracerFromEnv } = await load();
   const f = spy();
   const tok = fakeKey("otlp");
-  const env = { ...LF, OTEL_EXPORTER_OTLP_ENDPOINT: "https://phoenix.example.test:4318", OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${tok},x-team=studio` };
+  const env = { ...LF, STUDIO_TRACE: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "https://phoenix.example.test:4318", OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${tok},x-team=studio` };
   await tracerFromEnv(env, { fetchImpl: f, now: Date.now }).record(base());
   const c = f.calls[0];
   assert.equal(c.url, "https://phoenix.example.test:4318/v1/traces");
@@ -146,7 +146,7 @@ test("OT-9 generic OTLP endpoint wins over Langfuse, uses /v1/traces and its own
 test("OT-10 generic endpoint alone (no headers) is enough for a tracer", async () => {
   const { tracerFromEnv } = await load();
   const f = spy();
-  const t = tracerFromEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test" }, { fetchImpl: f, now: Date.now });
+  const t = tracerFromEnv({ STUDIO_TRACE: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test" }, { fetchImpl: f, now: Date.now });
   assert.ok(t);
   await t.record(base());
   assert.equal(f.calls[0].url, "https://otel.example.test/v1/traces");
@@ -275,4 +275,112 @@ test("OT-20 tools/otel-genai.mjs imports only node: modules and never prints", a
   const specs = [...src.matchAll(/(?:from\s+|import\s*\(\s*)["']([^"']+)["']/g)].map((m) => m[1]);
   for (const s of specs) assert.ok(s.startsWith("node:"), s);
   assert.ok(!/console\.(log|error|warn)|process\.std(out|err)/.test(src), "a tracer is silent");
+});
+
+// ---------------------------------------------------------------- privacy-security review (OT-S1..S4)
+const OTLP = (endpoint, extra = {}) => ({ STUDIO_TRACE: "1", OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, ...extra });
+const LFH = (host) => ({ ...LF, LANGFUSE_HOST: host });
+
+test("OT-S1 endpoint scheme and host: https anywhere; http only for localhost, 127.0.0.1 and ::1", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  const good = [["https://otel.example.test", "https://otel.example.test/v1/traces"], ["http://localhost:4318", "http://localhost:4318/v1/traces"],
+    ["http://127.0.0.1:4318", "http://127.0.0.1:4318/v1/traces"], ["http://[::1]:4318", "http://[::1]:4318/v1/traces"]];
+  for (const [base_, want] of good) {
+    const g = spy();
+    const t = tracerFromEnv(OTLP(base_), { fetchImpl: g, now: Date.now });
+    assert.ok(t, base_);
+    await t.record(base());
+    assert.equal(g.calls[0].url, want, base_);
+  }
+  const bad = ["http://otel.example.test", "http://localhost.example.test", "http://127.0.0.1.example.test", "ftp://otel.example.test", "file:///etc/passwd", "not a url"];
+  for (const b of bad) assert.equal(tracerFromEnv(OTLP(b), { fetchImpl: f, now: Date.now }), null, "otlp " + b);
+  for (const b of ["http://lf.example.test", "ftp://lf.example.test"]) assert.equal(tracerFromEnv(LFH(b), { fetchImpl: f, now: Date.now }), null, "langfuse " + b);
+  assert.equal(f.calls.length, 0);
+});
+
+test("OT-S1 link-local and metadata hosts are refused, even over https, in the OTLP and Langfuse hosts", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  const bad = ["http://169.254.169.254", "https://169.254.169.254", "https://169.254.169.254/latest/meta-data", "http://169.254.0.1:8080",
+    "https://2852039166", "https://[fe80::1]", "http://[::ffff:169.254.169.254]"];
+  for (const b of bad) {
+    assert.equal(tracerFromEnv(OTLP(b), { fetchImpl: f, now: Date.now }), null, "otlp " + b);
+    assert.equal(tracerFromEnv(LFH(b), { fetchImpl: f, now: Date.now }), null, "langfuse " + b);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("OT-S1 userinfo in an endpoint is refused (no credentials in the URL, no host confusion)", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  for (const b of [`https://user:${fakeKey("pw")}@otel.example.test`, "https://user@otel.example.test", "https://localhost@evil.example.test", "http://localhost:80@evil.example.test"]) {
+    assert.equal(tracerFromEnv(OTLP(b), { fetchImpl: f, now: Date.now }), null, "otlp " + b);
+    assert.equal(tracerFromEnv(LFH(b), { fetchImpl: f, now: Date.now }), null, "langfuse " + b);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("OT-S1 a rejected OTLP endpoint does not silently fall back to Langfuse keys (tracer is null)", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  assert.equal(tracerFromEnv({ ...LF, ...OTLP("http://otel.example.test") }, { fetchImpl: f, now: Date.now }), null);
+  assert.equal(f.calls.length, 0);
+});
+
+test("OT-S2 a generic OTLP endpoint alone does not enable tracing; STUDIO_TRACE=1 does; Langfuse keys alone still do", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  const ep = { OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test", OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${fakeKey("otlp")}` };
+  for (const v of [undefined, "", "0", "true", "yes", " "]) {
+    const env = v === undefined ? ep : { ...ep, STUDIO_TRACE: v };
+    assert.equal(tracerFromEnv(env, { fetchImpl: f, now: Date.now }), null, `STUDIO_TRACE=${JSON.stringify(v)}`);
+  }
+  assert.equal(f.calls.length, 0, "no export from an ambient endpoint");
+  const on = tracerFromEnv({ ...ep, STUDIO_TRACE: "1" }, { fetchImpl: f, now: Date.now });
+  assert.ok(on);
+  await on.record(base());
+  assert.equal(f.calls[0].url, "https://otel.example.test/v1/traces");
+  const g = spy();
+  const lf = tracerFromEnv(LF, { fetchImpl: g, now: Date.now });
+  assert.ok(lf, "Langfuse keys alone are an explicit opt-in");
+  await lf.record(base());
+  assert.equal(g.calls.length, 1);
+});
+
+test("OT-S2 an ambient OTLP endpoint without STUDIO_TRACE is ignored, not used instead of Langfuse keys", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  const t = tracerFromEnv({ ...LF, OTEL_EXPORTER_OTLP_ENDPOINT: "https://ambient.example.test" }, { fetchImpl: f, now: Date.now });
+  assert.ok(t);
+  await t.record(base());
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0].url, /langfuse\.com\/api\/public\/otel\/v1\/traces$/);
+  assert.ok(!f.calls[0].url.includes("ambient.example.test"));
+});
+
+test("OT-S3 private:true drops studio.prompt.sha256 and studio.prompt.chars from the exported span and the trace file", async () => {
+  const { tracerFromEnv } = await load();
+  const dir = tmp(), file = path.join(dir, "t.jsonl");
+  const f = spy();
+  const t = tracerFromEnv({ ...LF, TRACE_FILE: file }, { fetchImpl: f, now: Date.now });
+  await t.record({ ...base({ promptSha: "feedfacefeedface", promptChars: 777 }), private: true });
+  const sent = spanOf(JSON.parse(f.calls[0].init.body));
+  const filed = spanOf(JSON.parse(fs.readFileSync(file, "utf8").trim()));
+  for (const s of [sent, filed]) {
+    assert.equal(attr(s, "studio.prompt.sha256"), undefined);
+    assert.equal(attr(s, "studio.prompt.chars"), undefined);
+  }
+  assert.ok(!f.calls[0].init.body.includes("feedfacefeedface"));
+  assert.ok(!fs.readFileSync(file, "utf8").includes("feedfacefeedface"));
+  assert.equal(attr(sent, "gen_ai.usage.input_tokens"), 12, "other metadata stays");
+});
+
+test("OT-S3 a non-private call keeps the hash and length (both directions)", async () => {
+  const { tracerFromEnv } = await load();
+  const f = spy();
+  await tracerFromEnv(LF, { fetchImpl: f, now: Date.now }).record({ ...base({ promptSha: "feedfacefeedface", promptChars: 777 }), private: false });
+  const s = spanOf(JSON.parse(f.calls[0].init.body));
+  assert.equal(attr(s, "studio.prompt.sha256"), "feedfacefeedface");
+  assert.equal(attr(s, "studio.prompt.chars"), 777);
 });
