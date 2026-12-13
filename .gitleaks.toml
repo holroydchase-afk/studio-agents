@@ -1,0 +1,14 @@
+# False positives only. Found with gitleaks 8.21.2 (the CI pin); the check stays on for every other file.
+# CI scans every fetched branch, so fingerprints by commit id keep missing re-created commits; scope by path instead.
+# (Rule-scoped allowlists need gitleaks 8.22+; revisit when the pin moves.)
+title = "studio-agents gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Two test files with fake fixtures: the studio inbox scanner tests use bare '-----BEGIN ... PRIVATE KEY-----' header lines (no key body); the tracing tests use fixed fake marker strings named SECRET_PROMPT/SECRET_REPLY. Not keys."
+paths = [
+  '''studio-inbox/test/scan\.test\.ts''',
+  '''tests/otel-genai\.test\.mjs''',
+]
