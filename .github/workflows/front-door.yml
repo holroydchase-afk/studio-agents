@@ -36,6 +36,23 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
+      - name: Token for the private building-blocks repo
+        # building-blocks is private, so npm ci cannot fetch @holroyd/building-blocks anonymously. Mint a one-hour,
+        # single-repo installation token with the studio GitHub App (needs the App installed on building-blocks with
+        # Contents: read) and let git rewrite github.com URLs to use it. The token is masked and never written to a file.
+        working-directory: .
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          token=$(node --input-type=module -e '
+            import { mintInstallationToken } from "./tools/gh-app-token.mjs";
+            const r = await mintInstallationToken({ appId: process.env.APP_ID, privateKey: process.env.APP_PRIVATE_KEY, owner: "holroydchase-afk", repo: "building-blocks" });
+            process.stdout.write(typeof r === "string" ? r : r.token);
+          ')
+          echo "::add-mask::$token"
+          git config --global url."https://x-access-token:${token}@github.com/holroydchase-afk/building-blocks".insteadOf "ssh://git@github.com/holroydchase-afk/building-blocks"
+          git config --global --add url."https://x-access-token:${token}@github.com/holroydchase-afk/building-blocks".insteadOf "https://github.com/holroydchase-afk/building-blocks"
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
