@@ -8,4 +8,3 @@ bc8bec68551367178102f0689092ee5e66200039:studio-inbox/test/scan.test.ts:private-
 9a8d301840519db1dea6a2e394805bac252be1c7:tests/run-receipt-models.test.mjs:generic-api-key:181
 2d17170b96e4fb8a95cb195160651d208a46af3b:tests/run-receipt-models.test.mjs:generic-api-key:181
 # Dec 13: a fake marker string in the tracing test (SECRET_PROMPT = "PROMPT-MARKER-..."), flagged only because the variable name contains SECRET. Not a key; kept as a fixed value so the tests can search payloads for it.
-d9cedb8aff3e198f98473d1e2bff490ad05183be:tests/otel-genai.test.mjs:generic-api-key:37
