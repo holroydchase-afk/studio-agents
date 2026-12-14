@@ -23,6 +23,19 @@ Chase's ask (Dec 11, "Wire up Gemini, Qwen and Grok for agents"): agents call Ge
 - MC-13 No retries (the studio's no-bursts rule); one request per call.
 - MC-14 CLI: `node tools/model-call.mjs --plan|--run --model ALIAS (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--max-tokens N] [--max-usd N] [--provider P] [--out DIR]`. Exit 0 ok, 1 refused or failed, 2 usage, 3 key missing.
 
+## Tracing
+`tools/otel-genai.mjs` sends one OpenTelemetry GenAI span (OTLP/HTTP JSON) per model call that was really sent. Tests: OT-1..20, MT-1..13.
+- Env: `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ optional `LANGFUSE_HOST`, default `https://us.cloud.langfuse.com`, the US region) are their own opt-in. `OTEL_EXPORTER_OTLP_ENDPOINT` (+ `OTEL_EXPORTER_OTLP_HEADERS`; posts to `<endpoint>/v1/traces`) is used only with `STUDIO_TRACE=1`, because that variable is often set ambiently (OT-S2); with it, the endpoint wins over Langfuse, and a rejected endpoint yields no tracer rather than a fallback. No keys, no tracing, no extra request. Keys come only from the environment.
+- Endpoints (OT-S1): https only, except plain http to `localhost`, `127.0.0.1` and `[::1]`. No userinfo in the URL. Link-local, cloud-metadata (`169.254.x.x`, in any spelling), `fe80::/10` and v4-mapped IPv6 hosts are refused even over https. A refused host means no tracer and no request.
+- Metadata only by default: provider, model, token counts, cost, prompt length and a sha-256 prefix. A call made with `private: true` drops the hash and length too (OT-S3). Prompt and reply text go out only with `TRACE_CONTENT=1` and never for a private call; `callModel` does not even hand text to an injected tracer otherwise, and prints one stderr line (`TRACE_CONTENT=1, prompt and reply text are sent ...`, never the text or keys) when it does (OT-S4).
+- Vendor note: Langfuse Cloud's terms on training with submitted data are unconfirmed, so send synthetic or public text only until that is checked, and keep `TRACE_CONTENT` off for anything else.
+- `TRACE_FILE=path` also appends one JSON line per span (same content gate, no symlink following, written even when the exporter is down).
+- Breaker: 3 failed exports in a row stop all further exports for that tracer (the process, for the env tracer). Export timeout 3 s, redirects refused. `callModel` awaits `record()`, which never throws, and the result is identical with tracing on or off. A refusal before any send records nothing.
+- Scrub: provider keys, Langfuse keys, their Basic-auth value and OTEL header values are removed from span bodies, the trace file and `result.reason` (QA-R3).
+- `opts.tracer` (`{record(info)}`) overrides the env tracer, for tests and for callers that share one tracer.
+- `otel-genai.mjs` is loaded by URL beside `model-call.mjs` (so MC-14 still sees only `node:` imports); a copy of `model-call.mjs` without it runs untraced. Both are listed under `ignore` in `templates/manifest.json`.
+- `PRIVACY_NOTE` gained one sentence saying metadata goes to the collector when tracing is on.
+
 ## Out of scope (later)
 Slack bridge (separate spec), John's and Sam's access, Codex and Claude, switching `gemini-visual-pass` onto this tool.
 

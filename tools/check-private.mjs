@@ -37,6 +37,7 @@ const RULES = [
   ["GitHub token", /\bgh[pousr]_\w{20,}|\bgithub_pat_\w+/g],
   ["npm token", /\bnpm_\w{36}/g],
   ["API secret key", /\bsk-(?:ant-)?[\w-]{20,}/g],
+  ["Langfuse public key", /(?<![A-Za-z0-9])pk-lf-[\w-]{16,}/g],
   ["AWS access key", /\bAKIA[0-9A-Z]{16}\b/g],
   ["Slack token", /\bxox[baprs]-[\w-]+/g],
   ["private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],

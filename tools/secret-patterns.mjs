@@ -12,6 +12,7 @@ export const SECRET_LINE = [
   /gh[pousr]_[A-Za-z0-9]{30,}/,
   /github_pat_[A-Za-z0-9_]{20,}/,
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])pk-lf-[A-Za-z0-9_-]{16,}/,
   /(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}/,
   /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/,
   /(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
