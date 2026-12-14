@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "note": "The one place seats, model ids, families, labels and price ceilings live (D7). Override per run with STUDIO_ROSTER_OVERRIDE=<file>; never edit ids in code.",
+  "ceiling_usd_per_m": { "in": 1, "out": 5 },
+  "seats": {
+    "gemini": {
+      "family": "google",
+      "label": "by:gemini",
+      "prefer": ["google"],
+      "routes": { "google": { "model_id": "gemini-3.5-flash-lite", "verified": true } }
+    },
+    "gemini-hydrogen": {
+      "family": "google",
+      "label": "by:gemini-hydrogen",
+      "prefer": ["google"],
+      "routes": { "google": { "model_id": "gemini-4-hydrogen", "verified": true } }
+    },
+    "qwen": {
+      "family": "alibaba",
+      "label": "by:qwen",
+      "prefer": ["dashscope", "openrouter"],
+      "routes": {
+        "dashscope": { "model_id": "qwen3.8-27b", "verified": false },
+        "openrouter": { "model_id": "qwen/qwen3.8-27b", "verified": true }
+      }
+    },
+    "grok": {
+      "family": "xai",
+      "label": "by:grok",
+      "prefer": ["xai", "openrouter"],
+      "routes": {
+        "xai": { "model_id": "grok-4.7", "verified": false },
+        "openrouter": { "model_id": "x-ai/grok-4.7", "verified": true }
+      }
+    },
+    "claude": { "family": "anthropic", "label": "by:claude", "prefer": [], "routes": {} },
+    "codex": { "family": "openai", "label": "by:codex", "prefer": [], "routes": {} }
+  }
+}

@@ -343,6 +343,7 @@ check "DRV-94..95 + shipped defaults mvp-anthropic ship (host entry fetches and 
 check "LINT-1..10 studio ESLint gate (config, strict mode, react and react-native rules, local override, workflow; eslint cases skip without templates/lint/node_modules)" node --test "$root/tests/lint-config.test.mjs"
 check "CIT-1..10 shared CI template (check-actions-pinned, templates/ci, install-ci.sh, manifest, README gate list; fails until built)" node --test "$root/tests/ci-template.test.mjs"
 check "MC-1..14 model-call tool (aliases, routing by key, fixed hosts, key in header only, cost cap before call, plan, no retries, exit codes; fails until tools/model-call.mjs exists)" node --test "$root/tests/model-call.test.mjs"
+check "RP-1..8 roster preset (one shipped source for seats, ids, families, prices; override swaps the outbound model id; one-family card; leak guard)" node --test "$root/tests/roster-preset.test.mjs"
 check "OT-1..20 + MT-1..12 LLM observability (OTel GenAI spans, metadata-only default, content opt-in, breaker, trace file, no keys in payload, model-call result unchanged; fails until tools/otel-genai.mjs exists)" node --test "$root/tests/otel-genai.test.mjs" "$root/tests/model-call-trace.test.mjs"
 check "OT-S1..S4, S8 privacy-security fixes (https/localhost-only endpoints, no link-local or userinfo, STUDIO_TRACE gate, private drops hash and length, callModel gates content itself, Langfuse key shapes; fails until implemented)" node --test "$root/tests/secret-patterns-langfuse.test.mjs"
 

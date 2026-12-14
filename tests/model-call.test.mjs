@@ -762,10 +762,10 @@ test("MC-14 CLI --system and --provider are honoured (stub sees the forced host)
   assert.equal(new URL(stub.lines()[0].url).hostname, "openrouter.ai");
 });
 
-test("MC-14 the tool has no runtime dependency: it imports only node: builtins", () => {
+test("MC-14 the tool has no runtime dependency: it imports only node: builtins and the sibling roster module (D7)", () => {
   const src = fs.readFileSync(TOOL, "utf8");
   const specs = [...src.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
-  for (const s of specs) assert.ok(s.startsWith("node:"), `non-builtin import: ${s}`);
+  for (const s of specs) assert.ok(s.startsWith("node:") || s === "./roster-preset.mjs", `non-builtin import: ${s}`);
 });
 
 test("MC-14 the tool source never reads a base-url or logs a key variable (static)", () => {
