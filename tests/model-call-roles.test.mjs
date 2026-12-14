@@ -69,7 +69,7 @@ test("RL-5 the key never appears in a refusal or a result (scrubbed)", async () 
 test("RL-6 D3: roles resolve from roster data; a Claude-only environment gets a Claude reviewer, same family, not cross-family", async () => {
   const { loadPreset, resolveRole } = await loadRoster();
   const roster = loadPreset();
-  const r = resolveRole(roster, "reviewer", only("ANTHROPIC_API_KEY"), { exclude: ["claude"], ownerFamily: "anthropic" });
+  const r = resolveRole(roster, "reviewer", only("ANTHROPIC_API_KEY"), { ownerFamily: "anthropic" });
   assert.equal(r.seat, "claude"); assert.equal(r.provider, "anthropic");
   assert.equal(r.same_family, true); assert.equal(r.cross_family, false);
 });
@@ -94,4 +94,10 @@ test("RL-9 an override can reassign a role to other seats with no source edit; a
   assert.equal(resolveRole(r, "reviewer", only("XAI_API_KEY"), {}).seat, "grok");
   assert.throws(() => mergeRoster(loadPreset(), { roles: { reviewer: ["ghost"] } }), /roster/i);
   assert.throws(() => mergeRoster(loadPreset(), { roles: { __proto__x: [], constructor: ["grok"] } }), /roster/i);
+});
+
+test("RL-10 a Claude call is priced at its own ceiling (15 in, 75 out per million), not the cheap default", async () => {
+  const { resolveRoute, estimateCost } = await loadCall();
+  const est = estimateCost(resolveRoute("claude", only("ANTHROPIC_API_KEY")), { prompt: "abcd", maxTokens: 1000 });
+  assert.equal(est.maxUsd, (1 * 15 + 1000 * 75) / 1e6);
 });

@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync, mkdirSync, lstatSync, constants as fsc } f
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadRoster } from "./roster-preset.mjs";
+import { loadRoster, KEY_ENVS } from "./roster-preset.mjs";
 
 export const DEFAULT_MAX_TOKENS = 1024;
 export const DEFAULT_MAX_USD = 0.05;
@@ -22,11 +22,13 @@ const PROVIDERS = {
   openrouter: { keyEnv: "OPENROUTER_API_KEY", host: "openrouter.ai", free: false },
   dashscope: { keyEnv: "DASHSCOPE_API_KEY", host: "dashscope-intl.aliyuncs.com", free: false },
   xai: { keyEnv: "XAI_API_KEY", host: "api.x.ai", free: false },
+  anthropic: { keyEnv: "ANTHROPIC_API_KEY", host: "api.anthropic.com", free: false },
 };
 const CHAT_URL = {
   openrouter: "https://openrouter.ai/api/v1/chat/completions",
   dashscope: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
   xai: "https://api.x.ai/v1/chat/completions",
+  anthropic: "https://api.anthropic.com/v1/messages",
 };
 const labelsOf = (roster) => Object.fromEntries(Object.entries(roster.seats).map(([k, v]) => [k, v.label]));
 // Whether a seat can be called through a provider route at all (claude/codex seats carry no routes).
@@ -62,15 +64,17 @@ function envTracer(otel, env, fetchImpl, now) {
 }
 
 const keyOf = (env, name) => String(env?.[name] ?? "").trim();
+// The variable that holds a provider's key: the first set one of its list, else its main name (so a refusal names the main one).
+const keyEnvFor = (p, env) => (KEY_ENVS[p] ?? [PROVIDERS[p].keyEnv]).find((n) => keyOf(env, n) !== "") ?? PROVIDERS[p].keyEnv;
 const refuse = (reason, exit) => ({ ok: false, status: "not-run", reason, exit });
 
 // requireKey:false is for --plan, which must work before any key exists.
 export function resolveRoute(alias, env = {}, { provider, requireKey = true } = {}) {
-  if (provider !== undefined && !Object.hasOwn(PROVIDERS, provider)) return refuse("unknown --provider; use google, openrouter, dashscope or xai", 2);
+  if (provider !== undefined && !Object.hasOwn(PROVIDERS, provider)) return refuse("unknown --provider; use google, openrouter, dashscope, xai or anthropic", 2);
   let roster;
   try { roster = loadRoster(env); } catch (e) { return refuse(`roster override refused: ${e.message}`, 2); }
   const seats = Object.fromEntries(callable(roster));
-  let chosen, model, verified;
+  let chosen, model, verified, routeCeiling;
   if (typeof alias === "string" && Object.hasOwn(seats, alias)) {
     const table = seats[alias].routes;
     if (provider !== undefined) {
@@ -78,9 +82,9 @@ export function resolveRoute(alias, env = {}, { provider, requireKey = true } = 
       chosen = provider;
     } else {
       const prefer = seats[alias].prefer.filter((p) => Object.hasOwn(table, p));
-      chosen = prefer.find((p) => keyOf(env, PROVIDERS[p].keyEnv)) ?? prefer.at(-1) ?? Object.keys(table)[0];
+      chosen = prefer.find((p) => keyOf(env, keyEnvFor(p, env))) ?? (seats[alias].home ?? prefer.at(-1)) ?? Object.keys(table)[0];
     }
-    ({ model_id: model, verified } = table[chosen]);
+    ({ model_id: model, verified, ceiling_usd_per_m: routeCeiling } = table[chosen]);
   } else if (typeof alias === "string" && alias.includes(":")) {
     const i = alias.indexOf(":");
     const p = alias.slice(0, i), m = alias.slice(i + 1);
@@ -94,10 +98,11 @@ export function resolveRoute(alias, env = {}, { provider, requireKey = true } = 
   } else {
     return refuse("unknown model; use gemini, qwen, grok or provider:model", 2);
   }
-  const { keyEnv, host, free } = PROVIDERS[chosen];
+  const { host, free } = PROVIDERS[chosen];
+  const keyEnv = keyEnvFor(chosen, env);
   const keySet = keyOf(env, keyEnv) !== "";
   if (requireKey && !keySet) return refuse(`${keyEnv} not set`, 3);
-  return { ok: true, provider: chosen, model, keyEnv, host, free, verified, keySet, ceiling: roster.ceiling_usd_per_m };
+  return { ok: true, provider: chosen, model, keyEnv, host, free, verified, keySet, ceiling: routeCeiling ?? roster.ceiling_usd_per_m };
 }
 
 export function buildRequest(route, { prompt, system, maxTokens = DEFAULT_MAX_TOKENS, env = {} } = {}) {
@@ -111,6 +116,11 @@ export function buildRequest(route, { prompt, system, maxTokens = DEFAULT_MAX_TO
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
     };
+  }
+  if (route.provider === "anthropic") {
+    const body = { model: route.model, max_tokens: maxTokens, messages: [{ role: "user", content: prompt }] };
+    if (system) body.system = system;
+    return { url: CHAT_URL.anthropic, method: "POST", headers: { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify(body) };
   }
   const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: prompt }];
   const body = { model: route.model, messages, max_tokens: maxTokens };
@@ -142,6 +152,12 @@ export function parseResponse(provider, json) {
     const finishReason = typeof fr === "string" && /^[A-Z_]{1,40}$/.test(fr) ? fr : null;
     return { text, usage: { input: num(u?.promptTokenCount), output: num(u?.candidatesTokenCount), total: num(u?.totalTokenCount) }, cost_usd: null, blocked, finishReason };
   }
+  if (provider === "anthropic") {
+    const text = Array.isArray(json?.content) ? json.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("") : "";
+    const u = json?.usage;
+    const input = num(u?.input_tokens), output = num(u?.output_tokens);
+    return { text, usage: { input, output, total: input === null || output === null ? null : input + output }, cost_usd: null, blocked: null, finishReason: json?.stop_reason === "max_tokens" ? "MAX_TOKENS" : null };
+  }
   const c = json?.choices?.[0]?.message?.content;
   const u = json?.usage;
   return { text: typeof c === "string" ? c : "", usage: { input: num(u?.prompt_tokens), output: num(u?.completion_tokens), total: num(u?.total_tokens) }, cost_usd: num(u?.cost), blocked: null, finishReason: null };
@@ -155,7 +171,7 @@ export async function callModel({
   hardMaxUsd = HARD_MAX_USD, // PRG-12: only the Gemini review tools pass a higher ceiling; every other caller keeps $0.50
 } = {}) {
   const otel = await loadOtel();
-  const secrets = [...Object.values(PROVIDERS).map((p) => keyOf(env, p.keyEnv)).filter(Boolean), ...(otel ? otel.tracingSecrets(env) : [])];
+  const secrets = [...Object.values(KEY_ENVS).flat().map((n) => keyOf(env, n)).filter(Boolean), ...(otel ? otel.tracingSecrets(env) : [])];
   const scrub = (s) => secrets.reduce((acc, k) => acc.split(k).join("[key]"), String(s));
   let meta = {};
   const record = (result) => {
@@ -245,7 +261,7 @@ export async function callModel({
 }
 
 function usage(msg) {
-  process.stderr.write(`${msg}\nusage: node tools/model-call.mjs --plan|--run --model gemini|qwen|grok|provider:model (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--max-tokens N] [--max-usd N] [--provider google|openrouter|dashscope|xai] [--out DIR]\n`);
+  process.stderr.write(`${msg}\nusage: node tools/model-call.mjs --plan|--run --model gemini|qwen|grok|provider:model (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--max-tokens N] [--max-usd N] [--provider google|openrouter|dashscope|xai|anthropic] [--out DIR]\n`);
   process.exit(2);
 }
 

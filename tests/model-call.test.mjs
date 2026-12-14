@@ -74,7 +74,7 @@ const withStub = (dir, mode) => {
 test("MC-1 aliases gemini, qwen, grok resolve; anything else is refused with exit 2", async () => {
   const { resolveRoute } = await load();
   for (const a of ["gemini", "qwen", "grok"]) assert.equal(resolveRoute(a, ALL, {}).ok, true, a);
-  for (const bad of ["gpt", "", "GROK-4", "gemini-pro", "claude", "../etc", undefined]) {
+  for (const bad of ["gpt", "", "GROK-4", "gemini-pro", "../etc", undefined]) {
     const r = resolveRoute(bad, ALL, {});
     assert.equal(r.ok, false, String(bad));
     assert.equal(r.exit, 2, String(bad));
@@ -107,12 +107,14 @@ test("MC-1 CLI unknown alias exits 2 and names the allowed aliases", () => {
 });
 
 // ---------------------------------------------------------------- MC-2 routing
-test("MC-2 gemini is Google native with GEMINI_API_KEY; an OpenRouter key alone does not stand in for it", async () => {
+test("MC-2 gemini is Google native with GEMINI_API_KEY; an OpenRouter key alone stands in for it (model agnostic, Dec 14)", async () => {
   const { resolveRoute } = await load();
   const r = resolveRoute("gemini", only("GEMINI_API_KEY"), {});
   assert.equal(r.provider, "google");
   assert.equal(r.keyEnv, "GEMINI_API_KEY");
-  const none = resolveRoute("gemini", only("OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "XAI_API_KEY"), {});
+  const viaOr = resolveRoute("gemini", only("OPENROUTER_API_KEY"), {});
+  assert.equal(viaOr.provider, "openrouter");
+  const none = resolveRoute("gemini", only("DASHSCOPE_API_KEY", "XAI_API_KEY"), {});
   assert.equal(none.ok, false);
   assert.equal(none.exit, 3);
   assert.equal(none.reason, "GEMINI_API_KEY not set");
