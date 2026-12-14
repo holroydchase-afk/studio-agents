@@ -53,6 +53,8 @@ jobs:
           echo "::add-mask::$token"
           git config --global url."https://x-access-token:${token}@github.com/holroydchase-afk/building-blocks".insteadOf "ssh://git@github.com/holroydchase-afk/building-blocks"
           git config --global --add url."https://x-access-token:${token}@github.com/holroydchase-afk/building-blocks".insteadOf "https://github.com/holroydchase-afk/building-blocks"
+          echo "building-blocks API status with the token: $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" https://api.github.com/repos/holroydchase-afk/building-blocks)"
+          git ls-remote https://github.com/holroydchase-afk/building-blocks.git HEAD >/dev/null && echo "git ls-remote through the rewrite: reachable" || echo "git ls-remote through the rewrite: NOT reachable"
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
