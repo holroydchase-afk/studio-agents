@@ -187,3 +187,34 @@ test("PS-R6 docs/agent-harness.md names the runner path consistently: tools/ in 
   const p = spawnSync("node", [toolPath], { encoding: "utf8", env: { PATH: process.env.PATH } });
   assert.match(p.stderr, /agent-runner\.mjs/);
 });
+
+// D1 (one-key audit, Dec 14): a user with only a Claude key can run the standalone runner; the sandbox host still refuses the ambient key.
+test("D1-1 standalone: config.standalone true lets api_key_env be ANTHROPIC_API_KEY (CLI only), and the request is made", () => {
+  const r = run({ config: { api_key_env: "ANTHROPIC_API_KEY", standalone: true }, env: { ANTHROPIC_API_KEY: KEY } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.requests.length > 0, "a request was made");
+});
+
+test("D1-2 without standalone the ambient Anthropic key is still refused, and the message says why", () => {
+  const r = run({ config: { api_key_env: "ANTHROPIC_API_KEY" }, env: { ANTHROPIC_API_KEY: KEY } });
+  assert.equal(r.status, 2); assert.deepEqual(r.requests, []);
+  assert.match(r.stderr, /rejected ambient key in sandbox host/i);
+  assert.equal(r.stderr.includes(KEY), false);
+});
+
+test("D1-3 standalone must be exactly true, and it never widens the key rules for other names", () => {
+  for (const standalone of ["true", 1, "yes"]) {
+    const r = run({ config: { api_key_env: "ANTHROPIC_API_KEY", standalone }, env: { ANTHROPIC_API_KEY: KEY } });
+    assert.equal(r.status, 2, String(standalone)); assert.deepEqual(r.requests, []);
+  }
+  const bad = run({ config: { api_key_env: "GITHUB_TOKEN", standalone: true }, env: { GITHUB_TOKEN: KEY } });
+  assert.equal(bad.status, 2);
+});
+
+test("D1-4 the stage and pipeline paths (the sandbox host's) refuse the ambient key even when standalone is set", async () => {
+  const { loadStageConfig } = await import("../tools/agent-runner.mjs");
+  assert.equal(typeof loadStageConfig, "function");
+  const src = (await import("node:fs")).readFileSync(new URL("../tools/agent-runner.mjs", import.meta.url), "utf8");
+  assert.match(src, /checkConfig\(config, prices, \{ standalone: true \}\)/, "only the CLI main passes standalone");
+  assert.equal((src.match(/standalone: true/g) ?? []).length, 1, "no other path passes it");
+});
