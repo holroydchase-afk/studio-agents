@@ -9,13 +9,13 @@ import { readFileSync, writeFileSync, mkdirSync, lstatSync, constants as fsc } f
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { loadRoster } from "./roster-preset.mjs";
 
 export const DEFAULT_MAX_TOKENS = 1024;
 export const DEFAULT_MAX_USD = 0.05;
 export const HARD_MAX_USD = 0.5;
 export const DEFAULT_TIMEOUT_MS = 60_000;
-const USD_IN_PER_M = 1; // ceiling rates for every paid route, not quotes: the cap only needs to be on the safe side
-const USD_OUT_PER_M = 5;
+// Seats, model ids, labels and the price ceilings live in hosts/roster.preset.json (D7), not in this file.
 
 const PROVIDERS = {
   google: { keyEnv: "GEMINI_API_KEY", host: "generativelanguage.googleapis.com", free: true },
@@ -28,16 +28,9 @@ const CHAT_URL = {
   dashscope: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
   xai: "https://api.x.ai/v1/chat/completions",
 };
-// alias -> provider -> default model id. verified is false where no key has ever been used against that id.
-const ALIASES = {
-  gemini: { google: { model: "gemini-3.5-flash-lite", verified: true } },
-  // PRG-1/PRG-10: id seen via models.list on Dec 12; run live through generateContent on 2026-12-13 (free tier), so verified.
-  "gemini-hydrogen": { google: { model: "gemini-4-hydrogen", verified: true } },
-  qwen: { dashscope: { model: "qwen3.8-27b", verified: false }, openrouter: { model: "qwen/qwen3.8-27b", verified: true } },
-  grok: { xai: { model: "grok-4.7", verified: false }, openrouter: { model: "x-ai/grok-4.7", verified: true } },
-};
-const PREFER = { gemini: ["google"], "gemini-hydrogen": ["google"], qwen: ["dashscope", "openrouter"], grok: ["xai", "openrouter"] };
-const LABELS = { gemini: "by:gemini", qwen: "by:qwen", grok: "by:grok", claude: "by:claude", codex: "by:codex" };
+const labelsOf = (roster) => Object.fromEntries(Object.entries(roster.seats).map(([k, v]) => [k, v.label]));
+// Whether a seat can be called through a provider route at all (claude/codex seats carry no routes).
+const callable = (roster) => Object.entries(roster.seats).filter(([, v]) => Object.keys(v.routes).length > 0);
 const MAX_REPLY_BYTES = 1_000_000;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
@@ -46,7 +39,10 @@ export const PRIVACY_NOTE =
   "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content. " +
   "If tracing is on (LANGFUSE_* keys, or OTEL_EXPORTER_OTLP_* with STUDIO_TRACE=1), call metadata (model, token counts, cost, prompt length and hash) also goes to that collector, never for a private call's hash or length; text only with TRACE_CONTENT=1.";
 
-export const byLabel = (alias) => (typeof alias === "string" && Object.hasOwn(LABELS, alias) ? LABELS[alias] : null);
+export const byLabel = (alias) => {
+  const l = labelsOf(loadRoster({}));
+  return typeof alias === "string" && Object.hasOwn(l, alias) && ["gemini", "qwen", "grok", "claude", "codex"].includes(alias) ? l[alias] : null;
+};
 
 // The sibling tracer is loaded lazily and by URL, so the tool still has no import beyond node: builtins and a repo
 // without otel-genai.mjs next to it simply runs untraced.
@@ -71,24 +67,28 @@ const refuse = (reason, exit) => ({ ok: false, status: "not-run", reason, exit }
 // requireKey:false is for --plan, which must work before any key exists.
 export function resolveRoute(alias, env = {}, { provider, requireKey = true } = {}) {
   if (provider !== undefined && !Object.hasOwn(PROVIDERS, provider)) return refuse("unknown --provider; use google, openrouter, dashscope or xai", 2);
+  let roster;
+  try { roster = loadRoster(env); } catch (e) { return refuse(`roster override refused: ${e.message}`, 2); }
+  const seats = Object.fromEntries(callable(roster));
   let chosen, model, verified;
-  if (typeof alias === "string" && Object.hasOwn(ALIASES, alias)) {
-    const table = ALIASES[alias];
+  if (typeof alias === "string" && Object.hasOwn(seats, alias)) {
+    const table = seats[alias].routes;
     if (provider !== undefined) {
       if (!Object.hasOwn(table, provider)) return refuse(`--provider ${provider} has no route for ${alias}`, 2);
       chosen = provider;
     } else {
-      chosen = PREFER[alias].find((p) => keyOf(env, PROVIDERS[p].keyEnv)) ?? PREFER[alias].at(-1);
+      const prefer = seats[alias].prefer.filter((p) => Object.hasOwn(table, p));
+      chosen = prefer.find((p) => keyOf(env, PROVIDERS[p].keyEnv)) ?? prefer.at(-1) ?? Object.keys(table)[0];
     }
-    ({ model, verified } = table[chosen]);
+    ({ model_id: model, verified } = table[chosen]);
   } else if (typeof alias === "string" && alias.includes(":")) {
     const i = alias.indexOf(":");
     const p = alias.slice(0, i), m = alias.slice(i + 1);
     if (!Object.hasOwn(PROVIDERS, p)) return refuse("unknown provider in model; use gemini, qwen, grok or provider:model", 2);
     if (!MODEL_ID.test(m) || m.includes("..")) return refuse("bad model id after the provider", 2);
     if (provider !== undefined && provider !== p) return refuse("--provider disagrees with the provider in --model", 2);
-    // PS-R1a/R2: a raw id must be one of the priced defaults (exact, case-sensitive) so the cost cap stays honest.
-    const known = Object.values(ALIASES).some((t) => t[p]?.model === m);
+    // PS-R1a/R2: a raw id must be one of the priced roster ids (exact, case-sensitive) so the cost cap stays honest.
+    const known = Object.values(seats).some((t) => t.routes[p]?.model_id === m);
     if (!known) return refuse(`${p}:${m} is not a priced model id; use an alias (gemini, qwen, grok) or a listed default id`, 2);
     chosen = p; model = m; verified = true;
   } else {
@@ -97,7 +97,7 @@ export function resolveRoute(alias, env = {}, { provider, requireKey = true } = 
   const { keyEnv, host, free } = PROVIDERS[chosen];
   const keySet = keyOf(env, keyEnv) !== "";
   if (requireKey && !keySet) return refuse(`${keyEnv} not set`, 3);
-  return { ok: true, provider: chosen, model, keyEnv, host, free, verified, keySet };
+  return { ok: true, provider: chosen, model, keyEnv, host, free, verified, keySet, ceiling: roster.ceiling_usd_per_m };
 }
 
 export function buildRequest(route, { prompt, system, maxTokens = DEFAULT_MAX_TOKENS, env = {} } = {}) {
@@ -125,7 +125,8 @@ export function estimateCost(route, { prompt = "", system = "", maxTokens = DEFA
   const inputTokens = Math.ceil((text.length - wide.length) / 4 + Buffer.byteLength(wide) / 3);
   const outputTokens = maxTokens;
   const free = route.free === true;
-  const maxUsd = free ? 0 : (inputTokens * USD_IN_PER_M + outputTokens * USD_OUT_PER_M) / 1e6;
+  const rate = route.ceiling ?? loadRoster({}).ceiling_usd_per_m;
+  const maxUsd = free ? 0 : (inputTokens * rate.in + outputTokens * rate.out) / 1e6;
   return { inputTokens, outputTokens, maxUsd, free };
 }
 
