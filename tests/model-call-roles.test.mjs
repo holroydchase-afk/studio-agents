@@ -101,3 +101,33 @@ test("RL-10 a Claude call is priced at its own ceiling (15 in, 75 out per millio
   const est = estimateCost(resolveRoute("claude", only("ANTHROPIC_API_KEY")), { prompt: "abcd", maxTokens: 1000 });
   assert.equal(est.maxUsd, (1 * 15 + 1000 * 75) / 1e6);
 });
+
+test("RL-11 QA-R1 a raw anthropic:id is priced at the Claude route's ceiling, same as the alias", async () => {
+  const { resolveRoute, estimateCost } = await loadCall();
+  const env = only("ANTHROPIC_API_KEY");
+  const a = estimateCost(resolveRoute("claude", env), { prompt: "x".repeat(4000), maxTokens: 4096 });
+  const raw = estimateCost(resolveRoute("anthropic:claude-sonnet-5-5", env), { prompt: "x".repeat(4000), maxTokens: 4096 });
+  assert.equal(raw.maxUsd, a.maxUsd);
+});
+
+test("RL-12 QA-R2 the OpenRouter Claude route carries the same ceiling, so the fallback is not under-priced", async () => {
+  const { resolveRoute, estimateCost } = await loadCall();
+  const direct = estimateCost(resolveRoute("claude", only("ANTHROPIC_API_KEY")), { prompt: "abcd", maxTokens: 1000 });
+  const viaOr = estimateCost(resolveRoute("claude", only("OPENROUTER_API_KEY")), { prompt: "abcd", maxTokens: 1000 });
+  assert.equal(viaOr.maxUsd, direct.maxUsd);
+  const raw = estimateCost(resolveRoute("openrouter:anthropic/claude-sonnet-5.5", only("OPENROUTER_API_KEY")), { prompt: "abcd", maxTokens: 1000 });
+  assert.equal(raw.maxUsd, direct.maxUsd);
+});
+
+test("RL-13 QA-R3 no owner family given (undefined, null or empty) means no cross-family claim", async () => {
+  const { loadPreset, resolveRole } = await loadRoster();
+  for (const ownerFamily of [undefined, null, ""]) {
+    const r = resolveRole(loadPreset(), "reviewer", only("ANTHROPIC_API_KEY", "GEMINI_API_KEY"), { ownerFamily });
+    assert.equal(r.cross_family, false, String(ownerFamily)); assert.equal(r.same_family, false, String(ownerFamily));
+  }
+});
+
+test("RL-14 QA-R4 the privacy note and usage name every host a call can reach, including api.anthropic.com", async () => {
+  const { PRIVACY_NOTE } = await loadCall();
+  for (const h of ["generativelanguage.googleapis.com", "openrouter.ai", "dashscope-intl.aliyuncs.com", "api.x.ai", "api.anthropic.com"]) assert.ok(PRIVACY_NOTE.includes(h), h);
+});
