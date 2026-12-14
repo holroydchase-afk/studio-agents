@@ -88,7 +88,7 @@ function checkConfig(config, prices, { standalone = false } = {}) {
   if (/\s/.test(config.provider)) bad("config.provider must be one token");
   if (!["open", "closed-api"].includes(config.weights)) bad("config.weights must be open or closed-api");
   if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(config.api_key_env)) bad("config.api_key_env must be the NAME of an environment variable ending in _API_KEY");
-  if (config.api_key_env === "ANTHROPIC_API_KEY" && !standalone) bad("rejected ambient key in sandbox host: config.api_key_env must not be ANTHROPIC_API_KEY (other tools on a machine read that name); use a dedicated name such as ANTHROPIC_MVP_API_KEY, or run the CLI with \"standalone\": true in your own config to use your own Claude key");
+  if (config.api_key_env === "ANTHROPIC_API_KEY" && !standalone) bad("rejected ambient key in sandbox host: config.api_key_env must not be ANTHROPIC_API_KEY (other tools on a machine read that name); use a dedicated name such as ANTHROPIC_MVP_API_KEY, or run the CLI with \"standalone\": true in your own config to use your own key");
   if (config.protocol !== undefined && !knownProtocol(config.protocol)) bad(`config.protocol must be one of: ${protocolNames()}`);
   if (config.max_tokens !== undefined && (!Number.isInteger(config.max_tokens) || config.max_tokens < 1)) bad("config.max_tokens must be a positive whole number");
   checkBaseUrl(config.base_url);
