@@ -116,7 +116,8 @@ export function resolveRole(roster, role, env = {}, { ownerFamily } = {}) {
   if (typeof role !== "string" || !Object.hasOwn(roster.roles ?? {}, role)) bad(`unknown role ${role}`);
   const usable = roster.roles[role].map((name) => ({ name, seat: roster.seats[name], provider: seatProvider(roster.seats[name], env) })).filter((c) => c.provider);
   if (usable.length === 0) return { absent: true, role };
-  const pick = (ownerFamily && usable.find((c) => c.seat.family !== ownerFamily)) || usable[0];
-  const same = ownerFamily !== undefined && pick.seat.family === ownerFamily;
-  return { role, seat: pick.name, provider: pick.provider, family: pick.seat.family, same_family: same, cross_family: ownerFamily !== undefined && !same };
+  const has = typeof ownerFamily === "string" && ownerFamily !== "";
+  const pick = (has && usable.find((c) => c.seat.family !== ownerFamily)) || usable[0];
+  const same = has && pick.seat.family === ownerFamily;
+  return { role, seat: pick.name, provider: pick.provider, family: pick.seat.family, same_family: same, cross_family: has && !same };
 }

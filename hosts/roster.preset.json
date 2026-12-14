@@ -98,7 +98,11 @@
         },
         "openrouter": {
           "model_id": "anthropic/claude-sonnet-5.5",
-          "verified": true
+          "verified": true,
+          "ceiling_usd_per_m": {
+            "in": 15,
+            "out": 75
+          }
         }
       },
       "home": "anthropic"

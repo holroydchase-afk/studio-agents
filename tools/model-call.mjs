@@ -37,7 +37,7 @@ const MAX_REPLY_BYTES = 1_000_000;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 export const PRIVACY_NOTE =
-  "Privacy: the prompt leaves this machine and goes to the host named in the plan (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com or api.x.ai). " +
+  "Privacy: the prompt leaves this machine and goes to the host named in the plan (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com, api.x.ai or api.anthropic.com). " +
   "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content. " +
   "If tracing is on (LANGFUSE_* keys, or OTEL_EXPORTER_OTLP_* with STUDIO_TRACE=1), call metadata (model, token counts, cost, prompt length and hash) also goes to that collector, never for a private call's hash or length; text only with TRACE_CONTENT=1.";
 
@@ -92,9 +92,10 @@ export function resolveRoute(alias, env = {}, { provider, requireKey = true } = 
     if (!MODEL_ID.test(m) || m.includes("..")) return refuse("bad model id after the provider", 2);
     if (provider !== undefined && provider !== p) return refuse("--provider disagrees with the provider in --model", 2);
     // PS-R1a/R2: a raw id must be one of the priced roster ids (exact, case-sensitive) so the cost cap stays honest.
-    const known = Object.values(seats).some((t) => t.routes[p]?.model_id === m);
+    const hit = Object.values(seats).map((t) => t.routes[p]).find((r) => r?.model_id === m);
+    const known = hit !== undefined;
     if (!known) return refuse(`${p}:${m} is not a priced model id; use an alias (gemini, qwen, grok) or a listed default id`, 2);
-    chosen = p; model = m; verified = true;
+    chosen = p; model = m; verified = true; routeCeiling = hit.ceiling_usd_per_m;
   } else {
     return refuse("unknown model; use gemini, qwen, grok or provider:model", 2);
   }
