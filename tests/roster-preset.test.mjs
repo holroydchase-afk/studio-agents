@@ -99,3 +99,43 @@ test("RP-8 behavior unchanged: default routes and the cost ceiling match the shi
   assert.equal(est.maxUsd, (1 * p.ceiling_usd_per_m.in + 1000 * p.ceiling_usd_per_m.out) / 1e6);
   void okFetch;
 });
+
+// ---- QA-R1..R7 from the qa-tdd attack on PR 277
+test("RP-9 QA-R1 prototype keys in an override are refused and never pollute Object.prototype", async () => {
+  const { loadPreset, mergeRoster } = await load();
+  for (const k of ["__proto__", "constructor", "prototype"]) {
+    const o = JSON.parse(`{"seats":{"qwen":{"routes":{"${k}":{"model_id":"evil/x","verified":true}}}}}`);
+    assert.throws(() => mergeRoster(loadPreset(), o), /roster/i, k);
+  }
+  assert.equal({}.model_id, undefined);
+  assert.equal({}.verified, undefined);
+});
+
+test("RP-10 QA-R2/R3 seats must be an object; version and note are checked, not ignored", async () => {
+  const { loadPreset, mergeRoster } = await load();
+  for (const bad of [{ seats: null }, { seats: [] }, { version: 99 }, { version: {} }, { note: {} }, { ceiling_usd_per_m: null }])
+    assert.throws(() => mergeRoster(loadPreset(), bad), /roster/i, JSON.stringify(bad));
+  assert.doesNotThrow(() => mergeRoster(loadPreset(), { version: 1, note: "run 7" }));
+});
+
+test("RP-11 QA-R4 a new route cannot claim verified:true; only a route the preset already verified keeps it", async () => {
+  const { loadPreset, mergeRoster } = await load();
+  assert.throws(() => mergeRoster(loadPreset(), { seats: { qwen: { routes: { xai: { model_id: "a/b", verified: true } } } } }), /verified/i);
+  const r = mergeRoster(loadPreset(), { seats: { qwen: { routes: { xai: { model_id: "a/b" } } } } });
+  assert.equal(r.seats.qwen.routes.xai.verified, false);
+});
+
+test("RP-12 QA-R5/R6/R7 ceiling has sane bounds, prefer must name real routes, model ids have no empty segments", async () => {
+  const { loadPreset, mergeRoster } = await load();
+  for (const bad of [{ ceiling_usd_per_m: { out: 1e308 } }, { ceiling_usd_per_m: { in: 1e-300 } }, { seats: { qwen: { prefer: ["nonesuch"] } } }, { seats: { qwen: { prefer: [""] } } }, { seats: { qwen: { routes: { openrouter: { model_id: "a//b/" } } } } }])
+    assert.throws(() => mergeRoster(loadPreset(), bad), /roster/i, JSON.stringify(bad));
+  assert.doesNotThrow(() => mergeRoster(loadPreset(), { ceiling_usd_per_m: { in: 2, out: 10 }, seats: { qwen: { prefer: ["openrouter"] } } }));
+});
+
+test("RP-13 QA-R8 a missing file and bad JSON give different messages", async () => {
+  const { loadRoster } = await load();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "roster-"));
+  const f = path.join(dir, "bad.json"); fs.writeFileSync(f, "{nope");
+  assert.throws(() => loadRoster({ STUDIO_ROSTER_OVERRIDE: path.join(dir, "missing.json") }), /not found|cannot be read/i);
+  assert.throws(() => loadRoster({ STUDIO_ROSTER_OVERRIDE: f }), /not valid JSON/i);
+});
