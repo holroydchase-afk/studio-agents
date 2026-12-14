@@ -211,10 +211,12 @@ test("D1-3 standalone must be exactly true, and it never widens the key rules fo
   assert.equal(bad.status, 2);
 });
 
-test("D1-4 the stage and pipeline paths (the sandbox host's) refuse the ambient key even when standalone is set", async () => {
-  const { loadStageConfig } = await import("../tools/agent-runner.mjs");
-  assert.equal(typeof loadStageConfig, "function");
+test("D1-4 the stage and pipeline paths (the sandbox host's) never pass standalone, so they refuse the ambient key even when config.standalone is set", async () => {
   const src = (await import("node:fs")).readFileSync(new URL("../tools/agent-runner.mjs", import.meta.url), "utf8");
-  assert.match(src, /checkConfig\(config, prices, \{ standalone: true \}\)/, "only the CLI main passes standalone");
-  assert.equal((src.match(/standalone: true/g) ?? []).length, 1, "no other path passes it");
+  const stageCall = src.split("\n").find((l) => l.includes("runAgent({ config: flatConfig(sc, stage)"));
+  assert.ok(stageCall, "found the stage call");
+  assert.doesNotMatch(stageCall, /standalone/);
+  assert.doesNotMatch(src.split("\n").find((l) => l.includes("checkConfig(flatConfig(sc, name)")) ?? "", /standalone/);
+  const mainCall = src.split("\n").find((l) => l.includes("const result = await runAgent({ config, prices, task"));
+  assert.match(mainCall, /standalone: config\.standalone === true/);
 });

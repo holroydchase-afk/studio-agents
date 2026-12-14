@@ -9,7 +9,7 @@
 //   error (no call made).
 //
 // Privacy: base_url must be https with no credentials and a real DNS host (no IP literal, localhost, .local or
-//   private host); api_key_env must be a *_API_KEY name and never ANTHROPIC_API_KEY; the provider host and the env var
+//   private host); api_key_env must be a *_API_KEY name and never ANTHROPIC_API_KEY unless the CLI config says "standalone": true (D1; the stage and pipeline paths never honour it); the provider host and the env var
 //   NAME (never the key) are printed to stderr before the first request; redirects are refused; each request times out
 //   (config.timeout_ms, default 120000). --out inside a git work tree is refused unless --allow-repo-out, which writes
 //   a .gitignore of "*" into --out.
@@ -77,7 +77,7 @@ function checkBaseUrl(raw) {
   return u.hostname;
 }
 
-function checkConfig(config, prices) {
+function checkConfig(config, prices, { standalone = false } = {}) {
   if (!config || typeof config !== "object") bad("config must be a JSON object");
   if ("api_key" in config) bad("config has an api_key field: put the NAME of an env var in api_key_env instead");
   const str = (k) => { if (typeof config[k] !== "string" || !config[k].trim()) bad(`config.${k} is required (a non-empty string)`); };
@@ -88,7 +88,7 @@ function checkConfig(config, prices) {
   if (/\s/.test(config.provider)) bad("config.provider must be one token");
   if (!["open", "closed-api"].includes(config.weights)) bad("config.weights must be open or closed-api");
   if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(config.api_key_env)) bad("config.api_key_env must be the NAME of an environment variable ending in _API_KEY");
-  if (config.api_key_env === "ANTHROPIC_API_KEY") bad("config.api_key_env must not be ANTHROPIC_API_KEY (other tools on a machine read that name): use a dedicated name such as ANTHROPIC_MVP_API_KEY");
+  if (config.api_key_env === "ANTHROPIC_API_KEY" && !standalone) bad("rejected ambient key in sandbox host: config.api_key_env must not be ANTHROPIC_API_KEY (other tools on a machine read that name); use a dedicated name such as ANTHROPIC_MVP_API_KEY, or run the CLI with \"standalone\": true in your own config to use your own Claude key");
   if (config.protocol !== undefined && !knownProtocol(config.protocol)) bad(`config.protocol must be one of: ${protocolNames()}`);
   if (config.max_tokens !== undefined && (!Number.isInteger(config.max_tokens) || config.max_tokens < 1)) bad("config.max_tokens must be a positive whole number");
   checkBaseUrl(config.base_url);
@@ -225,8 +225,8 @@ export function costMicro(input, output, price) {
 // What one request could cost at most: the request's UTF-8 bytes over 3 (a deliberate overestimate of the input tokens) plus all of max_tokens.
 export function worstCaseMicro(bytes, maxTokens, price) { return costMicro(Math.ceil(bytes / 3), maxTokens, price); }
 
-export async function runAgent({ config, prices, task, tools = {}, transport = defaultTransport, sleep = defaultSleep, now = () => new Date(), env = process.env }) {
-  const price = checkConfig(config, prices);
+export async function runAgent({ config, prices, task, tools = {}, transport = defaultTransport, sleep = defaultSleep, now = () => new Date(), env = process.env, standalone = false }) {
+  const price = checkConfig(config, prices, { standalone });
   const key = env[config.api_key_env];
   if (!key) bad(`environment variable ${config.api_key_env} is not set`);
   const redact = (s) => String(s).split(key).join("[redacted]");
@@ -504,7 +504,7 @@ export async function main(argv, { transport, sleep, now = () => new Date(), env
       try { tools = (await import(pathToFileURL(resolve(flags.tools)).href)).default; } catch { bad("can't load the tools file"); }
       if (!tools || typeof tools !== "object") bad("the tools file needs a default export {name: fn}");
     }
-    checkConfig(config, prices); // before the output folder exists and before any request
+    checkConfig(config, prices, { standalone: config.standalone === true }); // before the output folder exists and before any request
     if (!env[config.api_key_env]) bad(`environment variable ${config.api_key_env} is not set`);
 
     const out = resolve(flags.out);
@@ -516,7 +516,7 @@ export async function main(argv, { transport, sleep, now = () => new Date(), env
     const repoOut = inGitWorkTree(out);
     if (repoOut && !flags.allowRepoOut) bad("--out is inside a git work tree: pick a folder outside it, or pass --allow-repo-out (a .gitignore of * is written into --out)");
     console.error(`agent-runner: sending to host ${new URL(config.base_url).hostname} using the key from env var ${config.api_key_env}. ${NOTE}`);
-    const result = await runAgent({ config, prices, task, tools, transport, sleep, now, env });
+    const result = await runAgent({ config, prices, task, tools, transport, sleep, now, env, standalone: config.standalone === true });
     mkdirSync(out, { recursive: true });
     if (repoOut) writeFileSync(resolve(out, ".gitignore"), "*\n");
     const flag = fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | (fsc.O_NOFOLLOW || 0);
