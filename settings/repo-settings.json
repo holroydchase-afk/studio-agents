@@ -150,11 +150,14 @@
       "repo": "ccwatts",
       "expect_visibility": "public",
       "edit": {
-        "description": "A CLI that reads local Claude Code logs and estimates the electricity that usage consumed, always as a range with sourced assumptions.",
+        "description": "Estimate the electricity your Claude Code usage consumes, as a sourced range. CLI, MCP server and offline web playground. No network, counts only.",
         "topics": [
           "claude-code",
           "energy",
-          "cli"
+          "electricity",
+          "mcp",
+          "cli",
+          "sustainability"
         ],
         "delete_branch_on_merge": true,
         "allow_auto_merge": true,
