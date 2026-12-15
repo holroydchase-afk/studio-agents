@@ -161,7 +161,8 @@
         ],
         "delete_branch_on_merge": true,
         "allow_auto_merge": true,
-        "merge_commit_only": true
+        "merge_commit_only": true,
+        "homepage": "https://chaseholroyd.com/ccwatts/"
       },
       "vulnerability_alerts": true,
       "automated_security_fixes": true,
@@ -173,9 +174,17 @@
         "name": "protect-default",
         "rules": [
           "deletion",
-          "non_fast_forward"
+          "non_fast_forward",
+          "pull_request",
+          "required_status_checks"
+        ],
+        "required_checks": [
+          "test (22)",
+          "test (26)",
+          "browser"
         ]
-      }
+      },
+      "private_vulnerability_reporting": true
     },
     {
       "owner": "holroydchase-afk",

@@ -83,12 +83,12 @@ test('RSA-2 "repos": [] exits 1 with "no repos" and 0 fetch calls', async () => 
   assert.match(res.stdout + res.stderr + res.text, /no repos/);
 });
 
-test('RSA-3 a ruleset rule "pull_request" or "update" is rejected with "only deletion and non_fast_forward"', () => {
+test('RSA-3 a ruleset rule "update" or an unknown one is rejected with "only deletion, non_fast_forward, pull_request and required_status_checks" (pull_request opened up by RSA-34)', () => {
   const m = need();
-  for (const rule of ["pull_request", "update"]) {
+  for (const rule of ["update", "creation"]) {
     const r = m.validateConfig(bad((c) => { c.repos[0].ruleset.rules = ["deletion", rule]; }));
     assert.equal(r.ok, false, rule);
-    assert.match(r.errors.join("\n"), /only deletion and non_fast_forward/);
+    assert.match(r.errors.join("\n"), /only deletion, non_fast_forward, pull_request and required_status_checks/);
   }
   assert.equal(m.validateConfig(baseConfig(["alpha"])).ok, true, "the two allowed rules pass");
 });

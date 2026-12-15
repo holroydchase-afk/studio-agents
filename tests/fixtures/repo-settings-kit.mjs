@@ -97,6 +97,10 @@ export function fakeGitHub(states, opts = {}) {
       if (method === "GET") return json(200, { enabled: !!st.automated_security_fixes, paused: false });
       if (method === "PUT") { st.automated_security_fixes = true; return json(204, {}); }
     }
+    if (rest === "/private-vulnerability-reporting") {
+      if (method === "GET") return json(200, { enabled: !!st.private_vulnerability_reporting });
+      if (method === "PUT") { st.private_vulnerability_reporting = true; return json(204, {}); }
+    }
     if (rest === "/pages") {
       if (method === "GET") return st.pages ? json(200, st.pages) : json(404, {});
       if (method === "POST") { st.pages = { build_type: body.build_type }; return json(201, st.pages); }
@@ -133,15 +137,15 @@ export function fakeGitHub(states, opts = {}) {
       return json(200, slice, link);
     }
     if (rest === "/rulesets" && method === "POST") {
-      st.rulesets.push({ id: 500 + st.rulesets.length, name: body.name, target: body.target, enforcement: body.enforcement, rules: body.rules.map((r) => r.type) });
+      st.rulesets.push({ id: 500 + st.rulesets.length, name: body.name, target: body.target, enforcement: body.enforcement, rules: body.rules.map((r) => r.type), raw: body.rules });
       return json(201, { id: 500 });
     }
     e = rest.match(/^\/rulesets\/(\d+)$/);
     if (e) {
       const r = st.rulesets.find((x) => x.id === Number(e[1]));
       if (!r) return json(404, {});
-      if (method === "GET") return json(200, { id: r.id, name: r.name, target: r.target, enforcement: r.enforcement, rules: r.rules.map((t) => ({ type: t })), conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } });
-      if (method === "PUT") { r.rules = body.rules.map((x) => x.type); r.enforcement = body.enforcement ?? r.enforcement; return json(200, {}); }
+      if (method === "GET") return json(200, { id: r.id, name: r.name, target: r.target, enforcement: r.enforcement, rules: r.raw ?? r.rules.map((t) => ({ type: t })), conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } });
+      if (method === "PUT") { r.rules = body.rules.map((x) => x.type); r.raw = body.rules; r.enforcement = body.enforcement ?? r.enforcement; return json(200, {}); }
     }
     return json(404, { message: "unrouted " + method + " " + rest });
   };
