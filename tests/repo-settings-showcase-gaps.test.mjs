@@ -12,7 +12,6 @@ const withRuleset = (ruleset) => { const c = baseConfig(["alpha"]); c.repos[0].r
 const PR = (n = 0, extra = {}) => ({ type: "pull_request", parameters: { required_approving_review_count: n, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false, ...extra } });
 const RSC = (names) => ({ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: names.map((context) => ({ context })) } });
 const live = (raw) => { const st = convergedState("alpha"); st.rulesets = [{ id: 11, name: "protect-default", target: "branch", enforcement: "active", rules: raw.map((r) => r.type), raw }]; return st; };
-const ruleOf = (c) => c.repos[0].ruleset;
 
 test("RSA-38 required_checks rejects an empty-string name, a non-string, and an empty list", () => {
   for (const bad of [[""], [5], [], "test", [null]]) {
