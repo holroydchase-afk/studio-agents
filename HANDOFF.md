@@ -357,3 +357,7 @@ blockers: []
 ## Repo best-practices pass (2026-11-25), part 2
 - Done: added SUPPORT.md and a "How this is built" AI-use line to the README (GitHub, Linux Foundation and Syracuse checklists; see studio-agents docs/repo-standards.md).
 - Receipt: a failed gate makes a would-be-complete run partial ("<n> gate(s) failed"); pending gates never do; stop/verdict reasons win. Closes the QA-R1 note from PR 197. Skill wording reworded from qa-tdd's line so RUNBOOK-15's regex matches.
+
+## Langfuse base URL (2026-12-15)
+- Done: the tracer reads `LANGFUSE_BASE_URL` (Langfuse's current name) first, then `LANGFUSE_HOST`, then the US default (OT-8b). MC-14 now blocks only provider base URLs. A sync will change `tools/otel-genai.mjs` in repos that copy it (abundance-town resynced in its own PR).
+- Next: merge, then abundance-town PR for the export flush.
