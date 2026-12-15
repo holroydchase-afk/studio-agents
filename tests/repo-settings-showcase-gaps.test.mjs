@@ -114,3 +114,15 @@ test("RSA-43 (Codex P2) a live pull_request rule with 0 approvals but require_la
   const again = await runTool(mod, { config: c, argv: ["--apply"], fetch: gh.fetch });
   assert.equal(again.rows.find((x) => x.item.startsWith("ruleset")).status, "already ok");
 });
+
+test("RSA-44 (Codex P2) a live required_status_checks rule with strict true is reset with one PUT, then already ok", async () => {
+  const c = withRuleset({ name: "protect-default", rules: ["required_status_checks"], required_checks: ["test"] });
+  const st = live([{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "test" }] } }]);
+  const gh = fakeGitHub({ alpha: st });
+  await runTool(mod, { config: c, argv: ["--apply"], fetch: gh.fetch });
+  const w = gh.writes();
+  assert.equal(w.length, 1);
+  assert.equal(w[0].body.rules.find((r) => r.type === "required_status_checks").parameters.strict_required_status_checks_policy, false);
+  const again = await runTool(mod, { config: c, argv: ["--apply"], fetch: gh.fetch });
+  assert.equal(again.rows.find((x) => x.item.startsWith("ruleset")).status, "already ok");
+});

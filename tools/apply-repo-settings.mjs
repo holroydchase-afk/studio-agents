@@ -300,7 +300,8 @@ async function doRuleset(api, base, r, apply) {
   const types = (det.rules ?? []).map((x) => x.type);
   const include = det.conditions?.ref_name?.include ?? [];
   const liveChecks = (det.rules ?? []).find((x) => x.type === "required_status_checks")?.parameters?.required_status_checks?.map((x) => x.context) ?? [];
-  const checksSame = !r.rules.includes("required_status_checks") || sameSet(liveChecks, [...new Set(r.required_checks)]);
+  const liveRsc = (det.rules ?? []).find((x) => x.type === "required_status_checks")?.parameters ?? {};
+  const checksSame = !r.rules.includes("required_status_checks") || (sameSet(liveChecks, [...new Set(r.required_checks)]) && liveRsc.strict_required_status_checks_policy === false);
   const livePr = (det.rules ?? []).find((x) => x.type === "pull_request")?.parameters ?? {};
   const wantPr = ruleBody(r, "pull_request").parameters;
   const prSame = !r.rules.includes("pull_request") || Object.entries(wantPr).every(([k, v]) => livePr[k] === v);
