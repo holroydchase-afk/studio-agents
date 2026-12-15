@@ -101,3 +101,16 @@ test("RSA-42 the shipped settings/repo-settings.json validates and its pull_requ
   assert.deepEqual(mod.validateConfig(cfg).errors, []);
   for (const e of cfg.repos) if (e.ruleset?.rules?.includes("required_status_checks")) assert.ok(e.ruleset.required_checks.length > 0);
 });
+
+test("RSA-43 (Codex P2) a live pull_request rule with 0 approvals but require_last_push_approval true is reset with one PUT, then already ok", async () => {
+  const c = withRuleset({ name: "protect-default", rules: ["pull_request"] });
+  const st = live([{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: true, required_review_thread_resolution: false } }]);
+  const gh = fakeGitHub({ alpha: st });
+  await runTool(mod, { config: c, argv: ["--apply"], fetch: gh.fetch });
+  const w = gh.writes();
+  assert.equal(w.length, 1);
+  assert.equal(w[0].method, "PUT");
+  assert.equal(w[0].body.rules.find((r) => r.type === "pull_request").parameters.require_last_push_approval, false);
+  const again = await runTool(mod, { config: c, argv: ["--apply"], fetch: gh.fetch });
+  assert.equal(again.rows.find((x) => x.item.startsWith("ruleset")).status, "already ok");
+});
