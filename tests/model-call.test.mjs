@@ -772,7 +772,7 @@ test("MC-14 the tool has no runtime dependency: it imports only node: builtins a
 
 test("MC-14 the tool source never reads a base-url or logs a key variable (static)", () => {
   const src = fs.readFileSync(TOOL, "utf8");
-  assert.doesNotMatch(src, /BASE_URL/);
+  assert.doesNotMatch(src, /(?<!LANGFUSE_)BASE_URL/); // a provider base-url could redirect keys; LANGFUSE_BASE_URL is only a tracing-cache env name (OT-8b)
   assert.doesNotMatch(src, /console\.(log|error|warn|info)\([^)]*(_API_KEY|\.key\b)/);
 });
 
