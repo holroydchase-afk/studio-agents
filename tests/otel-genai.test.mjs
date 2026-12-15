@@ -137,6 +137,9 @@ test("OT-8b LANGFUSE_BASE_URL is the preferred name, LANGFUSE_HOST the fallback"
   const g = spy();
   await tracerFromEnv({ ...LF, LANGFUSE_BASE_URL: "  ", LANGFUSE_HOST: "https://host.example.test" }, { fetchImpl: g, now: Date.now }).record(base());
   assert.equal(g.calls[0].url, "https://host.example.test/api/public/otel/v1/traces");
+  const h = spy();
+  await tracerFromEnv({ ...LF, LANGFUSE_BASE_URL: "https://base.example.test/" }, { fetchImpl: h, now: Date.now }).record(base());
+  assert.equal(h.calls[0].url, "https://base.example.test/api/public/otel/v1/traces");
 });
 
 test("OT-9 generic OTLP endpoint wins over Langfuse, uses /v1/traces and its own headers, no Langfuse Basic auth", async () => {
