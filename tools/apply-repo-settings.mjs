@@ -15,7 +15,7 @@ import { mintInstallationToken } from "./gh-app-token.mjs";
 
 const API = "https://api.github.com";
 export const OWNER = "holroydchase-afk";
-const ALLOWED_RULES = ["deletion", "non_fast_forward"];
+const ALLOWED_RULES = ["deletion", "non_fast_forward", "pull_request", "required_status_checks"];
 
 // ---- redaction: tokens, PEM blocks and the held secrets never reach any output
 
@@ -42,20 +42,21 @@ const strList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" 
 
 function checkRepo(e, path, errors) {
   if (!isObj(e)) { errors.push(`${path}: must be an object`); return; }
-  keysOf(e, ["owner", "repo", "expect_visibility", "skip", "skip_reason", "edit", "vulnerability_alerts", "automated_security_fixes", "security_and_analysis", "pages", "environments", "ruleset"], path, errors);
+  keysOf(e, ["owner", "repo", "expect_visibility", "skip", "skip_reason", "edit", "vulnerability_alerts", "private_vulnerability_reporting", "automated_security_fixes", "security_and_analysis", "pages", "environments", "ruleset"], path, errors);
   if (e.owner !== OWNER) errors.push(`${path}.owner: must be ${OWNER}`);
   if (typeof e.repo !== "string" || !/^[A-Za-z0-9._-]+$/.test(e.repo) || /^\.+$/.test(e.repo)) errors.push(`${path}.repo: a repository name is required`);
   if ("expect_visibility" in e && !["public", "private"].includes(e.expect_visibility)) errors.push(`${path}.expect_visibility: public or private`);
   if ("skip" in e && typeof e.skip !== "boolean") errors.push(`${path}.skip: true or false`);
   if (e.skip === true && (typeof e.skip_reason !== "string" || e.skip_reason.trim() === "")) errors.push(`${path}.skip_reason: required when skip is true`);
   if ("skip_reason" in e && typeof e.skip_reason !== "string") errors.push(`${path}.skip_reason: must be a string`);
-  for (const k of ["vulnerability_alerts", "automated_security_fixes"]) if (k in e && e[k] !== true) errors.push(`${path}.${k}: only true (this tool never sends DELETE)`);
+  for (const k of ["vulnerability_alerts", "private_vulnerability_reporting", "automated_security_fixes"]) if (k in e && e[k] !== true) errors.push(`${path}.${k}: only true (this tool never sends DELETE)`);
   if ("edit" in e) {
     const w = e.edit;
     if (!isObj(w)) errors.push(`${path}.edit: must be an object`);
     else {
-      keysOf(w, ["description", "topics", "delete_branch_on_merge", "allow_auto_merge", "merge_commit_only"], `${path}.edit`, errors);
+      keysOf(w, ["description", "homepage", "topics", "delete_branch_on_merge", "allow_auto_merge", "merge_commit_only"], `${path}.edit`, errors);
       if ("description" in w && typeof w.description !== "string") errors.push(`${path}.edit.description: must be a string`);
+      if ("homepage" in w && typeof w.homepage !== "string") errors.push(`${path}.edit.homepage: must be a string`);
       if ("topics" in w && !strList(w.topics)) errors.push(`${path}.edit.topics: a list of strings`);
       for (const k of ["delete_branch_on_merge", "allow_auto_merge", "merge_commit_only"]) if (k in w && typeof w[k] !== "boolean") errors.push(`${path}.edit.${k}: true or false`);
     }
@@ -90,10 +91,13 @@ function checkRepo(e, path, errors) {
     const r = e.ruleset;
     if (!isObj(r)) errors.push(`${path}.ruleset: must be an object`);
     else {
-      keysOf(r, ["name", "rules"], `${path}.ruleset`, errors);
+      keysOf(r, ["name", "rules", "required_checks"], `${path}.ruleset`, errors);
       if (typeof r.name !== "string" || r.name === "") errors.push(`${path}.ruleset.name: required`);
-      if (!Array.isArray(r.rules) || r.rules.length === 0) errors.push(`${path}.ruleset.rules: a list, only deletion and non_fast_forward`);
-      else if (r.rules.some((x) => !ALLOWED_RULES.includes(x))) errors.push(`${path}.ruleset.rules: only deletion and non_fast_forward`);
+      if (!Array.isArray(r.rules) || r.rules.length === 0) errors.push(`${path}.ruleset.rules: a list, only deletion, non_fast_forward, pull_request and required_status_checks`);
+      else if (r.rules.some((x) => !ALLOWED_RULES.includes(x))) errors.push(`${path}.ruleset.rules: only deletion, non_fast_forward, pull_request and required_status_checks`);
+      const needsChecks = Array.isArray(r.rules) && r.rules.includes("required_status_checks");
+      if (needsChecks && !(strList(r.required_checks) && r.required_checks.length)) errors.push(`${path}.ruleset.required_checks: a list of check names, required with required_status_checks`);
+      else if (!needsChecks && "required_checks" in r) errors.push(`${path}.ruleset.required_checks: only with the required_status_checks rule`);
     }
   }
 }
@@ -131,8 +135,14 @@ const sa = (e) => ({ security_and_analysis: Object.fromEntries(Object.entries(e.
 const rulesetBody = (r, extra = {}) => ({
   name: r.name, target: "branch", enforcement: "active",
   conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-  rules: r.rules.map((type) => ({ type })), ...extra,
+  rules: r.rules.map((type) => ruleBody(r, type)), ...extra,
 });
+// pull_request asks for 0 approvals: a solo maintainer must still be able to merge; it only forces the PR route.
+const ruleBody = (r, type) => type === "pull_request"
+  ? { type, parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } }
+  : type === "required_status_checks"
+    ? { type, parameters: { strict_required_status_checks_policy: false, required_status_checks: [...new Set(r.required_checks)].map((context) => ({ context })) } }
+    : { type };
 
 export function plan(config) {
   const calls = [];
@@ -142,11 +152,12 @@ export function plan(config) {
     const add = (item, method, path, body, also) => calls.push({ repo, item, method, path, ...(body ? { body } : {}), ...(also ? { also } : {}) });
     if (e.edit) {
       const w = e.edit, body = {};
-      for (const k of ["description", "delete_branch_on_merge", "allow_auto_merge"]) if (k in w) body[k] = w[k];
+      for (const k of ["description", "homepage", "delete_branch_on_merge", "allow_auto_merge"]) if (k in w) body[k] = w[k];
       if (w.merge_commit_only === true) Object.assign(body, { allow_merge_commit: true, allow_squash_merge: false, allow_rebase_merge: false });
       add("edit", "PATCH", base, body, w.topics ? [{ method: "PUT", path: `${base}/topics`, body: { names: w.topics } }] : undefined);
     }
     if (e.vulnerability_alerts) add("vulnerability_alerts", "PUT", `${base}/vulnerability-alerts`);
+    if (e.private_vulnerability_reporting) add("private_vulnerability_reporting", "PUT", `${base}/private-vulnerability-reporting`);
     if (e.automated_security_fixes) add("automated_security_fixes", "PUT", `${base}/automated-security-fixes`);
     if (e.security_and_analysis) add("security_and_analysis", "PATCH", base, sa(e));
     if (e.pages) add("pages", "PUT", `${base}/pages`, { build_type: e.pages.build_type });
@@ -190,6 +201,7 @@ const sameSet = (a, b) => a.length === b.length && [...a].sort().join("\n") === 
 async function doEdit(api, base, e, live, apply) {
   const w = e.edit, patch = {};
   if ("description" in w && w.description !== live.description) patch.description = w.description;
+  if ("homepage" in w && w.homepage !== (live.homepage ?? "")) patch.homepage = w.homepage;
   for (const k of ["delete_branch_on_merge", "allow_auto_merge"]) if (k in w && w[k] !== live[k]) patch[k] = w[k];
   if (w.merge_commit_only === true) {
     if (live.allow_merge_commit !== true) patch.allow_merge_commit = true;
@@ -287,7 +299,13 @@ async function doRuleset(api, base, r, apply) {
   const det = must(await api("GET", `${base}/rulesets/${rid}`)).body ?? {};
   const types = (det.rules ?? []).map((x) => x.type);
   const include = det.conditions?.ref_name?.include ?? [];
-  const same = sameSet(types, r.rules) && det.enforcement === "active" && det.target === "branch" && sameSet(include, ["~DEFAULT_BRANCH"]);
+  const liveChecks = (det.rules ?? []).find((x) => x.type === "required_status_checks")?.parameters?.required_status_checks?.map((x) => x.context) ?? [];
+  const liveRsc = (det.rules ?? []).find((x) => x.type === "required_status_checks")?.parameters ?? {};
+  const checksSame = !r.rules.includes("required_status_checks") || (sameSet(liveChecks, [...new Set(r.required_checks)]) && liveRsc.strict_required_status_checks_policy === false);
+  const livePr = (det.rules ?? []).find((x) => x.type === "pull_request")?.parameters ?? {};
+  const wantPr = ruleBody(r, "pull_request").parameters;
+  const prSame = !r.rules.includes("pull_request") || Object.entries(wantPr).every(([k, v]) => livePr[k] === v);
+  const same = checksSame && prSame && sameSet(types, r.rules) && det.enforcement === "active" && det.target === "branch" && sameSet(include, ["~DEFAULT_BRANCH"]);
   if (same) return "already ok";
   if (!apply) return "would change";
   must(await api("PUT", `${base}/rulesets/${rid}`, rulesetBody(r, det.bypass_actors ? { bypass_actors: det.bypass_actors } : {})));
@@ -360,6 +378,7 @@ export async function run({ configText, argv = [], env = {}, fetch = globalThis.
         if (r.status !== 404 && !r.ok) throw r.fail();
         return r.ok;
       })]);
+      if (e.private_vulnerability_reporting) items.push(["private_vulnerability_reporting", () => doFlag(api, `${base}/private-vulnerability-reporting`, apply, async () => must(await api("GET", `${base}/private-vulnerability-reporting`)).body?.enabled === true)]);
       if (e.automated_security_fixes) items.push(["automated_security_fixes", () => doFlag(api, `${base}/automated-security-fixes`, apply, async () => must(await api("GET", `${base}/automated-security-fixes`)).body?.enabled === true)]);
       if (e.security_and_analysis) items.push(["security_and_analysis", () => doSecurity(api, base, e, live, apply)]);
       if (e.pages) items.push(["pages", () => doPages(api, base, e, apply)]);

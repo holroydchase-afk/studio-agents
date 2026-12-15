@@ -22,6 +22,13 @@ Build lean (about 400 lines, `node:` builtins only), reuse the values from `appl
 ## Never (hard limits, tested)
 No DELETE call. No change to visibility, name, archive state, transfer, collaborators, secrets or branches. Unknown config keys are rejected. Additive and idempotent: a rerun with nothing to change reports "already ok".
 
+## Dec 15 addition: showcase repos (RSA-32..37, tests/repo-settings-showcase.test.mjs)
+Chase's five public showcase repos need three things the first cut left out. All stay additive (no DELETE, only `true` for flags).
+- `edit.homepage` (string): sent in the repo PATCH, compared with the live value.
+- `private_vulnerability_reporting: true`: `PUT /private-vulnerability-reporting`, read with GET `{enabled}`.
+- Ruleset rules `pull_request` and `required_status_checks` join `deletion` and `non_fast_forward` (`update` and unknown rules are still rejected). `pull_request` is always sent with 0 required approvals, so a solo maintainer can still merge; it only forces the PR route. `required_status_checks` needs `ruleset.required_checks`, a list of exact check names (a wrong name blocks merges, so copy them from a green PR's check runs). Changing the list is one PUT that keeps the live bypass actors.
+- Supersedes the RSA-3 wording "only deletion and non_fast_forward" and the "no required approvals" line in Shape: the approval count is pinned to 0, not absent.
+
 ## Where setup.html is served (decision, my pick)
 `redirect_url` must be a URL the browser can open after GitHub's confirm. Pick: **localhost on Chase's computer** (`npx http-server docs/github-app`, one command). No hosting, no live-site deploy (a push to the portfolio repo's main goes live and needs his go), and the one-time code and key never cross a server. The page sets `redirect_url` to its own address at run time, so the manifest stays generic.
 
