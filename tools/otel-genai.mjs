@@ -101,7 +101,7 @@ export function tracerFromEnv(env = {}, { fetchImpl = globalThis.fetch, now = Da
   } else {
     const pub = clean(env.LANGFUSE_PUBLIC_KEY), sec = clean(env.LANGFUSE_SECRET_KEY);
     if (!pub || !sec) return null;
-    url = endpointFor(clean(env.LANGFUSE_HOST) || LANGFUSE_DEFAULT_HOST, "/api/public/otel/v1/traces");
+    url = endpointFor(clean(env.LANGFUSE_BASE_URL) || clean(env.LANGFUSE_HOST) || LANGFUSE_DEFAULT_HOST, "/api/public/otel/v1/traces");
     headers = { Authorization: "Basic " + Buffer.from(`${pub}:${sec}`).toString("base64") };
   }
   if (!url) return null;

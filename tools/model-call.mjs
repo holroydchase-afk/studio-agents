@@ -52,7 +52,7 @@ const loadOtel = async () => { try { return await import(new URL("./otel-genai.m
 
 // One env tracer per fetch and tracing setting, so its breaker lasts for the process rather than for one call.
 const ENV_TRACERS = new WeakMap();
-const TRACE_ENV = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "TRACE_CONTENT", "TRACE_FILE", "STUDIO_TRACE"];
+const TRACE_ENV = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "TRACE_CONTENT", "TRACE_FILE", "STUDIO_TRACE"];
 function envTracer(otel, env, fetchImpl, now) {
   if (!otel) return null;
   if (typeof fetchImpl !== "function" && typeof fetchImpl !== "object") return otel.tracerFromEnv(env, { fetchImpl, now });
