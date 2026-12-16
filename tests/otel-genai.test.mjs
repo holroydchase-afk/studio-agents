@@ -242,6 +242,30 @@ test("OT-15 TRACE_FILE appends one JSON line per span, also while the exporter i
   assert.equal(f.calls.length, 3);
 });
 
+test("OT-15b TRACE_FILE alone (no keys, no endpoint) is a local-only tracer: lines are written, nothing is ever fetched", async () => {
+  const { tracerFromEnv } = await load();
+  const dir = tmp(), file = path.join(dir, "trace.jsonl");
+  const f = spy();
+  const t = tracerFromEnv({ TRACE_FILE: file }, { fetchImpl: f, now: Date.now });
+  assert.ok(t, "a tracer exists");
+  await t.record(base({ name: "chat local" }));
+  await t.record(base({ name: "chat local 2", private: true }));
+  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(spanOf(lines[0]).name, "chat local");
+  assert.equal(f.calls.length, 0);
+  assert.equal(tracerFromEnv({ TRACE_FILE: "  " }, { fetchImpl: f, now: Date.now }), null);
+});
+
+test("OT-15c a generic OTLP endpoint without STUDIO_TRACE plus TRACE_FILE is still local-only", async () => {
+  const { tracerFromEnv } = await load();
+  const dir = tmp(), file = path.join(dir, "trace.jsonl");
+  const f = spy();
+  await tracerFromEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://otlp.example.test", TRACE_FILE: file }, { fetchImpl: f, now: Date.now }).record(base());
+  assert.equal(fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length, 1);
+  assert.equal(f.calls.length, 0);
+});
+
 test("OT-16 TRACE_FILE refuses to write through a symlink and still does not throw", async () => {
   const { tracerFromEnv } = await load();
   const dir = tmp(), target = path.join(dir, "victim.txt"), link = path.join(dir, "trace.jsonl");

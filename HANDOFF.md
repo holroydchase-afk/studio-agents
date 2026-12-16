@@ -361,3 +361,6 @@ blockers: []
 ## Langfuse base URL (2026-12-15)
 - Done: the tracer reads `LANGFUSE_BASE_URL` (Langfuse's current name) first, then `LANGFUSE_HOST`, then the US default (OT-8b). MC-14 now blocks only provider base URLs. A sync will change `tools/otel-genai.mjs` in repos that copy it (abundance-town resynced in its own PR).
 - Next: merge, then abundance-town PR for the export flush.
+
+## Local-only tracing (2026-12-16)
+- Done: `TRACE_FILE` alone now gives a local-only tracer (no Langfuse keys, no network; tests OT-15b/c). A sync changes `tools/otel-genai.mjs` in repos that copy it; abundance-town resyncs in its own PR.

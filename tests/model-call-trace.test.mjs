@@ -284,3 +284,35 @@ test("OT-S1 callModel: a metadata-service or plain-http trace host gets no expor
     assert.equal(f.calls.filter((c) => /169\.254|collector\.example\.test/.test(c.url)).length, 0, host);
   }
 });
+
+test("MT-14 TRACE_FILE alone through callModel: one local line, no extra fetch, no keys needed", async () => {
+  const { callModel } = await load();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mctrace-")), file = path.join(dir, "t.jsonl");
+  const f = routed();
+  const r = await callModel(call({ env: { ...PROV, TRACE_FILE: file }, fetchImpl: f }));
+  assert.equal(r.status, "ok");
+  assert.equal(f.traces().length, 0);
+  assert.equal(f.calls.length, 1);
+  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.ok(!lines[0].includes(PROMPT) && !lines[0].includes(REPLY), "metadata only by default");
+  assert.ok(!lines[0].includes(GEM));
+});
+
+test("MT-15 file-only mode: TRACE_CONTENT adds text, a private call drops it, secrets are scrubbed, a symlink is never followed, an unwritable path does not throw", async () => {
+  const { callModel } = await load();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mctrace-")), file = path.join(dir, "t.jsonl");
+  await callModel(call({ env: { ...PROV, TRACE_FILE: file, TRACE_CONTENT: "1" }, fetchImpl: routed(), prompt: `${PROMPT} ${GEM}` }));
+  const text = fs.readFileSync(file, "utf8");
+  assert.ok(text.includes(PROMPT) && !text.includes(GEM), "content on, key scrubbed");
+  const pfile = path.join(dir, "p.jsonl");
+  await callModel(call({ env: { ...PROV, TRACE_FILE: pfile, TRACE_CONTENT: "1" }, fetchImpl: routed(), private: true }));
+  assert.ok(!fs.readFileSync(pfile, "utf8").includes(PROMPT), "private drops content");
+  const target = path.join(dir, "target.txt"), link = path.join(dir, "link.jsonl");
+  fs.writeFileSync(target, "keep");
+  fs.symlinkSync(target, link);
+  await callModel(call({ env: { ...PROV, TRACE_FILE: link }, fetchImpl: routed() }));
+  assert.equal(fs.readFileSync(target, "utf8"), "keep");
+  const r = await callModel(call({ env: { ...PROV, TRACE_FILE: "/proc/nope/t.jsonl" }, fetchImpl: routed() }));
+  assert.equal(r.status, "ok");
+});

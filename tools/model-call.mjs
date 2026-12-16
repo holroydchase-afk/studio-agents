@@ -39,7 +39,7 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 export const PRIVACY_NOTE =
   "Privacy: the prompt leaves this machine and goes to the host named in the plan (generativelanguage.googleapis.com, openrouter.ai, dashscope-intl.aliyuncs.com, api.x.ai or api.anthropic.com). " +
   "Google may use free-tier prompts to improve its products. Send only synthetic or public text: no personal data, and no real recruiter, family or photo content. " +
-  "If tracing is on (LANGFUSE_* keys, or OTEL_EXPORTER_OTLP_* with STUDIO_TRACE=1), call metadata (model, token counts, cost, prompt length and hash) also goes to that collector, never for a private call's hash or length; text only with TRACE_CONTENT=1.";
+  "If tracing is on (LANGFUSE_* keys, or OTEL_EXPORTER_OTLP_* with STUDIO_TRACE=1), call metadata (model, token counts, cost, prompt length and hash) also goes to that collector, never for a private call's hash or length; text only with TRACE_CONTENT=1. TRACE_FILE alone writes the same lines to a local file and sends nothing.";
 
 export const byLabel = (alias) => {
   const l = labelsOf(loadRoster({}));
