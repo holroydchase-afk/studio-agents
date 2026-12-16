@@ -100,15 +100,15 @@ export function tracerFromEnv(env = {}, { fetchImpl = globalThis.fetch, now = Da
     headers = parseHeaders(env.OTEL_EXPORTER_OTLP_HEADERS);
   } else {
     const pub = clean(env.LANGFUSE_PUBLIC_KEY), sec = clean(env.LANGFUSE_SECRET_KEY);
-    if (!pub || !sec) return null;
-    url = endpointFor(clean(env.LANGFUSE_BASE_URL) || clean(env.LANGFUSE_HOST) || LANGFUSE_DEFAULT_HOST, "/api/public/otel/v1/traces");
-    headers = { Authorization: "Basic " + Buffer.from(`${pub}:${sec}`).toString("base64") };
+    if (pub && sec) url = endpointFor(clean(env.LANGFUSE_BASE_URL) || clean(env.LANGFUSE_HOST) || LANGFUSE_DEFAULT_HOST, "/api/public/otel/v1/traces");
+    if (pub && sec) headers = { Authorization: "Basic " + Buffer.from(`${pub}:${sec}`).toString("base64") };
   }
-  if (!url) return null;
+  const traceFile = clean(env.TRACE_FILE);
+  // No usable exporter is fine when a TRACE_FILE is set: local-only tracing, no account and no network.
+  if (!url && !traceFile) return null;
   const secrets = tracingSecrets(env);
   const scrub = (s) => secrets.reduce((acc, k) => acc.split(k).join("[key]"), s);
   const contentOn = clean(env.TRACE_CONTENT) === "1" || env.TRACE_CONTENT === "1";
-  const traceFile = clean(env.TRACE_FILE);
   let streak = 0;
 
   const writeLine = (line) => {
@@ -132,7 +132,7 @@ export function tracerFromEnv(env = {}, { fetchImpl = globalThis.fetch, now = Da
         const withContent = contentOn && isPrivate !== true && content ? { ...rest, content } : rest;
         const body = scrub(JSON.stringify(buildSpan(withContent)));
         if (traceFile) writeLine(body);
-        if (streak >= BREAKER_LIMIT) return;
+        if (!url || streak >= BREAKER_LIMIT) return;
         const ok = await send(body);
         streak = ok ? 0 : streak + 1;
       } catch { /* record never throws */ }
