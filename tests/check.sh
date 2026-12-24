@@ -716,6 +716,7 @@ check "CL-8 check-private fails a staged ref-*.png, any folder or case, skip can
 check "CL-8-R1 building-blocks reference is read as committed, never the working tree (issue 265)" node --test "$root/tests/bb-reference.test.mjs"
 check "HC-R1 handoff-check skips dependabot PRs (workflow and template agree)" node --test "$root/tests/handoff-check-bots.test.mjs"
 check "BBB-1..8,10..12 build/borrow/buy specialty: skill, staff-pm wiring, sync, check-bbb, ledger, 8 eval folders, prompt leaks, live-case separation (BBB-9 is a scored round; BBB-13, 14 manual)" node --test "$root/tests/build-borrow-buy.test.mjs"
+check "EXS-1..11 extract-to-shared skill and tools/extract-inventory.mjs: table, twin and differing lines, none/-, ext filter, ignores, usage exit 2, report-only, README and architect wiring" node --test "$root/tests/extract-to-shared.test.mjs"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
 
